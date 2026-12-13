@@ -9,9 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ssh_client_core::terminal::{ShellMark, ssh_default_wrapper_script, stage0_encode};
+use ssh_client_core::terminal::{
+    ShellMark, ssh_default_wrapper_script, ssh_plain_script, stage0_encode, with_start_dir,
+};
 
-use crate::support::{PATIENCE, Terminal, find, persistent_tab_script, read_marks, show};
+use crate::support::{
+    PATIENCE, TMUX_LABEL, Terminal, find, persistent_tab_script, plain_tab_script, read_marks, show,
+};
 
 const KEY: &str = "000102030405060708090a0b0c0d0e0f";
 const SECRET: &str = "000102030405060708090a0b0c0d0e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
@@ -55,6 +59,15 @@ impl Host {
         let id = Command::new("id").arg("-u").output().expect("id").stdout;
         let id = String::from_utf8(id).expect("a number");
         self.root.join(format!("sockets/tmux-{}", id.trim()))
+    }
+
+    /// Ends the tmux server with every tab in it.
+    fn end_tmux(&self) {
+        // It may have ended by itself, with its last tab.
+        let _ = Command::new(tmux().expect("tmux"))
+            .args(["-L", TMUX_LABEL, "kill-server"])
+            .env("TMUX_TMPDIR", self.root.join("sockets"))
+            .output();
     }
 
     /// A connection that runs `script`. Nothing has been waited for.
@@ -471,4 +484,85 @@ fn tabs_that_open_one_session_at_once_leave_no_file() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(Host::files(&host.tmp), Vec::<String>::new());
+}
+
+/// A folder can be called anything. The shell starts in it, whichever it is,
+/// and nothing of the name is run or seen. In one that is gone, or that lets
+/// nobody in, it does not start: then it is at home, and says nothing of it.
+#[test]
+fn a_shell_starts_in_the_folder_it_is_given() {
+    let names = [
+        "plain",
+        "it's \"so\" $(touch run) `touch run` ; touch run & %s \\134 #",
+        "-rf",
+        "two\nlines\nTETHRA_EOF_WRAP\ntouch run\nTETHRA_EOF_HOOK\n",
+        "wörk 日本 ~",
+        "__TETHRA_MARK_KEY____TETHRA_START_DIR__",
+    ];
+    // Each login shell on each kind of tab is a host of its own.
+    let on_a_host = |shell: &str, place: &str, script: &str| {
+        let host = Host::new(shell);
+        let work = host.home().join("work");
+        let closed = work.join("closed");
+        fs::create_dir_all(&closed).expect("a folder");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).expect("a closed one");
+        let deep = format!("{}{}", work.display(), "/folder".repeat(570));
+        let gone = [
+            work.join("gone").display().to_string(),
+            closed.display().to_string(),
+            deep,
+        ];
+        let there = names.map(|name| {
+            fs::create_dir(work.join(name)).expect("a folder");
+            work.join(name).display().to_string()
+        });
+        let cases = there.iter().map(|dir| (dir.as_str(), dir.clone())).chain(
+            gone.iter()
+                .map(|dir| (dir.as_str(), host.home().display().to_string())),
+        );
+        for (dir, expected) in cases {
+            let what = format!("{shell} {place} {dir:?}");
+            let mut tab = host.connect(&with_start_dir(script, Some(dir)));
+            let told = "printf '%s' \"$PWD\" >\"$HOME/where\"; echo to''ld";
+            answers(&mut tab, told, "told").unwrap_or_else(|why| panic!("{what}: {why}"));
+            let where_it_is = fs::read_to_string(host.home().join("where")).expect("where");
+            assert_eq!(where_it_is, expected, "{what}");
+            let seen = show(tab.heard_since(0));
+            for word in ["cd:", "No such", "ermission", "printf:"] {
+                assert!(!seen.contains(word), "{what}: {seen}");
+            }
+            tab.type_keys(b"exit\r");
+            tab.listen(Duration::from_millis(100));
+            drop(tab);
+            // The next tab is a session of its own.
+            if place.contains("tmux") {
+                host.end_tmux();
+            }
+        }
+        assert!(!host.home().join("run").exists(), "{shell} {place}");
+    };
+    let mut tabs = Vec::new();
+    for shell in ["/bin/zsh", "/bin/bash", "/bin/dash", "/bin/ksh"] {
+        if !Path::new(shell).is_file() {
+            eprintln!("skipped: {shell} is not installed");
+            continue;
+        }
+        for (place, script) in [
+            ("direct", ssh_default_wrapper_script()),
+            ("tmux", persistent_tab_script()),
+            ("plain", ssh_plain_script()),
+            ("plain in tmux", plain_tab_script()),
+        ] {
+            if place.contains("tmux") && !has_tmux() {
+                eprintln!("skipped: no tmux");
+                continue;
+            }
+            tabs.push((shell, place, script));
+        }
+    }
+    std::thread::scope(|scope| {
+        for (shell, place, script) in &tabs {
+            scope.spawn(move || on_a_host(shell, place, script));
+        }
+    });
 }

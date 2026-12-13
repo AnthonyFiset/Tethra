@@ -355,7 +355,9 @@ async fn a_host_is_asked_for_the_empty_row() {
         let (manager, host_id, _hosts) = server.client_and_hosts().await;
         for name in [None, Some(NAME)] {
             let size = PtySize::new(80, 24);
-            let opened = manager.open_pty_spaced(host_id, size, name, row).await;
+            let opened = manager
+                .open_pty_spaced(host_id, size, name, row, None)
+                .await;
             opened.expect("open");
         }
         let mut shells = 0;
@@ -363,7 +365,9 @@ async fn a_host_is_asked_for_the_empty_row() {
             // Its quotes are written as numbers, and one for tmux stands in
             // quotes of its own.
             let plain = command.replace("\\047", "").replace(['\'', '\\'], "");
-            for piece in plain.split("TETHRA_PROMPT_ROW=").skip(1) {
+            let pieces = plain.split("TETHRA_PROMPT_ROW=").skip(1);
+            // The hook has one of its own, for a shell in its place.
+            for piece in pieces.filter(|piece| !piece.starts_with('2')) {
                 let asked = piece.starts_with(if row { '1' } else { '0' });
                 assert!(asked, "{row}: {command}");
                 shells += 1;

@@ -17,6 +17,7 @@ import {
   Rows2,
   Settings,
   Sparkles,
+  SquareSplitHorizontal,
   TerminalSquare,
   Undo2,
   Search as SearchIcon,
@@ -33,6 +34,16 @@ import {
 } from "./SettingsModal";
 import { SURFACE_LABELS, type SurfaceId } from "../surfaces/SurfaceShell";
 import { HostAvatar } from "./HostAvatar";
+import { useChrome } from "../lib/ChromeContext";
+import { paneModLabel, splitKeyLabels } from "../lib/chrome";
+import type { PaneDirection } from "../terminal/pure/keyTable";
+
+const PANE_WAYS: ReadonlyArray<readonly [PaneDirection, string, string]> = [
+  ["left", "on the left", "←"],
+  ["right", "on the right", "→"],
+  ["up", "above", "↑"],
+  ["down", "below", "↓"],
+];
 
 interface CommandPaletteProps {
   open: boolean;
@@ -62,6 +73,8 @@ interface CommandPaletteProps {
   onSplitRight: () => void;
   onSplitDown: () => void;
   onToggleZoom: () => void;
+  /** The tab in front has more than one pane. */
+  onGoToPane?: (direction: PaneDirection) => void;
   onNewWindow: () => void;
   onMoveToNewWindow: () => void;
   onAddHost: () => void;
@@ -101,6 +114,7 @@ export function CommandPalette({
   onSplitRight,
   onSplitDown,
   onToggleZoom,
+  onGoToPane,
   onNewWindow,
   onMoveToNewWindow,
   onAddHost,
@@ -113,6 +127,8 @@ export function CommandPalette({
   onLock,
   agentLabel = (id) => id ?? "agent",
 }: CommandPaletteProps): React.JSX.Element {
+  const chrome = useChrome();
+  const split = splitKeyLabels(chrome);
   function run(action: () => void) {
     onOpenChange(false);
     action();
@@ -187,7 +203,7 @@ export function CommandPalette({
                     <Item
                       value="split right pane vertical"
                       icon={<Columns2 size={15} />}
-                      detail="⌘\\"
+                      detail={split.right}
                       onSelect={() => run(onSplitRight)}
                     >
                       Split right
@@ -195,7 +211,7 @@ export function CommandPalette({
                     <Item
                       value="split down pane horizontal"
                       icon={<Rows2 size={15} />}
-                      detail="⌘⇧\\"
+                      detail={split.down}
                       onSelect={() => run(onSplitDown)}
                     >
                       Split down
@@ -208,6 +224,18 @@ export function CommandPalette({
                     >
                       {zoomed ? "Exit zoom" : "Zoom pane"}
                     </Item>
+                    {onGoToPane &&
+                      PANE_WAYS.map(([direction, label, arrow]) => (
+                        <Item
+                          key={direction}
+                          value={`go to pane ${label} focus ${direction}`}
+                          icon={<SquareSplitHorizontal size={15} />}
+                          detail={`${paneModLabel(chrome)}${arrow}`}
+                          onSelect={() => run(() => onGoToPane(direction))}
+                        >
+                          Go to the pane {label}
+                        </Item>
+                      ))}
                     <Item
                       value="move tab to new window"
                       icon={<AppWindow size={15} />}

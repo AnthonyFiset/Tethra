@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
+import { worksWhileLocked } from "../../vault/lockedCommands";
+
 const app = readFileSync(path.join("apps", "ui", "src", "App.tsx"), "utf8");
 
 /** The text of a function of the component, its name and its end included. */
@@ -27,7 +29,7 @@ test("the shortcuts ask the handler of the last render, and do what the menu doe
   assert.match(listener.slice(0, listener.indexOf("};")), /keyHandlerRef\.current\(event\);/);
   assert.match(app, /\n  keyHandlerRef\.current = handleAppKey;\n/);
   const keys = body("handleAppKey");
-  for (const command of ["file.close_tab", "file.reopen_tab", "file.new_local", "view.split_right", "view.split_down", "view.zoom_pane"]) {
+  for (const command of ["file.close_tab", "file.reopen_tab", "file.new_terminal", "file.new_local", "view.zoom_pane"]) {
     assert.match(keys, new RegExp(`runMenuShortcut\\([^)]*"${command.replace(".", "\\.")}"`));
   }
   assert.doesNotMatch(keys, /closePane\(|splitPane\(|toggleZoom\(/);
@@ -60,6 +62,45 @@ test("nothing is sent to a session that is gone", () => {
     assert.match(body(name), /^[^]*?\{\n    if \(!isLive\(sessionId\)\) return;/);
   }
   assert.equal(app.match(/\binjectShellText\(/g)?.length, 1, "only insertToolCommand types a command");
+});
+
+test("a new tab is like what is in front, and connects to no host that nobody named", () => {
+  const menu = body("handleMenuCommand");
+  assert.match(menu, /case "file\.new_terminal":\s*openTabLikeActive\(\);\s*break;/);
+  assert.match(body("openTabLikeActive"), /openTab\(shellLike\(paneInFront\(\)\)\);/);
+  assert.match(body("paneInFront"), /return panesVisible \? currentPane\(\) : undefined;/);
+  assert.match(body("splitPane"), /pane: \{ \.\.\.shellLike\(beside\), id: crypto\.randomUUID\(\) \}/);
+  // No agent: the tab belongs to no project.
+  assert.doesNotMatch(body("shellLike"), /projectId/);
+  assert.doesNotMatch(app, /\bhosts\[0\]/);
+});
+
+test("the folder of another pane is used on that pane's machine only, and by the code that asks for it", () => {
+  // A name that a host has chosen gets to a shell of that host and no other.
+  assert.equal(app.match(/\bsiblingCwd\(/g)?.length, 1);
+  assert.match(body("folderOf"), /getPref\("newTabFolder"\) === "home"\) return undefined;/);
+  assert.match(body("folderOf"), /siblingCwd\(pane\.sessionId\) \?\? pane\.startIn/);
+  const like = body("shellLike");
+  assert.match(like, /const startIn = pane && folderOf\(pane\);/);
+  assert.match(like, /hostId: pane\.hostId,/);
+  // Local after a host: the tab on this computer starts at home.
+  assert.match(body("openLocal"), /shellLike\(front\?\.kind === "local" \? front : undefined\)/);
+});
+
+test("the keys of the panes do nothing where no terminal is in view", () => {
+  const menu = body("handleMenuCommand");
+  assert.match(menu, /if \(beside\) \{\s*if \(terminal\) goToPaneBeside\(beside\);\s*return;/);
+  for (const way of ["horizontal", "vertical"]) {
+    assert.match(menu, new RegExp(`if \\(terminal\\) splitPane\\("${way}"\\);`));
+  }
+  const keys = body("handlePaneKey");
+  assert.match(keys, /\|\| !terminalInView\(false\)\) return;/);
+  assert.match(keys, /runMenuShortcut\(step \? `view\.pane_\$\{step\}` : `view\.split_\$\{split\}`\);/);
+  assert.doesNotMatch(keys, /splitPane\(|goToPaneBeside\(/);
+  // Nothing of it behind the lock screen, also from the menu bar.
+  for (const command of ["view.pane_left", "view.split_right", "file.new_terminal"]) {
+    assert.equal(worksWhileLocked(command), false, command);
+  }
 });
 
 test("Close Tab ends no shell that a dialog or another page hides", () => {

@@ -42,7 +42,7 @@ __tethra_start= __tethra_tail= __tethra_A= __tethra_B=
 __tethra_none=()
 # An empty row above a prompt: 0 never, 1 not yet, 2 from now on.
 __tethra_rows=0
-[ "${__tethra_row:-}" = 1 ] && __tethra_rows=1
+case ${__tethra_row:-} in 1 | 2) __tethra_rows=$__tethra_row ;; esac
 
 # The user's options, off while a function of the hook works. allexport would
 # put the key into the environment, xtrace would print it, errexit would end
@@ -238,6 +238,10 @@ __tethra_ended() {
   local -a marks
   marks=()
   __tethra_state=1 __tethra_seen=0
+  __tethra_unwatch
+  # A shell that took the place of another one ends the command that did it.
+  [ -n "${__tethra_takes:-}" ] && was=0 && set -- 0 ';0'
+  unset __tethra_takes
   __tethra_strip
   if [ "$was" = 3 ]; then
     # No command was seen since the prompt. If the history has the entry the
@@ -406,6 +410,10 @@ __tethra_debug() {
   # Not in a subshell and not for what a function runs (functrace).
   [ "${BASH_SUBSHELL:-0}" = 0 ] && [ "${#FUNCNAME[@]}" -le 1 ] || return "$status"
   __tethra_seen=1
+  case $BASH_COMMAND in
+    exec[[:blank:]]*) __tethra_watch ;;
+    *) [ -z "${__tethra_watches:-}" ] || __tethra_unwatch ;;
+  esac
   case ${PROMPT_COMMAND[*]:-} in
     *"$__tethra_first"*) [ "$__tethra_state" -ge 2 ] || return "$status" ;;
   esac
@@ -464,6 +472,119 @@ __tethra_before() {
   __tethra_command "$__tethra_text" "$part" ''
   __tethra_marks "$__tethra_r"
   __tethra_write "$__tethra_r"
+  part=${BASH_COMMAND%%[[:space:];|&]*}
+  builtin declare -F "$part" >/dev/null 2>&1 && __tethra_watch "$(builtin declare -f "$part")"
+}
+
+# A shell that takes the place of this one: `exec bash`, a reload of the
+# configuration. It starts the way this one did, so that the tab keeps what
+# the hook gives it, through a function named exec. That function is there
+# only for a command in which exec is seen to start a shell, or that calls a
+# function in which it does: the file that `exec 3<file` opens would be closed
+# again when a function returns.
+__tethra_watches=
+__tethra_watch() {
+  local text=${1:-$BASH_COMMAND} before='(^|[[:space:];&|({])exec[[:space:]]+'
+  local starts="$before"'[^<>;&|]*(zsh|bash|\$)' opens="$before"'([0-9]*|\{[^}[:space:]]+\}|&)[<>]'
+  if [[ $text =~ $starts ]] && ! [[ $text =~ $opens ]]; then
+    [ -n "$__tethra_watches" ] && return
+    # Somebody else's. And a shell that keeps to POSIX has none.
+    builtin declare -F exec >/dev/null || shopt -qo posix && return
+    exec() { __tethra_exec "$@"; }
+    export -nf exec
+    __tethra_watches=1
+  else
+    __tethra_unwatch
+  fi
+}
+__tethra_unwatch() {
+  [ -n "${__tethra_watches:-}" ] || return 0
+  __tethra_watches=
+  case $(builtin declare -f exec) in *__tethra_exec*) unset -f exec ;; esac
+}
+
+# What exec is meanwhile. What the new shell is told is in its environment
+# alone: these variables end with this function, whatever becomes of it.
+__tethra_exec() {
+  local __tethra_opts IFS=$' \t\n' dir= login= status
+  local -a start
+  __tethra_enter
+  if __tethra_successor "$@"; then
+    local -x TETHRA_TAKES_OVER=1
+    [ -n "$__tethra_k" ] && local -x TETHRA_MARK_KEY=${__tethra_k#';k='}$__tethra_rest
+    [ "$__tethra_rows" != 0 ] && local -x TETHRA_PROMPT_ROW=2
+    [ -n "${__tethra_texts[0]-}" ] && local -x TETHRA_HOOK_RM=1
+    if [ "$__tethra_r" = zsh ]; then
+      case $(declare -p ZDOTDIR 2>/dev/null) in 'declare -'*x*' ZDOTDIR='*)
+        local -x TETHRA_USER_ZDOTDIR=$ZDOTDIR ;;
+      esac
+      local -x ZDOTDIR=$dir TETHRA_ZSH_HOOK=$dir/tethra.zsh
+    else
+      [ -n "$login" ] && local -x TETHRA_BASH_LOGIN=1
+      local -x TETHRA_BASH_HOOK=$dir/tethra.bash
+    fi
+    builtin exec "${start[@]}"
+    status=$?
+    [ -n "${__tethra_texts[0]-}" ] && command rm -rf -- "$dir"
+    __tethra_leave
+    return "$status"
+  fi
+  __tethra_leave
+  builtin exec "$@"
+}
+
+# Whether `exec $@` puts a zsh or a bash here that a user types into, by its
+# name and with no more than the options that say so. Then __tethra_r is
+# which, start is how to start it, and its files are in dir.
+__tethra_successor() {
+  local shell arg
+  [ "${BASH_SUBSHELL:-0}" = 0 ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || return
+  start=()
+  while [ "${1-}" = -l ]; do start=(-l) login=1; shift; done
+  [ $# -gt 0 ] || return
+  shell=$1; shift
+  __tethra_r=${shell##*/}
+  case $__tethra_r in zsh | bash) ;; *) return 1 ;; esac
+  case $shell in */*) ;; *) shell=$(type -P "$shell") ;; esac
+  [ -f "$shell" ] && [ -x "$shell" ] || return
+  for arg in "$@"; do
+    case $arg in
+      -l | --login | -li | -il) login=1 ;;
+      -i) ;;
+      *) return 1 ;;
+    esac
+  done
+  # Where the system's own file moves ZDOTDIR or reads no others, zsh would
+  # not read ours, and would keep the variables that it takes away.
+  [ "$__tethra_r" = zsh ] &&
+    command grep -Eq '^[^#]*(ZDOTDIR|[Rr][Cc][Ss])' /etc/zshenv /etc/zsh/zshenv 2>/dev/null && return 1
+  __tethra_files || return
+  case $__tethra_r in
+    zsh) start=(${start[0]+"${start[@]}"} "$shell" "$@") ;;
+    bash) start=("$shell" --rcfile "$dir/bashrc" -i) ;;
+  esac
+}
+
+# The directory with the start-up files in dir. On a host they are written
+# again, for the new shell alone, which removes them.
+__tethra_files() {
+  local name at=0
+  if [ -z "${__tethra_texts[0]-}" ]; then
+    dir=${__tethra_dir:-}
+    [ -n "$dir" ] && [ -d "$dir" ] && [ -O "$dir" ] || return
+    for name in .zshenv tethra.zsh bashrc tethra.bash; do
+      [ -f "$dir/$name" ] && [ -O "$dir/$name" ] || return
+    done
+    return 0
+  fi
+  dir=$(command mktemp -d "${TMPDIR:-/tmp}/tethra-si.XXXXXX" 2>/dev/null) || return
+  for name in .zshenv tethra.zsh bashrc tethra.bash; do
+    if ! builtin printf '%s\n' "${__tethra_texts[at]}" >|"$dir/$name"; then
+      command rm -rf -- "$dir"
+      return 1
+    fi
+    at=$((at + 1))
+  done 2>/dev/null
 }
 
 # Puts the hook into the DEBUG trap, in front of one that is there. These are

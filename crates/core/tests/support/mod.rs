@@ -52,7 +52,7 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Label of the lab's tmux socket. Together with a private `TMUX_TMPDIR` it
 /// keeps every lab on a server of its own; it is never the app's `tethra`.
-const TMUX_LABEL: &str = "tethra-sh";
+pub const TMUX_LABEL: &str = "tethra-sh";
 pub const TMUX_SESSION: &str = "lab";
 
 /// Where the shells and tmux are looked for.
@@ -690,9 +690,9 @@ impl Lab {
         let mut local_start = Vec::new();
         let command = match tab {
             Tab::Local(hooks) => {
-                let (kind, hook) = match shell {
-                    Shell::Zsh => (HookShell::Zsh, hooks.zsh),
-                    Shell::Bash => (HookShell::Bash, hooks.bash),
+                let kind = match shell {
+                    Shell::Zsh => HookShell::Zsh,
+                    Shell::Bash => HookShell::Bash,
                     Shell::Dash => shell.has_no_hooks(),
                 };
                 fs::write(home.join(shell.login_rc_file()), &user_rc).expect("user rc");
@@ -703,8 +703,11 @@ impl Lab {
                     plan = plan.with_prompt_row();
                 }
                 for (name, content) in plan.files {
-                    let is_hook = [ZSH_INTEGRATION, BASH_INTEGRATION].contains(&content);
-                    let content = if is_hook { hook } else { content };
+                    let content = match content {
+                        ZSH_INTEGRATION => hooks.zsh,
+                        BASH_INTEGRATION => hooks.bash,
+                        other => other,
+                    };
                     fs::write(start_up.join(name), content).expect("start-up file");
                 }
                 let secret =
@@ -1348,7 +1351,7 @@ pub fn persistent_tab_script() -> String {
 }
 
 /// The same for a host whose shell integration is switched off.
-fn plain_tab_script() -> String {
+pub fn plain_tab_script() -> String {
     in_the_lab(&ssh_persistent_plain_script(TMUX_SESSION))
 }
 

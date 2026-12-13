@@ -14,6 +14,15 @@ use uuid::Uuid;
 
 use crate::session_cmds::secret_variable;
 
+/// The directory a shell is asked to start in, if it can: a shell whose
+/// directory has gone, or lets nobody in, would not start at all.
+pub fn start_directory(dir: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(dir);
+    // Its own entry `.` is found only by who may enter it.
+    let enters = path.is_absolute() && path.join(".").is_dir();
+    enters.then_some(path)
+}
+
 /// Wrap a local [`ShellSpec`] so that the shell loads the app's hook.
 ///
 /// A shell without a hook (`sh`, `fish`) is started as asked, and so is any

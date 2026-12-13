@@ -1,0 +1,231 @@
+// programReplies.ts in the app's own terminal: what a program that asks about
+// the terminal gets, and what never arrives at a prompt or in the app's tmux.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { readFileSync } from "node:fs";
+
+import { setSessionMultiplexed } from "../paste";
+import { paletteColour } from "../programReplies";
+import {
+  createTerminal,
+  disposeTerminal,
+  scheduleFlushBlockPhases,
+  suppressTerminalUserInput,
+  writeTerminal,
+} from "../registry";
+import { currentTheme, listThemes, setTheme } from "../theme";
+
+const ESC = "\u001b";
+const ST = `${ESC}\\`;
+const ASK = {
+  primary: `${ESC}[c`,
+  secondary: `${ESC}[>c`,
+  name: `${ESC}[>q`,
+  red: `${ESC}]4;1;?\u0007`,
+  text: `${ESC}]10;?${ST}`,
+  background: `${ESC}]11;?\u0007`,
+  cursor: `${ESC}]12;?${ST}`,
+  scheme: `${ESC}[?996n`,
+};
+const { version } = JSON.parse(readFileSync("apps/ui/package.json", "utf8")) as { version: string };
+
+const colour = (hex: string): string =>
+  `rgb:${[1, 3, 5].map((at) => hex.slice(at, at + 2).repeat(2)).join("/")}`;
+const theme = () => {
+  const { def } = currentTheme();
+  return {
+    red: `${ESC}]4;1;${colour(def.ansi[1])}${ST}`,
+    text: `${ESC}]10;${colour(def.foreground)}${ST}`,
+    background: `${ESC}]11;${colour(def.background)}${ST}`,
+    cursor: `${ESC}]12;${colour(def.cursor)}${ST}`,
+    scheme: `${ESC}[?997;${def.appearance === "dark" ? 1 : 2}n`,
+  };
+};
+const KIND = { primary: `${ESC}[?1;2c`, secondary: `${ESC}[>0;276;0c`, name: `${ESC}P>|Tethra(${version})${ST}` };
+
+let opened = 0;
+function bench(t: TestContext) {
+  const id = `program-replies-${++opened}`;
+  const sent: string[] = [];
+  const { terminal } = createTerminal(id, {
+    onInput: (data) => sent.push(new TextDecoder().decode(data)),
+    onResize: () => undefined,
+  });
+  terminal.resize(100, 30);
+  t.after(() => disposeTerminal(id));
+  return {
+    id,
+    terminal,
+    sent,
+    print: (data: string) => writeTerminal(id, new TextEncoder().encode(data)),
+    mark: (phase: "promptStart" | "outputStart" | "commandEnd") => scheduleFlushBlockPhases(id, { phase }),
+    wait: (ms = 90) => new Promise<void>((done) => setTimeout(done, ms)),
+  };
+}
+
+test("a running program hears what the terminal is and what its colours are, in one write", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  print(Object.values(ASK).join(""));
+  await wait();
+  const colours = theme();
+  assert.deepEqual(sent, [
+    KIND.primary + KIND.secondary + KIND.name +
+      colours.red + colours.text + colours.background + colours.cursor + colours.scheme,
+  ]);
+  // The app's guard behind the lock screen knows the form of each of them
+  // (session_cmds/reply.rs): a name has no blank in it.
+  assert.match(KIND.name, /^\u001bP>\|[\w.()+-]+\u001b\\$/);
+});
+
+test("a question that arrives in pieces is one question", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  for (const char of `${ASK.background}${ASK.name}${ASK.primary}`) print(char);
+  await wait();
+  assert.deepEqual(sent, [theme().background + KIND.name + KIND.primary]);
+});
+
+test("the answer is the theme's, whatever a program has set", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  print(`${ESC}]11;rgb:dead/beef/cafe\u0007${ESC}]4;1;#123456\u0007${ESC}]10;#abcdef\u0007`);
+  print(`${ESC}]10;?;?;?\u0007${ESC}]4;1;?;300;?;x;?;250;?;2;#000000;7\u0007`);
+  await wait();
+  const { text, background, cursor, red } = theme();
+  assert.deepEqual(sent, [`${text}${background}${cursor}${red}${ESC}]4;250;rgb:bcbc/bcbc/bcbc${ST}`]);
+  assert.deepEqual(
+    [16, 21, 196, 231, 232, 255, 256, -1, 1.5].map((index) => paletteColour([], index)),
+    [
+      "rgb:0000/0000/0000", "rgb:0000/0000/ffff", "rgb:ffff/0000/0000", "rgb:ffff/ffff/ffff",
+      "rgb:0808/0808/0808", "rgb:eeee/eeee/eeee", undefined, undefined, undefined,
+    ],
+  );
+});
+
+test("nothing arrives at a prompt", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  const all = `${Object.values(ASK).join("")}${ESC}P$qm${ST}`;
+  // The program that asked has ended before the answer is due.
+  mark("outputStart");
+  print(all);
+  mark("commandEnd");
+  mark("promptStart");
+  await wait();
+  // Output at the prompt, from a job in the background.
+  print(all);
+  await wait();
+  assert.deepEqual(sent, []);
+});
+
+test("a file full of questions is no program that asks", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  // It goes by for longer than an answer is held.
+  for (let part = 0; part < 4; part += 1) {
+    print(`a line of text ${ASK.background}${ASK.primary}\r\n`.repeat(250));
+    await wait(25);
+  }
+  mark("commandEnd");
+  mark("promptStart");
+  await wait();
+  assert.deepEqual(sent, []);
+});
+
+test("a thousand questions get a thousand answers, and what is typed meanwhile stays whole", async (t) => {
+  const { terminal, sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  print(ASK.primary.repeat(1000));
+  await wait(10);
+  terminal.input("x");
+  await wait();
+  assert.deepEqual(sent, ["x", KIND.primary.repeat(1000)]);
+});
+
+test("a setting that is asked for waits as the rest does", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  print(`${ESC}P$qm${ST}`);
+  await wait(10);
+  assert.deepEqual(sent, []);
+  await wait();
+  assert.deepEqual(sent, [`${ESC}P1$r0m${ST}`]);
+});
+
+test("nothing is sent while the app types a command for the user", async (t) => {
+  const { id, sent, print, mark, wait } = bench(t);
+  mark("outputStart");
+  suppressTerminalUserInput(id, 300);
+  print(Object.values(ASK).join(""));
+  await wait();
+  assert.deepEqual(sent, []);
+  await wait(250);
+});
+
+test("the app's tmux hears of colours at once, also at a prompt, and never what would be typed", async (t) => {
+  const { id, sent, print, mark, wait } = bench(t);
+  setSessionMultiplexed(id, true);
+  const { scheme, text, background, red } = theme();
+  // At the start, and when the connection is another one. The shell in the
+  // pane may be anywhere.
+  const attached = `${ASK.scheme}${ASK.primary}${ASK.secondary}${ASK.name}${ASK.text}${ASK.background}${ASK.cursor}`;
+  print(attached);
+  await wait(10);
+  assert.deepEqual(sent.splice(0).sort(), [scheme, text, background].sort());
+  mark("promptStart");
+  print(attached);
+  await wait(10);
+  assert.deepEqual(sent.splice(0), [scheme, text, background]);
+  await wait();
+  assert.deepEqual(sent, []);
+  // What it hands on for a program is an answer for that program.
+  print(ASK.red);
+  mark("outputStart");
+  print(ASK.red);
+  await wait();
+  assert.deepEqual(sent, [red]);
+});
+
+test("a host without tmux has a plain shell in the same tab", async (t) => {
+  const { id, sent, print, mark, wait } = bench(t);
+  setSessionMultiplexed(id, true);
+  const all = Object.values(ASK).join("");
+  // Nobody has asked anything before its first prompt.
+  mark("promptStart");
+  mark("outputStart");
+  print(all);
+  mark("commandEnd");
+  mark("promptStart");
+  await wait();
+  assert.deepEqual(sent, []);
+  mark("outputStart");
+  print(`${ASK.primary}${ASK.background}`);
+  await wait();
+  assert.deepEqual(sent, [KIND.primary + theme().background]);
+});
+
+test("a program that has asked to hear of it is told of another theme", async (t) => {
+  const { sent, print, mark, wait } = bench(t);
+  const was = currentTheme().def;
+  t.after(() => setTheme(was));
+  const [dark, light] = (["dark", "light"] as const).map((kind) =>
+    listThemes().find((def) => def.appearance === kind && def.id !== was.id));
+  assert.ok(dark && light);
+  mark("outputStart");
+  print(`${ESC}[?2031$p`);
+  setTheme(light);
+  print(`${ESC}[?2031h${ESC}[?2031$p`);
+  await wait(5);
+  setTheme(dark);
+  setTheme(light);
+  assert.deepEqual(sent.splice(0), [
+    `${ESC}[?2031;2$y`, `${ESC}[?2031;1$y`, `${ESC}[?997;1n`, `${ESC}[?997;2n`,
+  ]);
+  // It was killed: the shell has not asked.
+  mark("commandEnd");
+  mark("promptStart");
+  await wait(5);
+  setTheme(dark);
+  await wait();
+  assert.deepEqual(sent, []);
+});

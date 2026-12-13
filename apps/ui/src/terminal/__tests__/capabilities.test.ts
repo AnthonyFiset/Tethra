@@ -21,6 +21,7 @@ test("the flags other modules are written against exist under these names", () =
     "inputSuggestions",
     "kittyKeyboard",
     "linkOpen",
+    "newTabFolder",
     "optionKey",
     "osc52",
     "promptCaretStyle",

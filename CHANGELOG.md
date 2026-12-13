@@ -78,6 +78,9 @@
 - **Emoji keep their row in order:** a family, a flag or a skin tone, which is several characters drawn as one, pushed the rest of its line aside. In persistent tabs every emoji now takes the cells that tmux gives it.
 - **No character is lost between two pieces of output:** a dash, a bullet or a quotation mark could be missing where the output happened to be cut in the middle of it.
 - **A screen reader can read the terminal:** VoiceOver and others get its rows and hear new output. Settings has the switch, under Terminal.
+- **Programs learn what terminal they run in and its colours:** editors and agents that ask for the background, the palette or the terminal's name got no answer and guessed. They hear it now, in persistent tabs the colours but the one of the cursor (tmux answers for itself there), and those that want to know are told when the theme changes between light and dark. An answer that comes too late for the program that asked is dropped and not typed at the prompt.
+- **The wheel moves less, man and vim as far as it was turned:** each turn moved them by one line, however far it went.
+- **`exec zsh` and `omz reload` keep the command blocks and the prompt box:** a shell that takes the place of the tab's own, zsh or bash, here and on hosts, had neither.
 
 ### Hosts
 
@@ -102,6 +105,8 @@
 
 ### Tabs
 
+- **Cmd+T opens another tab of what is in front:** a local tab beside a local one, another tab at the host of a host's tab, and for a project a shell in its folder. From a local tab it connected to the first saved host, and from a host's tab it only went back to that tab.
+- **A new tab and a split start in the folder you are in,** here and on hosts. "New tabs and splits start in" in Settings has the home folder instead.
 - **`exit` closes its tab, and no other:** a tab on a host connected again instead, and when one of several tabs ended, the others could lose their sessions. Ctrl-D does the same, also after a command that failed. A shell that something else ends with an error keeps its tab, so that its last lines can be read. Settings has the choice: after a clean exit, always or never.
 - **A tab says what became of its session:** a connection that fails keeps its tab and says what went wrong and what helps, with "Try again" and "Edit host". One that is lost is tried again after 1, 2, 5, 10, 20 and 30 seconds, with a countdown and "Connect now", and what was on the screen stays readable meanwhile. A persistent session that was detached can be reattached or ended.
 - **Two new hosts at once:** the question about an unknown host key waits for the one before it and names its host. The second one used to take the place of the first while it was being read.
@@ -117,6 +122,7 @@
 
 ### Splits
 
+- **Keys for panes:** Option+Cmd with an arrow goes to the pane in that direction, and Cmd+D and Shift+Cmd+D split to the right and down, as Cmd+\ and Shift+Cmd+\ still do. On Windows and Linux these are Ctrl+Alt with an arrow, Ctrl+Shift+D and Ctrl+Shift+E.
 - **You can see which pane has the keyboard:** the focused pane of a split has a thin accent line around it, and the text in the other panes recedes a little. A zoomed pane keeps its line, and its label, now at the top centre, names the keys that end the zoom.
 - **A new pane starts at its own width:** its shell first had the width of another one, and zsh left a `%` above its first prompt. So does the first tab of a window that is narrower than the last one was.
 

@@ -529,8 +529,11 @@ export function openTerminal(
   rows: number,
   muxSession?: string,
   opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  /** The folder of the host that its shell starts in, if there is one. */
+  cwd?: string,
 ): Promise<OpenTerminalResultDto> {
   return invoke<OpenTerminalResultDto>("open_terminal", {
+    cwd: cwd ?? null,
     hostId,
     cols,
     rows,

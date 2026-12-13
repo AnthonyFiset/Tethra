@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { useChrome } from "../lib/ChromeContext";
-import { modKeyLabel, shiftModLabel } from "../lib/chrome";
+import { modKeyLabel, shiftModLabel, splitKeyLabels } from "../lib/chrome";
 import { IconButton } from "./ui/Button";
 import {
   DropdownMenu,
@@ -99,6 +99,7 @@ export function TitleBar({
   const chrome = useChrome();
   const mod = modKeyLabel(chrome);
   const shiftMod = shiftModLabel(chrome);
+  const split = splitKeyLabels(chrome);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   void closeMenu;
@@ -222,13 +223,13 @@ export function TitleBar({
               {inWorkspace && onSplitRight && (
                 <DropdownMenuItem icon={<Columns2 size={14} />} onSelect={onSplitRight} disabled={!canSplit}>
                   Split right
-                  <span className="ml-auto text-fg-subtle">{mod}\</span>
+                  <span className="ml-auto text-fg-subtle">{split.right}</span>
                 </DropdownMenuItem>
               )}
               {inWorkspace && onSplitDown && (
                 <DropdownMenuItem icon={<Rows2 size={14} />} onSelect={onSplitDown} disabled={!canSplit}>
                   Split down
-                  <span className="ml-auto text-fg-subtle">{shiftMod}\</span>
+                  <span className="ml-auto text-fg-subtle">{split.down}</span>
                 </DropdownMenuItem>
               )}
               {inWorkspace && onToggleZoom && (

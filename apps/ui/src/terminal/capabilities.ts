@@ -32,6 +32,8 @@ export interface TerminalCaps {
   /** The command editor opens its completion menu when `inputCompletionMenu` is on. */
   inputCompletionMenu: boolean;
 
+  /** A new tab and a split start in the folder that `newTabFolder` says. */
+  newTabFolder: boolean;
   /** A tab whose shell ends closes as `closeTabOnExit` says. */
   closeTabOnExit: boolean;
   /** Closing a tab with a running program follows `closeRunning`. */
@@ -66,6 +68,7 @@ export const TERMINAL_CAPS: Readonly<TerminalCaps> = {
   inputCompletionMenu: true,
 
   // Tabs and sessions
+  newTabFolder: true,
   closeTabOnExit: true,
   closeRunning: true,
   restoreWorkspace: true,

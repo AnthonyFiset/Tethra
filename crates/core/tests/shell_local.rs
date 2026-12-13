@@ -15,6 +15,8 @@ mod completion;
 mod hosts;
 #[path = "shell_local/marks.rs"]
 mod marks;
+#[path = "shell_local/reload.rs"]
+mod reload;
 #[path = "shell_local/rows.rs"]
 mod rows;
 
@@ -97,6 +99,9 @@ fn the_files_of_a_local_tab_parse() {
         let dir = tempfile::tempdir().expect("temp dir");
         let plan = local_shell_plan(kind, &dir.path().display().to_string(), None, true);
         for (name, content) in plan.files {
+            if (name == ".zshenv" || name == "tethra.zsh") != (kind == HookShell::Zsh) {
+                continue; // of the other shell
+            }
             let path = dir.path().join(name);
             fs::write(&path, content).expect("file of a local tab");
             let parsed = Command::new(&program)
@@ -117,7 +122,8 @@ fn the_files_of_a_local_tab_parse() {
 
 /// The start-up files of a local tab need names for themselves. They take
 /// them along, whatever the hook is: here one that reports the prompt and does
-/// nothing else.
+/// nothing else. What stays besides it is how to start the shell that takes the
+/// place of this one.
 #[test]
 fn only_the_hook_stays_in_a_local_tab() {
     let hooks = Hooks {
@@ -132,14 +138,25 @@ fn only_the_hook_stays_in_a_local_tab() {
         (
             Shell::Zsh,
             "print -l ${(k)functions} ${(k)parameters} $precmd_functions; sched",
-            &["__tethra_precmd", "__tethra_prompt"][..],
+            &[
+                "__tethra_dir",
+                "__tethra_precmd",
+                "__tethra_prompt",
+                "__tethra_texts",
+            ][..],
         ),
         // The first command is for `$_`, which holds the last word of the one
         // before.
         (
             Shell::Bash,
             "true x; set; declare -F",
-            &["__tethra_order"][..],
+            &[
+                "__tethra_dir",
+                "__tethra_order",
+                "__tethra_rest",
+                "__tethra_takes",
+                "__tethra_texts",
+            ][..],
         ),
     ] {
         let Some(lab) = &mut Lab::start_with(shell, Place::Direct, hooks) else {

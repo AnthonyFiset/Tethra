@@ -29,7 +29,7 @@ use super::links::{
 use super::mux_client::{ClientInOutput, MuxClient, TELL_CLIENT};
 use super::sftp::SftpSession;
 use crate::model::{AuthMaterial, Host, KnownHostKey, PtySize, SecretBytes, SecretString};
-use crate::terminal::{SessionSecret, fill_mark_key};
+use crate::terminal::{SessionSecret, fill_mark_key, is_start_dir, with_start_dir};
 use crate::{Error, Result};
 
 /// Lookup / update host records (including known-host keys after TOFU).
@@ -435,10 +435,12 @@ fn in_tmux(name: &str, former: Option<MuxClient>, script: &str) -> String {
 enum Opens<'a> {
     /// A shell, inside the tmux session of this name where the host has tmux.
     /// `prompt_row`: whether it leaves an empty row in front of its prompts.
+    /// `start_dir`: the directory a new shell starts in, or the home directory.
     /// `former`: the client that this tab had there before, see [`MuxClient`].
     Shell {
         mux_session: Option<&'a str>,
         prompt_row: bool,
+        start_dir: Option<&'a str>,
         former: Option<MuxClient>,
     },
     /// A tmux session that is there, as it is.
@@ -539,22 +541,26 @@ impl SessionManager {
         size: PtySize,
         mux_session: Option<&str>,
     ) -> Result<PtyOpenResult> {
-        self.open_pty_spaced(host_id, size, mux_session, false)
+        self.open_pty_spaced(host_id, size, mux_session, false, None)
             .await
     }
 
     /// As [`Self::open_pty_named`]. `prompt_row`: whether the shell leaves an
-    /// empty row between a command and the next prompt.
+    /// empty row between a command and the next prompt. `start_dir`: where it
+    /// starts, if the host has such a directory and lets the user in; see
+    /// [`with_start_dir`](crate::terminal::with_start_dir).
     pub async fn open_pty_spaced(
         &self,
         host_id: Uuid,
         size: PtySize,
         mux_session: Option<&str>,
         prompt_row: bool,
+        start_dir: Option<&str>,
     ) -> Result<PtyOpenResult> {
         let opens = Opens::Shell {
             mux_session,
             prompt_row,
+            start_dir: start_dir.filter(|dir| is_start_dir(dir)),
             former: None,
         };
         let open = self.open_unlocked(host_id, size, opens);
@@ -574,6 +580,7 @@ impl SessionManager {
         let opens = Opens::Shell {
             mux_session: Some(mux_session),
             prompt_row,
+            start_dir: None,
             former,
         };
         let open = self.open_unlocked(host_id, size, opens);
@@ -735,14 +742,18 @@ impl SessionManager {
             Opens::Shell {
                 mux_session,
                 prompt_row,
+                start_dir,
                 former,
             } if integrate => {
                 let wrapper = match mux_session {
                     Some(name) => {
                         let script = crate::terminal::ssh_persistent_wrapper_script(name);
-                        in_tmux(name, former, &script)
+                        in_tmux(name, former, &with_start_dir(&script, start_dir))
                     }
-                    None => crate::terminal::ssh_default_wrapper_command(),
+                    None => {
+                        let script = crate::terminal::ssh_default_wrapper_script();
+                        crate::terminal::stage0_encode(&with_start_dir(&script, start_dir))
+                    }
                 };
                 let wrapper = crate::terminal::with_prompt_row(&wrapper, prompt_row);
                 secret = SessionSecret::for_command(&wrapper);
@@ -751,16 +762,23 @@ impl SessionManager {
             }
             Opens::Shell {
                 mux_session: Some(name),
+                start_dir,
                 former,
                 ..
             } => {
                 let script = crate::terminal::ssh_persistent_plain_script(name);
-                let cmd = in_tmux(name, former, &script);
+                let cmd = in_tmux(name, former, &with_start_dir(&script, start_dir));
                 channel.exec(true, cmd.as_str()).await?;
             }
             Opens::Shell {
-                mux_session: None, ..
-            } => channel.request_shell(true).await?,
+                start_dir: Some(dir),
+                ..
+            } => {
+                let script = with_start_dir(&crate::terminal::ssh_plain_script(), Some(dir));
+                let cmd = crate::terminal::stage0_encode(&script);
+                channel.exec(true, cmd.as_str()).await?;
+            }
+            Opens::Shell { .. } => channel.request_shell(true).await?,
         }
         let mux_session = opens.mux_session();
 

@@ -71,8 +71,8 @@ export function terminalMenuGroups(actions: TerminalMenuActions): MenuEntry[][] 
     [
       ...entry("Clear", actions.clear, { shortcut: "⇧⌘K" }),
       ...entry("Find", actions.find, { shortcut: "⌘F" }),
-      ...entry("Split right", actions.splitRight, { shortcut: "⌘\\" }),
-      ...entry("Split down", actions.splitDown, { shortcut: "⇧⌘\\" }),
+      ...entry("Split right", actions.splitRight, { shortcut: "⌘D" }),
+      ...entry("Split down", actions.splitDown, { shortcut: "⇧⌘D" }),
     ],
     entry("Close tab", actions.close, { shortcut: "⌘W" }),
   ].filter((group) => group.length > 0);

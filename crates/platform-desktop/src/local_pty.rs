@@ -66,6 +66,9 @@ impl LocalPty for DesktopLocalPty {
         let mut command = CommandBuilder::new(&spec.program);
         command.args(&spec.args);
         if let Some(cwd) = spec.cwd {
+            // The name it was reached by, which the shell would not know of a
+            // directory behind a symbolic link.
+            command.env("PWD", &cwd);
             command.cwd(cwd);
         }
         command.env("TERM", "xterm-256color");

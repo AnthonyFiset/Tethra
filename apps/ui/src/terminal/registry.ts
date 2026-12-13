@@ -78,6 +78,7 @@ import {
 } from "./sessionPlace";
 import { createOutputFlow, type OutputFlow } from "./outputFlow";
 import { sizeText } from "./pure/sizeText";
+import { programReply } from "./programReplies";
 import { pixels } from "./sizeReports";
 import { createSizeHold, type Handover, type SizeHold } from "./sizeHold";
 import { SyncClearFilter } from "./syncFilter";
@@ -508,6 +509,12 @@ export function createTerminal(
   terminal.onData((data) => {
     // Full suppress during UI inject (tools Insert, Assist, block Rerun…).
     if (inputIsSuppressed(sessionId)) return;
+
+    // What programs ask about the terminal has answers of its own, which wait
+    // for their moment (programReplies.ts).
+    const verdict = programReply(sessionId, data);
+    if (verdict === "send") lane.reply(data);
+    if (verdict) return;
 
     // Always drop pure DA / OSC color replies — never legitimate typing.
     // Outside modal-inject gates, strip only genuine ESC-prefixed replies so

@@ -10,12 +10,14 @@
 # that is not such a key is none.
 typeset -g +x __tethra_hookfile=${TETHRA_ZSH_HOOK-} __tethra_remove=${TETHRA_HOOK_RM-}
 typeset -g +x __tethra_key=${TETHRA_MARK_KEY-} __tethra_token= __tethra_row=${TETHRA_PROMPT_ROW-}
+# Set when this shell takes the place of one whose last command is still open.
+typeset -g +x __tethra_takes=${TETHRA_TAKES_OVER-}
 if (( ${+TETHRA_USER_ZDOTDIR} )); then
   export ZDOTDIR=$TETHRA_USER_ZDOTDIR
 else
   unset ZDOTDIR
 fi
-unset TETHRA_ZSH_HOOK TETHRA_USER_ZDOTDIR TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
+unset TETHRA_ZSH_HOOK TETHRA_USER_ZDOTDIR TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW TETHRA_TAKES_OVER
 if [[ ${#__tethra_key} == 64 && $__tethra_key != *[^0123456789abcdef]* ]]; then
   __tethra_token=${__tethra_key[33,64]}
   __tethra_key=${__tethra_key[1,32]}
@@ -29,11 +31,18 @@ unset TETHRA_SHELL_INTEGRATION
 if [[ -o interactive && -n $__tethra_hookfile ]]; then
   # On a host the files were made for this shell alone. They go before a file
   # of the user's can end this shell or go on as another one.
+  # The shell keeps their texts, for one that takes its place; here it keeps
+  # the name of the directory.
   typeset -g +x __tethra_hooktext=
+  typeset -gH +x __tethra_dir=${__tethra_hookfile:h}
+  typeset -gaH __tethra_texts
   if [[ -n $__tethra_remove && $__tethra_hookfile == */tethra-si.*/tethra.zsh && -r $__tethra_hookfile ]]; then
-    __tethra_hooktext="$(<$__tethra_hookfile)"
-    command rm -f -- "$__tethra_hookfile" "${__tethra_hookfile:h}/.zshenv" 2>/dev/null
-    command rmdir -- "${__tethra_hookfile:h}" 2>/dev/null
+    __tethra_texts=("$(<$__tethra_dir/.zshenv)" "$(<$__tethra_hookfile)"
+      "$(<$__tethra_dir/bashrc)" "$(<$__tethra_dir/tethra.bash)") 2>/dev/null
+    __tethra_hooktext=$__tethra_texts[2]
+    command rm -f -- "$__tethra_dir"/{.zshenv,tethra.zsh,bashrc,tethra.bash} 2>/dev/null
+    command rmdir -- "$__tethra_dir" 2>/dev/null
+    __tethra_dir=
   fi
   unset __tethra_remove
   # Loads the hook at the first prompt, when every start-up file has run.
@@ -61,7 +70,7 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
     elif [[ -r $hookfile ]]; then
       builtin source "$hookfile"
     fi
-    builtin unset __tethra_key __tethra_token __tethra_row
+    builtin unset __tethra_key __tethra_token __tethra_row __tethra_takes
     (( ${+functions[__tethra_precmd]} )) || return ec
     __tethra_precmd
     __tethra_prompt
@@ -73,7 +82,7 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
   precmd_functions+=(__tethra_boot)
   zmodload zsh/sched 2>/dev/null && sched +0 __tethra_boot due
 else
-  unset __tethra_hookfile __tethra_remove __tethra_key __tethra_token __tethra_row
+  unset __tethra_hookfile __tethra_remove __tethra_key __tethra_token __tethra_row __tethra_takes
 fi
 
 # Last, and at the top level: what it declares has to be global, and zsh has

@@ -45,6 +45,7 @@ const FILE_EDITORS = ["textEditor", "vscode", "cursor", "zed", "finder"] as cons
 const UNICODE_WIDTHS = ["legacy", "clusters"] as const;
 const METAL_LAYERS = ["above", "below"] as const;
 const BLOCK_SPACINGS = ["comfortable", "compact"] as const;
+const NEW_TAB_FOLDERS = ["current", "home"] as const;
 const CLOSE_TAB_ON_EXIT = ["clean", "always", "never"] as const;
 const CLOSE_RUNNING = ["ask", "detach", "end"] as const;
 
@@ -81,6 +82,8 @@ export type BlockSpacingPref = (typeof BLOCK_SPACINGS)[number];
  * Close the tab when its shell ends: after a clean exit or when the user left
  * it, always, or never.
  */
+/** Where a new tab and a split start: in the folder of the tab in front, or at home. */
+export type NewTabFolderPref = (typeof NEW_TAB_FOLDERS)[number];
 export type CloseTabOnExitPref = (typeof CLOSE_TAB_ON_EXIT)[number];
 /** Closing a tab whose program is still running: ask, keep it running, end it. */
 export type CloseRunningPref = (typeof CLOSE_RUNNING)[number];
@@ -125,6 +128,7 @@ const KEYS = {
   terminalThemeDark: "tethra.theme.dark",
   terminalThemeLight: "tethra.theme.light",
   followSystemTheme: "tethra.theme.followSystem",
+  newTabFolder: "tethra.sessions.newTabFolder",
   closeTabOnExit: "tethra.sessions.closeTabOnExit",
   closeRunning: "tethra.sessions.closeRunning",
   restoreWorkspace: "tethra.sessions.restoreWorkspace",
@@ -193,6 +197,7 @@ export const DEFAULTS = {
   followSystemTheme: false,
   /** Themes added from files, as terminal/theme/ownThemes.ts writes them; empty for none. */
   ownThemes: "",
+  newTabFolder: "current" as NewTabFolderPref,
   closeTabOnExit: "clean" as CloseTabOnExitPref,
   closeRunning: "ask" as CloseRunningPref,
   restoreWorkspace: true,
@@ -511,6 +516,7 @@ export const PREFS = {
   inputCompletionMenu: flag(KEYS.inputCompletionMenu, DEFAULTS.inputCompletionMenu),
 
   // Tabs and sessions
+  newTabFolder: choice(KEYS.newTabFolder, NEW_TAB_FOLDERS, DEFAULTS.newTabFolder),
   closeTabOnExit: choice(KEYS.closeTabOnExit, CLOSE_TAB_ON_EXIT, DEFAULTS.closeTabOnExit),
   closeRunning: choice(KEYS.closeRunning, CLOSE_RUNNING, DEFAULTS.closeRunning),
   restoreWorkspace: flag(KEYS.restoreWorkspace, DEFAULTS.restoreWorkspace),
@@ -1093,6 +1099,7 @@ export function resetTerminalPrefs(): void {
   resetPref("optionKey");
   resetPref("linkOpen");
   resetPref("fileEditor");
+  resetPref("newTabFolder");
   resetPref("closeTabOnExit");
   resetPref("closeRunning");
   resetPref("restoreHistoryRows");

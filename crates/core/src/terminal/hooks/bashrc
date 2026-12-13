@@ -10,11 +10,15 @@ __tethra_login=${TETHRA_BASH_LOGIN:-}
 __tethra_remove=${TETHRA_HOOK_RM:-}
 __tethra_key=${TETHRA_MARK_KEY:-}
 __tethra_row=${TETHRA_PROMPT_ROW:-}
-unset TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
-export -n __tethra_key __tethra_row
+# Set when this shell takes the place of one whose last command is still open.
+__tethra_takes=${TETHRA_TAKES_OVER:-}
+unset TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW TETHRA_TAKES_OVER
+# The other digits are the line editor's of a zsh that takes this one's place.
+__tethra_rest=
+export -n __tethra_key __tethra_rest __tethra_row __tethra_takes
 case ${#__tethra_key}:$__tethra_key in
   64:*[!0123456789abcdef]*) __tethra_key= ;;
-  64:*) __tethra_key=${__tethra_key:0:32} ;;
+  64:*) __tethra_rest=${__tethra_key:32} __tethra_key=${__tethra_key:0:32} ;;
   *) __tethra_key= ;;
 esac
 # The mark of a shell that has the hook. An app that was started from a tab
@@ -23,11 +27,18 @@ unset TETHRA_SHELL_INTEGRATION
 
 # On a host the files were made for this shell alone, which has read this one.
 # They go before a file of the user's can end this shell or go on as another.
+# The shell keeps their texts, for one that takes its place; here it keeps the
+# name of the directory.
 __tethra_hooktext=
+__tethra_dir=${__tethra_hookfile%/*}
+__tethra_texts=()
 case $__tethra_remove$__tethra_hookfile in 1*/tethra-si.*/tethra.bash)
-  [ -r "$__tethra_hookfile" ] && __tethra_hooktext=$(<"$__tethra_hookfile")
-  command rm -f -- "$__tethra_hookfile" "${__tethra_hookfile%/*}/bashrc" 2>/dev/null
-  command rmdir -- "${__tethra_hookfile%/*}" 2>/dev/null ;;
+  { __tethra_texts=("$(<"$__tethra_dir/.zshenv")" "$(<"$__tethra_dir/tethra.zsh")"
+    "$(<"$__tethra_dir/bashrc")" "$(<"$__tethra_hookfile")"); } 2>/dev/null
+  __tethra_hooktext=${__tethra_texts[3]}
+  command rm -f -- "$__tethra_dir"/{.zshenv,tethra.zsh,bashrc,tethra.bash} 2>/dev/null
+  command rmdir -- "$__tethra_dir" 2>/dev/null
+  __tethra_dir= ;;
 esac
 unset __tethra_remove
 
