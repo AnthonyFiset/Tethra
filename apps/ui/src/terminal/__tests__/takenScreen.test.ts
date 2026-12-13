@@ -36,6 +36,10 @@ class Tmux {
   wrapped = 0;
   /** The host does not answer. */
   silent = false;
+  /** The first row of the screen when it was cleared last. */
+  private top = 0;
+  /** The rows that were on it. tmux has kept them, and this terminal has not. */
+  private readonly gone = new Set<number>();
 
   constructor(t: TestContext, scrollback = 5000) {
     const { terminal } = createTerminal(this.id, { onInput: () => undefined, onResize: () => undefined });
@@ -56,7 +60,7 @@ class Tmux {
     return new Promise((resolve) => this.terminal.write("", resolve));
   }
   private above(): number {
-    return Math.max(0, this.rows.length - this.height);
+    return Math.max(this.top, this.rows.length - this.height);
   }
   private screen(): string[] {
     const rows = this.page ?? this.rows.slice(this.above());
@@ -80,12 +84,20 @@ class Tmux {
     this.send(`${command}\r\n${[...output, "$ "].join("\r\n")}`);
     await this.parsed();
   }
+  /** Ctrl+L: what is on the screen goes up into the history of tmux. */
+  async clear(): Promise<void> {
+    for (let row = this.above(); row < this.rows.length; row++) this.gone.add(row);
+    this.top = this.rows.length;
+    this.rows.push("$ ");
+    this.send("\x1b[2;1H\x1b[J\x1b[H\x1b[K$ ");
+    await this.parsed();
+  }
   /** Draws all of the screen, as tmux does when a program changes it. */
   async redraw(forSize = false): Promise<void> {
     await this.parsed();
     const { by, named } = this;
     if (by.running) noteDrawnAnew(this.id, this.terminal, { by, named, forSize });
-    const last = this.page ? this.height : Math.min(this.rows.length, this.height);
+    const last = this.page ? this.height : Math.min(this.rows.length - this.above(), this.height);
     this.send(`\x1b[?25l\x1b[H${this.screen().map((row) => `${row}\x1b[K`).join("\r\n")}\x1b[?25h\x1b[${last};3H`);
     await this.parsed();
   }
@@ -150,7 +162,7 @@ class Tmux {
     return rows;
   }
   expected(): string[] {
-    return this.rows.map((row) => row.trimEnd());
+    return this.rows.filter((_, row) => !this.gone.has(row)).map((row) => row.trimEnd());
   }
   hasPages(): boolean {
     return this.shown().some((row) => row.startsWith("page"));
@@ -277,6 +289,24 @@ test("an editor that another command has opened has all of the window, until it 
   await tmux.close();
   await tmux.end();
   assert.equal(sessionFullScreen(tmux.id), false);
+});
+
+test("so it is a few commands after Ctrl+L, where tmux has rows that were taken away here", async (t) => {
+  const tmux = new Tmux(t);
+  await tmux.run("seq", ...numbered("row", 60));
+  await tmux.clear();
+  await tmux.run("echo one", "one");
+  await tmux.clear();
+  await tmux.run("echo two", "two");
+  for (const command of ["less f", "vi f"]) {
+    await tmux.open(command);
+    await pause(1100);
+    await tmux.turn(30);
+    await tmux.close();
+    await tmux.end();
+    await rowsSettled(tmux.id);
+    assert.deepEqual(tmux.shown(), tmux.expected(), command);
+  }
 });
 
 test("two programs, one after the other, leave nothing of either", async (t) => {

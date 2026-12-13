@@ -27,6 +27,8 @@ interface Session {
   lost?: boolean;
   /** What the terminal has above the rows of `all`, and tmux has not. */
   own?: readonly string[];
+  /** Rows of `all` that Ctrl+L took off the screen of the terminal. */
+  cleared?: readonly number[];
 }
 
 function play({
@@ -39,14 +41,17 @@ function play({
   counted = place,
   lost = false,
   own = [],
+  cleared = [],
 }: Session): {
-  plan: Change | string;
+  plan: Omit<Change, "away"> | string;
   rows: string[];
+  away?: number;
 } {
   const history = all.length - screen;
   const more = Math.max(0, history - asked);
-  const rows = [...own, ...(lost ? [] : all.slice(top, place)), ...drawn, ...all.slice(history)];
-  const first = lost ? 0 : own.length + place - top;
+  const before = lost ? [] : all.slice(top, place).filter((_, i) => !cleared.includes(top + i));
+  const rows = [...own, ...before, ...drawn, ...all.slice(history)];
+  const first = lost ? 0 : own.length + before.length;
   const terminal: Drawn = {
     rows,
     first,
@@ -55,6 +60,7 @@ function play({
     screen,
     place: counted,
     exact: counted === place,
+    cleared: cleared.map((row, i) => ({ above: own.length + row - top - i, rows: [all[row]] })),
   };
   const kept = all.slice(more);
   const plan = planGivenBack(terminal, { rows: kept, more, whole: more === 0 });
@@ -62,7 +68,12 @@ function play({
   assert.ok(plan.from <= plan.to && plan.put.from <= plan.put.to && plan.to <= rows.length - screen);
   if (plan.above !== null) assert.equal(plan.above, history - place, "the program began there");
   const put = kept.slice(plan.put.from, plan.put.to);
-  return { plan, rows: [...rows.slice(0, plan.from), ...put, ...rows.slice(plan.to)] };
+  const left = [...rows.slice(0, plan.from), ...put, ...rows.slice(plan.to)];
+  const { away, ...change } = plan;
+  // What is still away can be forgotten, and nothing that is there is taken for it.
+  const back = left.filter((text) => text === "$").length;
+  if (cleared.length > 0) assert.ok(away <= cleared.length - back, `${away} away, and ${back} back`);
+  return { plan: change, rows: left, away };
 }
 
 const PAGES = numbered("page", 0, 70);
@@ -162,6 +173,25 @@ test("rows that are everywhere prove no place, also where they fit only once", (
   }
 });
 
+test("a prompt that Ctrl+L took away a few rows above the program is no reason to leave its pages", () => {
+  const all = [...numbered("row", 0, 70), "$", "$", "$ echo one", "one", "$ less", ...numbered("more", 0, 30)];
+  const session: Session = { all, place: 75, drawn: PAGES, screen: 24, cleared: [70, 71] };
+  const left = all.filter((text) => text !== "$");
+  assert.deepEqual(play(session).rows, left);
+  assert.equal(play(session).away, 2, "tmux has more there than the terminal, also from now on");
+  // Counted for another program, or not in time.
+  assert.deepEqual(play({ ...session, counted: 70 }).rows, left);
+  assert.deepEqual(play({ ...session, counted: null }).rows, left);
+  // tmux tells some of its rows only: with more of them it is certain.
+  assert.equal(play({ ...session, counted: null, asked: 20 }).plan, "more");
+  // Directly above it, and what was cleared does not come back.
+  assert.deepEqual(play({ ...session, place: 72 }).rows, left);
+  assert.equal(play({ ...session, place: 72 }).away, 2);
+  assert.deepEqual(play({ ...session, place: 72, counted: null }).rows, left);
+  // It is cleared at the host, too.
+  assert.equal(play({ ...session, all: left, place: 73, cleared: [] }).rows.length, left.length);
+});
+
 test("two that do not show the same screen are not compared", () => {
   const rows = [...numbered("row", 0, 50), ...PAGES, ...numbered("row", 50, 74)];
   const drawn = { rows, first: 50, since: 0, lost: false, screen: 24, place: 50, exact: true };
@@ -186,6 +216,7 @@ function numbersFrom(seed: number): () => number {
 test("whatever was printed and drawn, the terminal has the rows of tmux one below the other, or is left alone", () => {
   const cases = Number(process.env.CASES ?? 60_000);
   let sure = 0;
+  let withCleared = 0;
   for (let seed = 1; seed <= cases; seed++) {
     const random = numbersFrom(seed);
     const upTo = (max: number): number => Math.floor(random() * (max + 1));
@@ -198,11 +229,15 @@ test("whatever was printed and drawn, the terminal has the rows of tmux one belo
     // A screen that has grown since shows some of what was above it.
     const place = Math.min(all.length, upTo(history + (random() < 0.3 ? screen : 0)));
     const top = random() < 0.5 ? 0 : upTo(place);
+    const lost = place > 0 && random() < 0.1;
+    // Prompts that Ctrl+L took off the screen here. They all read the same.
+    const clears = place > top && !lost && random() < 0.4 ? [0, 1, 2].slice(upTo(2)) : [];
+    const cleared = [...new Set(clears.map(() => top + upTo(place - top - 1)))].sort((a, b) => a - b);
+    for (const row of cleared) all[row] = "$";
     const since = all.slice(place, history);
     // What went up can have rows of the output among it, and the same texts.
     const drawn = [...some(upTo(60)), ...(random() < 0.3 ? since.slice(upTo(since.length)) : [])];
     if (random() < 0.2) drawn.unshift(...since.slice(0, upTo(since.length)));
-    const lost = place > 0 && random() < 0.1;
     // Counted for another program of the same command, with rows in between.
     const off = random() < 0.3 ? upTo(2 * screen) - screen : 0;
     const { plan, rows } = play({
@@ -214,14 +249,23 @@ test("whatever was printed and drawn, the terminal has the rows of tmux one belo
       lost,
       asked: random() < 0.5 ? Infinity : upTo(history),
       counted: random() < 0.3 ? null : place + off,
+      cleared,
     });
     if (typeof plan === "string") {
       assert.notEqual(plan, "moved", `seed ${seed}`);
       continue;
     }
     sure += 1;
-    assert.deepEqual(rows, all.slice(all.length - rows.length), `seed ${seed}`);
-    if (!lost) assert.ok(rows.length >= Math.min(all.length - top, all.length), `seed ${seed}: rows are gone`);
+    if (cleared.length > 0) withCleared += 1;
+    // From the last row up. Only what was cleared can be missing.
+    let at = all.length;
+    for (const text of [...rows].reverse()) {
+      at -= 1;
+      while (text !== "$" && all[at] === "$") at -= 1;
+      assert.equal(text, all[at], `seed ${seed}`);
+    }
+    if (!lost) assert.ok(rows.length >= all.length - top - cleared.length, `seed ${seed}: rows are gone`);
   }
   assert.ok(sure > cases / 4, `sure of ${sure} in ${cases}`);
+  assert.ok(withCleared > cases / 12, `sure of ${withCleared} with a prompt that was cleared`);
 });

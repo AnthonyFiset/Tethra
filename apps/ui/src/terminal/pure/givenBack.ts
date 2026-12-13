@@ -44,6 +44,14 @@ export interface Drawn {
   place: number | null;
   /** That was counted for this very program. */
   exact: boolean;
+  /** What was cleared from the screen here, from the top. tmux has kept it. */
+  cleared?: readonly Cleared[];
+}
+
+/** Rows that stood in front of row `above` of the terminal. */
+export interface Cleared {
+  above: number;
+  rows: readonly string[];
 }
 
 export interface KeptRows {
@@ -65,11 +73,68 @@ export interface Change {
    * above the screen then; below zero: it is on the screen. null: what comes is
    * right, and that row can be another. */
   above: number | null;
+  /** So many of the pieces that were cleared are still away then, from the top. */
+  away: number;
 }
 
 /** "moved": the two do not show the same screen. "more": rows from further up
  * could tell the place. "unsure": nothing can. */
-export function planGivenBack(drawn: Drawn, kept: KeptRows): Change | "moved" | "more" | "unsure" {
+type Untold = "moved" | "more" | "unsure";
+
+/** `counted`: tmux itself has said how many rows were above. "none": no place
+ * has the rows of the terminal above it. */
+type Found<T> = (T & { counted: boolean }) | Untold | "none";
+
+export function planGivenBack(drawn: Drawn, kept: KeptRows): Change | Untold {
+  const { rows, first, since, cleared = [] } = drawn;
+  const told = (plan: ReturnType<typeof planAs>): Change | Untold => {
+    if (plan === "none") return "unsure";
+    if (typeof plan === "string") return plan;
+    const { change, counted } = plan;
+    const right = Math.min(first, change.from);
+    // Counted, what comes begins with the first row of the program. Else it can
+    // begin with what was cleared directly above that one.
+    const isBehind = counted && change.above !== null && change.above >= 0;
+    const isNext = cleared.some(({ above }) => above === first);
+    const isAway = (above: number): boolean => above < right || (isBehind && above === first);
+    return {
+      ...change,
+      above: isNext && !counted ? null : change.above,
+      away: cleared.filter(({ above }) => isAway(above)).length,
+    };
+  };
+  const plain = planAs(drawn, kept);
+  const pieces = cleared.filter(({ above }) => above >= since && above <= first);
+  if (pieces.length === 0) return told(plain);
+
+  // The rows above the first one are those that tmux has only together with what
+  // was cleared here. Without that another place can read the same.
+  const find = (row: number): { own: number; text: string | undefined } => {
+    let own = row;
+    for (const { above, rows: gone } of pieces) {
+      if (own < above) break;
+      if (own < above + gone.length) return { own: above, text: gone[own - above] };
+      own -= gone.length;
+    }
+    return { own, text: rows.at(own) };
+  };
+  const count = pieces.reduce((sum, { rows: gone }) => sum + gone.length, 0);
+  const all: Rows = { length: rows.length + count, at: (row) => find(row).text };
+  const plan = planAs({ ...drawn, rows: all, first: first + count }, kept);
+  const isPlain = typeof plain !== "string" && plain.counted;
+  if (typeof plan !== "string" && (plan.counted || !isPlain)) {
+    const { from, to } = plan.change;
+    let away = cleared.findIndex((piece) => piece === pieces[0]);
+    let end = 0;
+    for (const { above, rows: gone } of pieces) if (above + (end += gone.length) <= from) away += 1;
+    return { ...plan.change, from: find(from).own, to: find(to).own, away };
+  }
+  // tmux has not kept it, or the rows up to it tell the place by themselves.
+  if (isPlain || plan === "none" || pieces.every(({ above }) => above === first)) return told(plain);
+  return plain === "more" ? plain : told(plan);
+}
+
+function planAs(drawn: Drawn, kept: KeptRows): Found<{ change: Omit<Change, "away"> }> {
   const { rows, first, since, screen } = drawn;
   const here = (row: number): string => plainRow(rows.at(row) ?? "");
   const there = (row: number): string => plainRow(kept.rows.at(row) ?? "");
@@ -79,7 +144,7 @@ export function planGivenBack(drawn: Drawn, kept: KeptRows): Change | "moved" | 
   for (let row = 0; row < screen; row++) if (here(last + row) !== there(end + row)) return "moved";
   const found = placeOf(drawn, kept, here, there);
   if (typeof found === "string") return found;
-  const { place } = found;
+  const { place, counted } = found;
   // A taller screen can show rows again that were above it. They are not to be
   // there twice.
   const up = Math.min(first - since, Math.max(0, place - end));
@@ -99,7 +164,7 @@ export function planGivenBack(drawn: Drawn, kept: KeptRows): Change | "moved" | 
     change.to -= 1;
     put.to -= 1;
   }
-  return change;
+  return { change, counted };
 }
 
 /** Where the first row that the program may have drawn on is in what tmux has
@@ -110,21 +175,21 @@ function placeOf(
   { rows, more, whole }: KeptRows,
   here: (row: number) => string,
   there: (row: number) => string,
-): { place: number; sure: boolean } | "more" | "unsure" {
+): Found<{ place: number; sure: boolean }> {
   // Nothing is left of what was before, and all of it comes from tmux.
-  if (lost) return { place: 0, sure: false };
+  if (lost) return { place: 0, sure: false, counted: false };
   const place = counted === null ? null : counted - more;
   const count = Math.min(first - since, LOOKS_AT);
   const above = Array.from({ length: count }, (_, row) => here(first - count + row));
   const fits = (at: number): boolean =>
     at >= count && at <= rows.length && above.every((text, row) => there(at - count + row) === text);
-  if (exact && place !== null && fits(place)) return { place, sure: true };
+  if (exact && place !== null && fits(place)) return { place, sure: true, counted: true };
   // Further away than a screen, what reads the same is something else.
   const lowest = place === null ? 0 : place - screen;
   const highest = place === null ? rows.length : Math.min(rows.length, place + screen);
   // Those are all that the terminal has there, and both begin with them.
   if (whole && count === first && count >= lowest && count <= highest && fits(count)) {
-    return { place: count, sure: false };
+    return { place: count, sure: false, counted: false };
   }
   // With all the rows told above each place that it can be, and not before,
   // the only one that fits is the one.
@@ -136,5 +201,5 @@ function placeOf(
     if (found !== null) return "unsure";
     found = at;
   }
-  return found === null ? "unsure" : { place: found, sure: true };
+  return found === null ? "none" : { place: found, sure: true, counted: false };
 }

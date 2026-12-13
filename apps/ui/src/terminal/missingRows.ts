@@ -516,6 +516,7 @@ export function installMissingRows(host: FillHost): Filler {
     // With a line of the app's own among them they are not all from tmux.
     const cuts = places.filter((place) => place.cut).map((place) => place.to.line);
     const isCut = cuts.some((row) => row > first);
+    cleared = cleared.filter(({ above }) => !above.isDisposed);
     const plan = isCut
       ? "unsure"
       : planGivenBack(
@@ -527,22 +528,31 @@ export function installMissingRows(host: FillHost): Filler {
             screen: terminal.rows,
             place: counted ? screen.history! - screen.moved : null,
             exact: screen.exact,
+            cleared: cleared.map(({ above, rows }) => ({ above: above.line, rows })),
           },
           { rows: keptRows, more: answer.history - answer.above, whole: answer.whole },
         );
     if (typeof plan === "string") return plan;
-    const { from, to, put, above } = plan;
+    const { from, to, put, above, away } = plan;
     // Below the first row all is as tmux has it.
     const right = Math.min(first, from);
     drop(new Set(places.filter((place) => place.to.line >= right)));
-    for (const { above } of cleared) if (above.line >= right) above.dispose();
-    cleared = cleared.filter(({ above }) => !above.isDisposed);
+    for (const { above } of cleared.slice(away)) above.dispose();
+    cleared = cleared.slice(0, away);
     if (from < to || put.from < put.to) {
       const start = above === null || screen.cols !== terminal.cols ? null : above - screen.moved;
+      // What is away stays in front of the rows that come.
+      const next = cleared.filter(({ above }) => above.line >= from);
+      const before = next.length > 0 && from > 0 ? markRow(from - 1) : null;
       putBlocksBack(sessionId, from, start, () => {
         takeRowsOut(terminal, from, to);
         putRows(terminal, kept, [{ gap: { from, to: from }, from: put.from, to: put.to }]);
       });
+      for (const piece of next) {
+        piece.above.dispose();
+        if (!before?.isDisposed) piece.above = markRow(before ? before.line + 1 : 0);
+      }
+      before?.dispose();
       host.onFilled();
     }
     return "done";
