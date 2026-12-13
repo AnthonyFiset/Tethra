@@ -1003,6 +1003,9 @@ impl TerminalEngine {
         self.release_frame();
         self.prefilter = Prefilter::default();
         self.processor.advance(&mut self.term, b"\x1bc");
+        // The colors a program has set are not among what that puts back.
+        let colors = b"\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+        self.processor.advance(&mut self.term, colors);
         self.paste_mode_unvouched = false;
         self.term.selection = None;
         self.search_active = None;
@@ -3019,6 +3022,19 @@ mod tests {
         let snap = eng.snapshot(false, true);
         assert!(snap.cells[2].selected && snap.cells[2].ch == ' ');
         assert_eq!(eng.selected_text().unwrap_or_default().trim_end(), "abcdef");
+    }
+
+    #[test]
+    fn a_terminal_that_is_reset_has_the_colors_of_its_theme_again() {
+        let mut eng = TerminalEngine::with_defaults(10, 4);
+        let text = b"\x1b[31mr\x1b[0mt";
+        eng.feed(text);
+        let before = colors(&eng, 2);
+        eng.feed(b"\x1b]4;1;#0d0d0d\x07\x1b]10;#0d0d0d\x07\x1b]11;#101010\x07");
+        assert_ne!(colors(&eng, 2), before);
+        let _ = eng.reset();
+        eng.feed(text);
+        assert_eq!(colors(&eng, 2), before);
     }
 
     /// A program can delete or print over one half of a wide character.
