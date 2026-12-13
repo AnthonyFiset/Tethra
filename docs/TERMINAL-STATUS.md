@@ -30,9 +30,10 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   `ubuntu-latest` is 26.04, and those scripts run there). Closing a local terminal whose program is not reading no
   longer sticks on Linux. A pane-state test was starting dash with bash's flags; the pane is bash and the report is
   still read by `sh`. A report can name the shell for a moment while its prompt command runs, so the test waits until
-  the foreground program is `sleep`.   Ubuntu's zshrc runs `compinit` and can ask a question; the host tests set
-  `skip_global_compinit`, and the pane lab sets it in `.zshenv`, which is where
-  that file looks, so that question is not asked. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`.
+  the foreground program is `sleep`. Ubuntu's zshrc runs `compinit` and can ask a question; the host tests set
+  `skip_global_compinit` in the shell's environment and in its `.zshenv`, which is where
+  that file looks, and the pane lab does the same, so that question is not asked and does not
+  eat the first character typed at the prompt. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`.
   Tests that need a Unix shell are not part of the Windows job. The Windows build's unused-import failure on
   `PathBuf` (unix-only) is fixed, and a shell name on `PATH` that is not a shell is not asked to read the hooks.
   The hook files and the Rust sources the tests read stay LF on a Windows checkout,

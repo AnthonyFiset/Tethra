@@ -59,6 +59,13 @@ impl ShellHost {
         for file in [".zshrc", ".bash_profile"] {
             std::fs::write(Path::new(&home).join(file), "PS1='ready> '\n").expect("a file");
         }
+        // Ubuntu's zshrc runs compinit unless this is set, and asks a question
+        // when a completion directory is writable by others. That question
+        // blocks the prompt and eats the first character typed at it. The
+        // file is where zshrc says to set it: a login shell reads .zshenv
+        // before that.
+        std::fs::write(Path::new(&home).join(".zshenv"), "skip_global_compinit=1\n")
+            .expect("a file");
         Self {
             server,
             manager,
@@ -101,6 +108,8 @@ impl ShellHost {
                 place("PATH", PATH),
                 place("TERM", "xterm-256color"),
                 place("BASH_SILENCE_DEPRECATION_WARNING", "1"),
+                // The same switch as .zshenv, for a shell that does not read it.
+                place("skip_global_compinit", "1"),
                 "/bin/sh".into(),
                 "-c".into(),
                 command.into(),
