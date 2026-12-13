@@ -25,7 +25,8 @@ use std::ptr::NonNull;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::{
-    CFAttributedString, CFDictionary, CFRetained, CFString, CGPoint, CGRect, CGSize, kCFBooleanTrue,
+    CFAttributedString, CFDictionary, CFRange, CFRetained, CFString, CGPoint, CGRect, CGSize,
+    kCFBooleanTrue,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
@@ -48,6 +49,10 @@ const COLOR_ATLAS_SIZE: u32 = 1024;
 /// for a 6K screen of text with no two characters alike.
 const DOUBLINGS: u32 = 2;
 const GLYPH_PAD: u32 = 2;
+/// How many keys are kept that there is nothing to draw for. They take no room
+/// in a texture, and so nothing else would ever throw them out.
+const MOST_EMPTY: usize = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum GlyphKey {
     /// What is in most cells: a character and no mark over it.
@@ -64,6 +69,9 @@ pub enum GlyphKey {
         italic: bool,
         wide: bool,
     },
+    /// What is in several cells, if the font has one colored picture for it:
+    /// there is nothing to draw otherwise. The picture is two cells wide.
+    Joined(String),
     /// A character that [`Signs`] has a picture of.
     Sign(char),
     /// The wave of an underline, from its top.
@@ -221,6 +229,8 @@ pub struct GlyphAtlas {
     /// The number of the frame that is being drawn.
     frame: u64,
     generation: u64,
+    /// How many keys in the cache have nothing to draw.
+    empty: usize,
     fonts: FontSet,
     /// What is drawn without a font, for the cell as it is.
     pub signs: Signs,
@@ -248,6 +258,7 @@ impl GlyphAtlas {
             cache: HashMap::with_capacity(512),
             frame: 0,
             generation: 0,
+            empty: 0,
             signs: Signs::new(metrics.sign_cell()),
             metrics,
             fonts,
@@ -274,6 +285,7 @@ impl GlyphAtlas {
     pub fn clear_cache(&mut self) {
         self.generation += 1;
         self.cache.clear();
+        self.empty = 0;
         self.mono.empty(&self.device, false);
         self.color.empty(&self.device, false);
     }
@@ -281,6 +293,10 @@ impl GlyphAtlas {
     /// The glyphs that are asked for from here on are those of one frame.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
+        if self.empty > MOST_EMPTY {
+            self.cache.retain(|_, kept| !kept.glyph.empty);
+            self.empty = 0;
+        }
         for sheet in [&mut self.mono, &mut self.color] {
             sheet.used_before = std::mem::take(&mut sheet.used);
         }
@@ -308,6 +324,7 @@ impl GlyphAtlas {
             return glyph;
         }
         let glyph = self.rasterize(key);
+        self.empty += usize::from(glyph.empty);
         let frame = self.frame;
         self.cache.insert(key.clone(), KeptGlyph { glyph, frame });
         glyph
@@ -363,14 +380,15 @@ impl GlyphAtlas {
                 wide,
             } => {
                 let mut text = [0; 4];
-                self.rasterize_text(ch.encode_utf8(&mut text), (*bold, *italic), *wide)
+                self.rasterize_text(ch.encode_utf8(&mut text), (*bold, *italic), *wide, false)
             }
             GlyphKey::Text {
                 text,
                 bold,
                 italic,
                 wide,
-            } => self.rasterize_text(text, (*bold, *italic), *wide),
+            } => self.rasterize_text(text, (*bold, *italic), *wide, false),
+            GlyphKey::Joined(text) => self.rasterize_text(text, (false, false), true, true),
             GlyphKey::Sign(ch) => {
                 let picture = self.signs.picture(*ch);
                 self.place_exactly(self.metrics.height_px as u32, &picture)
@@ -405,6 +423,7 @@ impl GlyphAtlas {
         text: &str,
         (bold, italic): (bool, bool),
         wide: bool,
+        joined: bool,
     ) -> CachedGlyph {
         if text.is_empty() || text.chars().all(|c| c == ' ' || c == '\0') {
             return empty_glyph();
@@ -417,9 +436,16 @@ impl GlyphAtlas {
             return empty_glyph();
         };
         let line = unsafe { CTLine::with_attributed_string(&attr_str) };
-        let is_color = line_has_color_glyphs(&line) || looks_like_color_emoji(text);
+        let found = look_at(&line);
+        if joined && !found.one_color_picture {
+            return empty_glyph();
+        }
 
-        let cell_w = self.metrics.width_px * if wide { 2.0 } else { 1.0 };
+        let mut cell_w = self.metrics.width_px * if wide { 2.0 } else { 1.0 };
+        if found.has_color {
+            // A picture in a single cell is wider than that and stays whole.
+            cell_w = cell_w.max(found.width as f32);
+        }
         let cell_h = self.metrics.height_px;
         // Generous horizontal padding so italic overhangs & wide symbols never clip.
         let pad_x = (self.metrics.width_px * 0.35).ceil();
@@ -431,40 +457,36 @@ impl GlyphAtlas {
         let draw_x = pad_x as f64;
         let draw_y = (pad_y + self.metrics.descent_px) as f64;
 
-        let pixels = if is_color {
-            let mut pixels = vec![0u8; (bmp_w * bmp_h * 4) as usize];
-            let rendered = rasterize_bgra(&line, bmp_w, bmp_h, draw_x, draw_y, &mut pixels);
-            if !rendered {
-                return empty_glyph();
-            }
-            pixels
+        let mut pixels = vec![0u8; (bmp_w * bmp_h * 4) as usize];
+        let drawn = if found.has_color {
+            rasterize_bgra(&line, bmp_w, bmp_h, draw_x, draw_y, &mut pixels)
         } else {
-            let mut rgba = vec![0u8; (bmp_w * bmp_h * 4) as usize];
-            let rendered = rasterize_mono(&line, bmp_w, bmp_h, draw_x, draw_y, smear_px, &mut rgba);
-            if !rendered {
-                return empty_glyph();
-            }
-            // Extract crisp luminance/alpha coverage into R8Unorm.
-            let mut alpha = vec![0u8; (bmp_w * bmp_h) as usize];
-            let mut any_ink = false;
-            for i in 0..(bmp_w * bmp_h) as usize {
-                // White glyph drawn onto transparent black in BGRA premultiplied:
-                // max(r, g, b, a) preserves full subpixel-smoothed coverage cleanly.
-                let b = rgba[i * 4];
-                let g = rgba[i * 4 + 1];
-                let r = rgba[i * 4 + 2];
-                let a = rgba[i * 4 + 3];
-                let cov = r.max(g).max(b).max(a);
-                if cov > 0 {
-                    any_ink = true;
-                }
-                alpha[i] = cov;
-            }
-            if !any_ink {
-                return empty_glyph();
-            }
-            alpha
+            rasterize_mono(&line, bmp_w, bmp_h, draw_x, draw_y, smear_px, &mut pixels)
         };
+        if !drawn {
+            return empty_glyph();
+        }
+        // A font of colored pictures also has signs without any color, such as
+        // the letters of flags. They come in the white that was asked for, and
+        // are text.
+        let is_color = found.has_color
+            && pixels
+                .chunks_exact(4)
+                .any(|px| px.iter().any(|channel| *channel != px[0]));
+        if joined && !is_color {
+            return empty_glyph();
+        }
+        if !is_color {
+            // Crisp coverage for the R8Unorm texture: white on transparent
+            // black, so the largest channel has the full smoothed coverage.
+            pixels = pixels
+                .chunks_exact(4)
+                .map(|px| px.iter().copied().max().unwrap_or(0))
+                .collect();
+            if pixels.iter().all(|&covered| covered == 0) {
+                return empty_glyph();
+            }
+        }
         let Some(uv) = self.place(is_color, bmp_w, bmp_h, &pixels) else {
             return empty_glyph();
         };
@@ -608,11 +630,23 @@ fn make_attributed_string(
     }
 }
 
-fn line_has_color_glyphs(line: &CTLine) -> bool {
+/// What the fonts make of a text.
+struct Found {
+    /// Some of it is in a font of colored pictures.
+    has_color: bool,
+    /// All of it is, and it is one picture.
+    one_color_picture: bool,
+    width: f64,
+}
+
+fn look_at(line: &CTLine) -> Found {
+    let mut has_color = false;
+    let mut only_color = true;
+    let mut pictures = 0;
+    let mut width = 0.0;
     unsafe {
         let runs = line.glyph_runs();
-        let count = runs.count();
-        for i in 0..count {
+        for i in 0..runs.count() {
             let run_ptr = runs.value_at_index(i) as *const CTRun;
             if run_ptr.is_null() {
                 continue;
@@ -621,26 +655,28 @@ fn line_has_color_glyphs(line: &CTLine) -> bool {
             let attrs = run.attributes();
             let font_ptr = attrs.value(kCTFontAttributeName as *const _ as *const std::ffi::c_void)
                 as *const CTFont;
-            if font_ptr.is_null() {
-                continue;
+            let in_color = !font_ptr.is_null()
+                && (&*font_ptr).symbolic_traits().0 & CTFontSymbolicTraits::TraitColorGlyphs.0 != 0;
+            has_color |= in_color;
+            only_color &= in_color;
+            let count = usize::try_from(run.glyph_count()).unwrap_or(0);
+            let mut advances = vec![CGSize::ZERO; count];
+            if let Some(first) = NonNull::new(advances.as_mut_ptr()) {
+                run.advances(CFRange::new(0, 0), first);
             }
-            let traits = (&*font_ptr).symbolic_traits();
-            if traits.0 & CTFontSymbolicTraits::TraitColorGlyphs.0 != 0 {
-                return true;
-            }
+            width += advances.iter().map(|advance| advance.width).sum::<f64>();
+            // Two people can be two glyphs, the first of which takes no room.
+            pictures += advances
+                .iter()
+                .filter(|advance| advance.width > 0.0)
+                .count();
         }
     }
-    false
-}
-
-fn looks_like_color_emoji(text: &str) -> bool {
-    text.chars().any(|c| {
-        let cp = c as u32;
-        matches!(
-            cp,
-            0x1F300..=0x1FAFF | 0x1F000..=0x1F02F | 0x1F1E6..=0x1F1FF | 0xFE0F
-        )
-    })
+    Found {
+        has_color,
+        one_color_picture: only_color && pictures == 1,
+        width,
+    }
 }
 
 fn rasterize_mono(

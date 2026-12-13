@@ -35,7 +35,7 @@ use crate::fonts::FontRequest;
 use crate::geometry::{PAD_X_PT, PAD_Y_PT, grid_for_frame, scrollbar_thumb};
 use crate::signs::{Sign, curl_height};
 use crate::theme::Rgba;
-use crate::vt::{CursorStylePref, RenderSnapshot, Underline};
+use crate::vt::{CursorStylePref, RenderCell, RenderSnapshot, Underline};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -311,7 +311,11 @@ impl MetalRenderer {
         let default_bg = snapshot.background;
         let cursor = snapshot.cursor;
 
-        for cell in &snapshot.cells {
+        // Cells before the first of these have been looked at for a picture that
+        // takes several of them, and those before the second are part of one.
+        let (mut looked, mut covered) = (0, 0);
+
+        for (at, cell) in snapshot.cells.iter().enumerate() {
             if cell.wide_spacer {
                 continue;
             }
@@ -372,6 +376,19 @@ impl MetalRenderer {
             // 3. Glyph or exact geometric block/box-drawing character.
             if cell.ch == ' ' && cell.zerowidth.is_none() {
                 continue;
+            }
+
+            if at < covered {
+                continue;
+            }
+            if at >= looked && cell.ch >= FIRST_JOINED {
+                let picture = joined(&snapshot.cells, at, &mut self.atlas);
+                looked = picture.end;
+                if let Some(glyph) = picture.glyph {
+                    covered = picture.end;
+                    self.glyphs.push(instance(&glyph, x, y, fg));
+                    continue;
+                }
             }
 
             let key = match self.atlas.signs.get(cell.ch) {
@@ -805,12 +822,87 @@ fn instance(glyph: &CachedGlyph, x: f32, y: f32, color: Rgba) -> GlyphInstance {
     }
 }
 
+/// No picture of several cells begins with a character below this one.
+const FIRST_JOINED: char = '\u{203c}';
+const JOINER: char = '\u{200d}';
+/// The longest that Unicode lists has seven parts. Every length is tried, so
+/// there has to be an end to it.
+const MOST_JOINED: usize = 10;
+
+fn is_flag_letter(ch: char) -> bool {
+    matches!(ch, '\u{1f1e6}'..='\u{1f1ff}')
+}
+
+fn is_skin_tone(ch: char) -> bool {
+    matches!(ch, '\u{1f3fb}'..='\u{1f3ff}')
+}
+
+struct Joined {
+    glyph: Option<CachedGlyph>,
+    /// The cell after those that were looked at.
+    end: usize,
+}
+
+/// The picture that begins in the cell `at` and goes on in those beside it: a
+/// flag, an emoji with a skin tone, or several that are joined. The grid has
+/// each part in cells of its own.
+fn joined(cells: &[RenderCell], at: usize, atlas: &mut GlyphAtlas) -> Joined {
+    let after = |at: usize| at + 1 + usize::from(cells.get(at + 1).is_some_and(|c| c.wide_spacer));
+    // The cell beside `cells[at]`, if it belongs to the same picture.
+    let more = |at: usize, flag: bool| {
+        let (cell, next) = (&cells[at], cells.get(after(at))?);
+        let beside = next.row == cell.row && next.col == cell.col + 1 + u16::from(cell.wide);
+        let marks = cell.zerowidth.as_deref().unwrap_or_default();
+        let belongs = if flag {
+            is_flag_letter(next.ch)
+        } else {
+            (marks.last() == Some(&JOINER) && next.ch != ' ')
+                || (is_skin_tone(next.ch) && !is_skin_tone(cell.ch))
+        };
+        (beside && belongs).then_some(after(at))
+    };
+    let mut text = String::new();
+    let mut add = |at: usize| {
+        text.push(cells[at].ch);
+        text.extend(cells[at].zerowidth.iter().flatten());
+        text.len()
+    };
+
+    // How long the text is with each further part, and the cell after that.
+    let mut ends = Vec::new();
+    let flag = is_flag_letter(cells[at].ch);
+    let mut last = at;
+    while ends.len() + 1 < if flag { 2 } else { MOST_JOINED }
+        && let Some(part) = more(last, flag)
+    {
+        if last == at {
+            add(at);
+        }
+        ends.push((add(part), after(part)));
+        last = part;
+    }
+    // What the font has no picture for may begin with something it has.
+    for &(length, end) in ends.iter().rev() {
+        text.truncate(length);
+        let glyph = atlas.get_or_rasterize(&GlyphKey::Joined(text.clone()));
+        if !glyph.empty {
+            let glyph = Some(glyph);
+            return Joined { glyph, end };
+        }
+    }
+    Joined {
+        glyph: None,
+        // Flags are counted in pairs, also where two letters are none.
+        end: if flag { after(last) } else { at + 1 },
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::theme::{Contrast, TerminalPalette};
-    use crate::vt::{RenderCell, RenderCursor, TerminalEngine};
+    use crate::vt::{RenderCursor, TerminalEngine};
     use objc2_metal::{
         MTLOrigin, MTLRegion, MTLSize, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage,
     };
@@ -2158,6 +2250,88 @@ mod tests {
             for cols in [0..1, 1..2] {
                 assert!(page.cells(cols, 0).iter().flatten().any(red), "{size}");
             }
+        }
+    }
+
+    /// The grid has the parts of one picture in cells of their own. It is drawn
+    /// over the first two, and the others stay empty.
+    #[test]
+    fn what_is_one_picture_is_drawn_as_one() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        for (text, cells) in [
+            ("🇫🇷", 2),
+            ("👍🏽", 4),
+            ("☝🏽", 3),
+            ("👨\u{200d}👩\u{200d}👧", 6),
+            ("👩🏻\u{200d}🤝\u{200d}👨🏿", 10),
+            ("🏳\u{fe0f}\u{200d}🌈", 3),
+        ] {
+            let page = Page::of(&mut r, (16, 1), &format!("{text}|"));
+            assert!(page.is_blank(2..cells, 0), "{text}, the cells of the rest");
+            assert!(!page.is_blank(cells..cells + 1, 0), "{text}, what follows");
+            let picture = page.cells(0..2, 0);
+            let colored = |px: &&[u8; 3]| px[0].abs_diff(px[2]) > 40;
+            assert!(
+                picture.iter().flatten().filter(colored).count() > 50,
+                "{text}"
+            );
+            let first: String = text.chars().take(1).collect();
+            let first = Page::of(&mut r, (16, 1), &first);
+            assert!(
+                picture != first.cells(0..2, 0),
+                "{text} is its first part only"
+            );
+        }
+    }
+
+    /// Where the font has several pictures, each part is in its own cell as if
+    /// it stood there alone.
+    #[test]
+    fn what_is_several_pictures_stays_in_its_cells() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        // What is shown, and the same with blanks between what belongs apart.
+        for (text, apart) in [
+            ("🇽🇽", ["🇽 ", "\x1b[1C🇽"]),
+            ("🇫🇷🇫", ["🇫🇷 ", "\x1b[2C🇫"]),
+            // Counted in pairs, no flag begins at the second letter.
+            ("🇽🇫🇷", ["🇽🇫", "\x1b[2C🇷"]),
+            ("😀🏽", ["😀", "\x1b[2C🏽"]),
+            ("👍🏽\u{200d}🦄", ["👍🏽", "\x1b[4C🦄"]),
+            ("日🏽", ["日", "\x1b[2C🏽"]),
+        ] {
+            let whole = Page::of(&mut r, (12, 1), text);
+            let [first, second] = apart.map(|part| Page::of(&mut r, (12, 1), part));
+            let back = TerminalPalette::default().background.to_rgb8();
+            let drawn = [&whole, &first, &second].map(|page| page.cells(0..12, 0).concat());
+            for ((is, a), b) in drawn[0].iter().zip(&drawn[1]).zip(&drawn[2]) {
+                // Two pictures can overlap a little.
+                assert!(is == a || is == b || (*a != back && *b != back), "{text}");
+            }
+        }
+        // Two rows, or a cell between them, are not side by side.
+        let page = Page::of(&mut r, (4, 2), "\x1b[1;4H🇫🇷");
+        assert!(!page.is_blank(3..4, 0) && !page.is_blank(0..1, 1));
+    }
+
+    /// The letters of flags are in the font of the emoji and have no color
+    /// there.
+    #[test]
+    fn a_sign_without_colors_has_that_of_the_text() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let green = TerminalPalette::default().ansi[2].to_rgb8();
+        for sign in ["🇫", "🇽🇽", "🀀", "a\u{fe0f}"] {
+            let page = Page::of(&mut r, (6, 1), &format!("\x1b[32m{sign}"));
+            let cells = page.cells(0..4, 0).concat();
+            let close = |px: &&[u8; 3]| px.iter().zip(green).all(|(a, b)| a.abs_diff(b) < 60);
+            assert!(cells.iter().filter(close).count() > 5, "{sign}");
+            let stronger = |px: &[u8; 3]| px.iter().zip(green).any(|(is, most)| *is > most.max(13));
+            assert!(!cells.iter().any(stronger), "{sign}");
         }
     }
 }
