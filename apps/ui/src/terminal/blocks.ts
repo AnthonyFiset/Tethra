@@ -4179,6 +4179,12 @@ export function sessionHasRunningCommand(sessionId: string): boolean {
 /** A line that does nothing but end its shell. */
 const LEAVES_SHELL_RE = /^\s*(?:exit|logout)(?:\s+\d+)?\s*$/;
 
+/** Whether anything was typed in a session. A shell without hooks does not say
+ * that it was left, and one that fails to start ends before that. */
+export function wasTypedIn(sessionId: string): boolean {
+  return (trackers.get(sessionId)?.inputSeq ?? 0) > 0;
+}
+
 /**
  * Whether the user left the shell of a session that has just ended: its last
  * command was `exit` or `logout`, or it was at its prompt, where Ctrl-D ends

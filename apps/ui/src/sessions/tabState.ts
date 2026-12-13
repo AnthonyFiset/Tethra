@@ -671,7 +671,10 @@ function ended(
       attempts,
     });
   }
-  const clean = meant || (end.status === 0 && !end.signal);
+  // A project's program that came back after a loss ends here without a shell
+  // behind it. Its last rows say how it went: they stay to be read.
+  const unsaid = cameBack && pane.projectId !== undefined;
+  const clean = meant || (end.status === 0 && !end.signal && !unsaid);
   if (closeOnExit === "always" || (closeOnExit === "clean" && clean)) {
     return withoutPanes(ws, [pane.id]);
   }

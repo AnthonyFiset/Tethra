@@ -254,6 +254,7 @@ import {
   sessionRunsAgentCommand,
   setBlockRerunHandler,
   shellWasLeft,
+  wasTypedIn,
 } from "./terminal/blocks";
 import { getPromptState } from "./terminal/promptState";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
@@ -1380,7 +1381,7 @@ function Workspace({
           at: Date.now(),
           end: event.end,
           closeOnExit: getPref("closeTabOnExit"),
-          left: shellWasLeft(sessionId),
+          left: shellWasLeft(sessionId) || (event.end.kind === "exited" && event.end.status === 0 && wasTypedIn(sessionId)),
         });
       }
     };
@@ -2511,6 +2512,8 @@ function Workspace({
     },
     shellOver: (pane) => {
       if (pane.muxName) forgetKnown(pane.muxName);
+      // The list of what runs on hosts would go on showing the project.
+      if (pane.kind === "terminal" && pane.projectId) void refreshRunningSessions().catch(() => undefined);
     },
   };
   hostNameOf.current = (pane) =>
