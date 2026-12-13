@@ -2161,6 +2161,11 @@ fn takes_an_accent_back(lab: &mut Lab) -> bool {
         .hears(from, PATIENCE, |bytes| find(bytes, b"636166c3a8").is_some())
 }
 
+const BINDS_A_KEY: &str = r#"unset LANG
+set -o pipefail
+[ -z "$BASH_VERSION" ] || bind '"\e[A": history-search-backward'
+"#;
+
 /// An account that names a character set keeps it, and one that does not has
 /// the terminal's in its shell.
 #[test]
@@ -2170,6 +2175,8 @@ fn a_shell_without_a_locale_gets_the_character_set_of_the_terminal() {
         // macOS sets a LANG for zsh in the system's own files.
         for (lang, rc, wanted) in [
             (None, "unset LANG\n", "<UTF-8 set>"),
+            // The first `bind` starts readline, which looks at the locale then.
+            (None, BINDS_A_KEY, "<UTF-8 set>"),
             (Some("en_US.UTF-8"), "", "<UTF-8 unset>"),
             (Some("C"), "", "<US-ASCII unset>"),
         ] {
