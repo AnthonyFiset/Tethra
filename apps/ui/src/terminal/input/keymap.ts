@@ -109,7 +109,7 @@ const VI_WORDS: typeof WORDS = {
 const wordKeys = (ctx: KeyContext) => (ctx.viKeys ? VI_WORDS : WORDS);
 const UNDO = "\x1f";
 /** Not one that a terminal has either: a shell that can do it has no key for it. */
-const REDO = `${ESC}[7702~`;
+export const REDO = `${ESC}[7702~`;
 
 const ARROWS: Readonly<Record<string, string>> = {
   ArrowUp: "A",

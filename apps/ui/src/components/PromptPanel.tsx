@@ -69,7 +69,7 @@ import {
 import { Handed } from "../terminal/input/handed";
 import { historyOf, type PastCommand } from "../terminal/input/history";
 import { InputMenu, menuRowId, type MenuRow } from "../terminal/input/InputMenu";
-import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
+import { clipboardKey, deletesSelection, REDO, resolveKey, type KeyAction } from "../terminal/input/keymap";
 import type { LineAt } from "../terminal/input/lineModel";
 import {
   offersCompletion,
@@ -912,6 +912,9 @@ export function PromptPanel({
     erase: () => perform({ kind: "send", bytes: BACKSPACE }),
     paste: pasteClipboard,
     undo: () => perform({ kind: "send", bytes: UNDO }),
+    redo: () => {
+      if (shellCan(sessionId)?.redoes) perform({ kind: "send", bytes: REDO });
+    },
     place: (offset) => void lineRef.current?.moveTo(offset),
     // What is still being composed when a dialog or the lock screen takes the
     // keyboard was never accepted, and nothing goes to a shell from behind one.
@@ -937,6 +940,7 @@ export function PromptPanel({
         erase: () => surfaceHostRef.current.erase(),
         paste: (text) => surfaceHostRef.current.paste(text),
         undo: () => surfaceHostRef.current.undo(),
+        redo: () => surfaceHostRef.current.redo(),
         place: (offset) => surfaceHostRef.current.place(offset),
         accepts: (leaving) => surfaceHostRef.current.accepts(leaving),
       },

@@ -30,6 +30,7 @@ export interface SurfaceHost {
   /** Text was pasted. */
   paste(text: string): void;
   undo(): void;
+  redo(): void;
   /** The caret is wanted at `offset` in the line. */
   place(offset: number): void;
   /**
@@ -276,6 +277,8 @@ export class EditorSurface {
       if (correction) this.deselect();
     } else if (type === "historyUndo") {
       this.host.undo();
+    } else if (type === "historyRedo") {
+      this.host.redo();
     } else if (type.startsWith("delete") && type !== "deleteByDrag") {
       if (range.end > range.start) this.host.replace({ ...range, text: "" }, true);
       else if (type === "deleteContentBackward") this.host.erase();

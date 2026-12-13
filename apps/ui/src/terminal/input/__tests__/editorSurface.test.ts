@@ -81,6 +81,7 @@ function box(line = "echo ") {
     erase: () => take(["erase"], state.line.slice(0, -1)),
     paste: (text) => calls.push(["paste", text]),
     undo: () => calls.push(["undo"]),
+    redo: () => calls.push(["redo"]),
     place: (offset) => {
       calls.push(["place", offset]);
       surface.render(state.line, offset);
@@ -256,7 +257,7 @@ test("emoji, dictation and the accent menu", () => {
 
 test("a correction that was not made leaves nothing selected", () => {
   const field = new Field();
-  const host = { insert() {}, replace() {}, erase() {}, paste() {}, undo() {},
+  const host = { insert() {}, replace() {}, erase() {}, paste() {}, undo() {}, redo() {},
     place() {}, accepts: () => true };
   const surface = new EditorSurface(field as unknown as SurfaceArea, host);
   surface.render("echo cafe", 9);
@@ -286,10 +287,10 @@ test("nothing is edited in the field itself", () => {
     ["insertLineBreak", []],
     ["insertParagraph", []],
     ["insertFromComposition", []],
-    ["historyRedo", []],
     ["deleteByDrag", []],
     ["deleteWordBackward", []],
     ["historyUndo", [["undo"]]],
+    ["historyRedo", [["redo"]]],
     ["deleteContentBackward", [["erase"]]],
   ];
   for (const [inputType, calls] of tried) {
@@ -319,7 +320,7 @@ test("a change that could not be prevented is taken over as the change it is", (
 test("nothing is taken while it may not go to the shell", () => {
   const it = box();
   it.state.accepts = () => false;
-  for (const inputType of ["insertText", "insertFromDrop", "insertFromPaste", "historyUndo", "deleteContentBackward"]) {
+  for (const inputType of ["insertText", "insertFromDrop", "insertFromPaste", "historyUndo", "historyRedo", "deleteContentBackward"]) {
     assert.equal(it.field.send("beforeinput", { inputType, data: "x" }), false);
   }
   it.field.browser("echo x");
@@ -381,6 +382,7 @@ test("a cursor that cannot go there goes back to where the shell has it", () => 
     erase: none,
     paste: none,
     undo: none,
+    redo: none,
     place: none,
     accepts: () => true,
   });
@@ -396,7 +398,7 @@ test("the layer has the line, or what is being composed and no cursor", () => {
   const drawn: unknown[] = [];
   const surface = new EditorSurface(
     field as unknown as SurfaceArea,
-    { insert: none, replace: none, erase: none, paste: none, undo: none, place: none, accepts: () => true },
+    { insert: none, replace: none, erase: none, paste: none, undo: none, redo: none, place: none, accepts: () => true },
     none,
     { draw: ({ text, caret, suggestion }) => drawn.push([text, caret, suggestion]), selecting: none },
   );
