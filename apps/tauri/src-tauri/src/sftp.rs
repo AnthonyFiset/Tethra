@@ -20,7 +20,8 @@ use crate::session_cmds::keep_unless_locked;
 use crate::{AppState, parse_uuid, redacted_error};
 
 pub type SftpSessions = Arc<Mutex<HashMap<Uuid, SftpBrowserSession>>>;
-pub type ActiveTransfers = Arc<Mutex<HashMap<Uuid, TransferControl>>>;
+/// The transfers that run, each with the file browser it was asked for in.
+pub type ActiveTransfers = Arc<Mutex<HashMap<Uuid, (Uuid, TransferControl)>>>;
 
 pub struct SftpBrowserSession {
     pub host_id: Uuid,
@@ -157,7 +158,7 @@ pub async fn sftp_open(
 #[tauri::command]
 pub async fn sftp_close(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
-    cancel_transfers_for_session(&state, session_id).await;
+    cancel_transfers_for_session(&state.active_transfers, session_id).await;
     let session = state
         .sftp_sessions
         .lock()
@@ -313,7 +314,7 @@ pub async fn sftp_transfer(
         .active_transfers
         .lock()
         .await
-        .insert(transfer_id, control.clone());
+        .insert(transfer_id, (session_id, control.clone()));
 
     // A transfer that is broken off says how far it was.
     let counted = AtomicU64::new(offset);
@@ -554,7 +555,7 @@ pub async fn sftp_cancel_transfer(
     transfer_id: String,
 ) -> Result<(), String> {
     let transfer_id = parse_uuid(&transfer_id, "transfer")?;
-    if let Some(control) = state.active_transfers.lock().await.get(&transfer_id) {
+    if let Some((_, control)) = state.active_transfers.lock().await.get(&transfer_id) {
         control.cancel();
         Ok(())
     } else {
@@ -563,7 +564,7 @@ pub async fn sftp_cancel_transfer(
 }
 
 pub async fn close_all_sftp(state: &AppState) {
-    for transfer in state.active_transfers.lock().await.values() {
+    for (_, transfer) in state.active_transfers.lock().await.values() {
         transfer.cancel();
     }
     state.active_transfers.lock().await.clear();
@@ -578,10 +579,11 @@ pub async fn close_all_sftp(state: &AppState) {
     }
 }
 
-async fn cancel_transfers_for_session(state: &AppState, session_id: Uuid) {
-    let _ = session_id;
-    for control in state.active_transfers.lock().await.values() {
-        control.cancel();
+async fn cancel_transfers_for_session(transfers: &ActiveTransfers, session_id: Uuid) {
+    for (browser, control) in transfers.lock().await.values() {
+        if *browser == session_id {
+            control.cancel();
+        }
     }
 }
 
@@ -590,4 +592,26 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
     FileEntryDto::export_all(cfg).expect("export FileEntryDto");
     TransferEvent::export_all(cfg).expect("export TransferEvent");
     SftpOpenResult::export_all(cfg).expect("export SftpOpenResult");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_file_browser_that_closes_cancels_its_own_transfers_only() {
+        let (closed, open) = (Uuid::now_v7(), Uuid::now_v7());
+        let transfers = ActiveTransfers::default();
+        let start = async |browser| {
+            let control = TransferControl::new();
+            let transfer = (browser, control.clone());
+            transfers.lock().await.insert(Uuid::now_v7(), transfer);
+            control
+        };
+        let (own, others) = (start(closed).await, start(open).await);
+
+        cancel_transfers_for_session(&transfers, closed).await;
+
+        assert_eq!((own.is_cancelled(), others.is_cancelled()), (true, false));
+    }
 }
