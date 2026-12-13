@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -18,8 +19,9 @@ use std::time::{Duration, Instant};
 use russh::Disconnect;
 use russh::client::{Config, Handle, Handler};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, lookup_host};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Sleep, timeout};
 use uuid::Uuid;
 
@@ -50,9 +52,14 @@ const GREETING_LIMIT: Duration = Duration::from_secs(30);
 /// some send a person a question on their phone.
 const LOGIN_LIMIT: Duration = Duration::from_secs(60);
 
+/// How long an address of a host is called alone. Then the next one is called
+/// beside it.
+const NEXT_ADDRESS: Duration = Duration::from_secs(1);
+
 /// How every connection is watched over. A host that has sent nothing for 30
-/// seconds is asked for a sign of life; when the next question is due and it
-/// has not answered, the connection has ended.
+/// seconds is asked for a sign of life, and again after 30 more. When it has
+/// answered neither 30 seconds later, the connection has ended. A network may
+/// be away for a minute: without tmux the shell ends with its connection.
 ///
 /// The library looks at this clock before the login too, and then does nothing
 /// but look at it again, without a pause, until the host says something. So
@@ -64,7 +71,7 @@ fn client_config() -> Arc<Config> {
     Arc::new(Config {
         inactivity_timeout: None,
         keepalive_interval: Some(GREETING_LIMIT),
-        keepalive_max: 1,
+        keepalive_max: 2,
         ..Default::default()
     })
 }
@@ -336,9 +343,35 @@ pub(super) async fn let_in(login: impl Future<Output = Result<bool>>) -> Result<
     }
 }
 
+/// Call the addresses of a host and talk to the first that answers. Where nobody
+/// does, the system gives up after a minute or more: the next address does not
+/// wait for that. So a host is found whose name leads to a dead machine first,
+/// or to an IPv6 address that the network here has no way to.
+pub(super) async fn reach(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
+    let mut addresses = addresses.into_iter().peekable();
+    let mut calls = JoinSet::new();
+    let mut why = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+    loop {
+        if let Some(address) = addresses.next() {
+            calls.spawn(TcpStream::connect(address));
+        }
+        let called = tokio::select! {
+            called = calls.join_next() => called,
+            () = tokio::time::sleep(NEXT_ADDRESS), if addresses.peek().is_some() => continue,
+        };
+        match called {
+            Some(Ok(Ok(socket))) => return Ok(socket),
+            Some(Ok(Err(error))) => why = error,
+            Some(Err(gone)) => why = io::Error::other(gone),
+            None => return Err(why),
+        }
+    }
+}
+
 /// Open a socket to a host.
 pub(super) async fn dial(host: &Host) -> io::Result<(Wire, WireEnd)> {
-    let socket = TcpStream::connect((host.hostname.as_str(), host.port)).await?;
+    let addresses = lookup_host((host.hostname.as_str(), host.port)).await?;
+    let socket = reach(addresses.collect()).await?;
     let heard = Arc::new(AtomicUsize::new(0));
     let (hold, held) = oneshot::channel();
     let wire = Wire {

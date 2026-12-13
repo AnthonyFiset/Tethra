@@ -1,5 +1,6 @@
 //! What connects to a host, and what uses a connection that is there already.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use platform::PtyEnd;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
-use super::links::{Door, Links, SoFar, VaultLock, dial};
+use super::links::{Door, Links, SoFar, VaultLock, dial, reach};
 use super::session_end_tests::{LIMIT, SOON, end_of};
 use super::test_server::{Line, TestServer, listen};
 use super::{
@@ -1188,6 +1189,50 @@ async fn the_probe_does_not_take_a_busy_app_for_a_dead_connection() {
     flood.await.expect("no panic");
     assert_eq!(probe(&manager, &pty).await, ProbeAnswer::Alive);
     assert_eq!(server.seen().logins(), 1);
+}
+
+/// A name can lead to a machine that is off before it leads to one that is on,
+/// or to an address that the network here has no way to.
+#[tokio::test]
+async fn a_host_is_called_at_its_next_address_while_nobody_answers_at_the_first() {
+    let listener = listen().await;
+    let here = listener.local_addr().expect("an address");
+    // On a Mac nobody answers there. Elsewhere the call is refused at once.
+    let nobody = SocketAddr::from(([127, 0, 0, 2], here.port()));
+    for addresses in [
+        vec![nobody, here],
+        vec![here, nobody],
+        vec![nobody, nobody, here],
+    ] {
+        let called = tokio::time::timeout(LIMIT, reach(addresses)).await;
+        let socket = called.expect("in time").expect("connect");
+        assert_eq!(socket.peer_addr().expect("an address"), here);
+    }
+    drop(listener);
+    assert!(reach(vec![here]).await.is_err());
+    assert!(reach(Vec::new()).await.is_err());
+}
+
+/// Without tmux the shell ends with its connection, so a network that is away
+/// for less than a minute must not end that.
+#[tokio::test]
+async fn a_terminal_lives_through_a_network_that_is_away_for_a_while() {
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    let mut pty = open(&manager, host_id).await;
+    server.set_line(0, Line::Silent).await;
+    for _ in 0..2 {
+        time_passes(Duration::from_secs(31)).await;
+    }
+    assert!(pty.handle.is_open());
+    server.set_line(0, Line::Up).await;
+    still_echoes(&mut pty, "still here").await;
+
+    server.set_line(0, Line::Silent).await;
+    for _ in 0..4 {
+        time_passes(Duration::from_secs(31)).await;
+    }
+    assert!(matches!(end_of(&mut pty).await, PtyEnd::Lost));
 }
 
 /// The SSH library does not get round to ending a connection while input waits
