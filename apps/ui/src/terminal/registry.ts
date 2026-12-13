@@ -38,6 +38,7 @@ import {
 import { createFind, type FindMatch, type Rows, type TerminalFind } from "./find";
 import { scheduleBlockOverlaySync } from "./blockOverlay";
 import { cellsByMemory, keepCell, type Measured } from "./cellMemory";
+import { limitCounts } from "./countLimits";
 import type { TerminalEngineAdapter } from "./engine";
 import { installFeatures } from "./features";
 import { currentTerminalFont } from "./font";
@@ -512,7 +513,7 @@ export function createTerminal(
     ),
   );
 
-  disposables.push(watchErasing(sessionId, terminal));
+  disposables.push(watchErasing(sessionId, terminal), limitCounts(terminal));
 
   // ED3 outside the alternate screen: scrollback wiped on purpose (project
   // launch wipe, `clear`). Finished blocks have no rows left to anchor to.
