@@ -503,13 +503,15 @@ export function installMissingRows(host: FillHost): Filler {
     const first = screen.above && !lost ? screen.above.line + 1 : 0;
     const counted = screen.history !== null && screen.cols === terminal.cols;
     // With a line of the app's own among them they are not all from tmux.
-    const isCut = places.some((place) => place.cut && place.to.line > first);
+    const cuts = places.filter((place) => place.cut).map((place) => place.to.line);
+    const isCut = cuts.some((row) => row > first);
     const plan = isCut
       ? "unsure"
       : planGivenBack(
           {
             rows: { length: normal.length, at: (row) => normal.getLine(row)?.translateToString(true) },
             first,
+            since: Math.max(0, ...cuts),
             lost,
             screen: terminal.rows,
             place: counted ? screen.history! - screen.moved : null,

@@ -117,6 +117,15 @@ class Tmux {
     this.send("\x1b[?25h");
     await this.parsed();
   }
+  /** Another connection: the screen goes up with a line of the app's own below
+   * it, and tmux draws what it has. */
+  async reconnect(): Promise<void> {
+    this.send(`\x1b[${this.height};1H${"\n".repeat(this.height)}`);
+    noteCut(this.id);
+    this.send(`\x1b[1;1HReconnected. Output may be missing here.\x1b[K\x1b[${this.height};1H\n\x1b[1;1H`);
+    noteCut(this.id);
+    await this.redraw();
+  }
   resize(cols: number, rows: number): void {
     this.height = rows;
     this.terminal.resize(cols, rows);
@@ -329,6 +338,28 @@ test("more pages than the scrollback holds: tmux gives all that there is room fo
   await tmux.end();
   await rowsSettled(tmux.id);
   assert.deepEqual(tmux.shown(), tmux.expected().slice(-62));
+});
+
+test("the pages go as well where the connection was lost before the pager came", async (t) => {
+  for (const since of [0, 2, 30]) {
+    const tmux = new Tmux(t);
+    await tmux.run("seq", ...numbered("row", 60));
+    await tmux.reconnect();
+    if (since > 0) await tmux.run("seq", ...numbered("new", since));
+    const before = tmux.shown();
+    const cut = before.findIndex((row) => row.startsWith("Reconnected"));
+    assert.ok(cut > 0);
+    await tmux.open("less f");
+    await pause(200);
+    await tmux.turn(40);
+    await tmux.close();
+    await tmux.end();
+    assert.ok(tmux.hasPages());
+    await rowsSettled(tmux.id);
+    assert.equal(tmux.hasPages(), false, `${since} rows since`);
+    assert.deepEqual(tmux.shown().slice(0, before.length - 1), before.slice(0, -1));
+    assert.deepEqual(tmux.shown().slice(cut + 1), tmux.expected().slice(-tmux.shown().length + cut + 1));
+  }
 });
 
 test("where it cannot be told what was there, all stays as it is", async (t) => {
