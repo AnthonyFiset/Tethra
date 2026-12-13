@@ -1071,19 +1071,6 @@ function readsAt(grid: GridReader, block: Block, row: number | null): number | n
 }
 
 /**
- * Puts the markers of the finished blocks on screen where the blocks are, with
- * `next`, the row that what came after them starts on. A block is as far above
- * the next one as it was, and its rows have to read like it. Where they do not
- * it has no rows any more.
- *
- * Above the screen nothing is written, so a marker there that is on the right
- * text is right, and a block whose marker is elsewhere is not looked for: where
- * a scroll dropped rows, another block is at that distance. On the screen the
- * right text is enough only where no other block reads like this one and
- * nothing was drawn again. What tmux draws may show commands that ran before
- * this terminal was there.
- */
-/**
  * Whether the first rows of a command have left the scrollback, and the rest is
  * there. It has no row to be found by when tmux draws the screen anew: it ends
  * where the next one starts (`below`), and where that is not known with the
@@ -1102,6 +1089,19 @@ function endsWithoutStart(terminal: Terminal, block: Block, below: number | null
   return true;
 }
 
+/**
+ * Puts the markers of the finished blocks on screen where the blocks are, with
+ * `next`, the row that what came after them starts on. A block is as far above
+ * the next one as it was, and its rows have to read like it. Where they do not
+ * it has no rows any more.
+ *
+ * Above the screen nothing is written, so a marker there that is on the right
+ * text is right, and a block whose marker is elsewhere is not looked for: where
+ * a scroll dropped rows, another block is at that distance. On the screen the
+ * right text is enough only where no other block reads like this one and
+ * nothing was drawn again. What tmux draws may show commands that ran before
+ * this terminal was there.
+ */
 function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
   if (terminal.buffer.active.type !== "normal") return;
   const grid = gridOf(terminal);

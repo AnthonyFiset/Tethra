@@ -47,7 +47,7 @@ async function open(t: TestContext, atBox = () => true) {
     shown: () => true,
     sticky: () => true,
     atBox,
-    measure: () => rowsAt(ROWS, ROW),
+    measure: () => ({ ...rowsAt(ROWS, ROW), rootTop: 100 + down }),
     stage: {
       rowHeight: () => ROW,
       room: () => ROWS,
@@ -136,6 +136,46 @@ test("scrolling back fills the empty part first, and the end is in view until th
   assert.equal(scroll(-1), 0);
   assert.equal(layer.endInView(), false);
   assert.equal(scroll(1000), ROWS - 2);
+});
+
+test("the header of a long command stands on the rows that are scrolled back to", async (t) => {
+  const { say, scroll, layer, page } = await open(t);
+  const header = () => {
+    const strip = page.all(".tethra-block-sticky")[0];
+    return strip && { edges: strip.edges, text: strip.querySelectorAll(".tethra-block-header-cmd-text")[0]?.textContent };
+  };
+  const notices = () => page.host.parentElement?.style.getPropertyValue("--block-pinned-h");
+  /** The command whose buttons are there with the pointer that far above the rows. */
+  const pointed = (above: number) => {
+    const to = Number.parseFloat(page.host.style.getPropertyValue("--block-down"));
+    page.fire(page.surface, "pointermove", { clientY: 100 + to + 8 - above });
+    layer.draw();
+    const at = page.all(".tethra-block-tools")[0]?.closest("[data-block-id]");
+    return at?.querySelectorAll(".tethra-block-header-cmd-text")[0]?.textContent;
+  };
+  const many = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n");
+  await say(prompt() + run("seq 30", `${many}\r\n`) + prompt(0));
+  assert.deepEqual(header(), { edges: [-ROW, 8], text: "seq 30" }, "at the top: the rows are one further down");
+  assert.equal(notices(), `${8 + ROW}px`);
+  await say(`\x1b[H\x1b[2J${prompt()}${run("echo", "one\r\n")}${prompt(0)}`);
+  assert.equal(header(), undefined);
+  assert.equal(scroll(-3), ROWS - 5);
+  assert.deepEqual(header(), { edges: [-ROW, 8], text: "seq 30" }, "right above them, with nothing over it");
+  assert.equal(notices(), "0px", "there is room above it");
+  assert.equal(pointed(3), "seq 30");
+  assert.equal(pointed(ROW + 7), "seq 30");
+  assert.equal(pointed(ROW + 9), undefined, "nothing is there");
+  assert.equal(scroll(6 - ROWS), 1);
+  assert.deepEqual(header()?.edges, [-ROW, 8], "at the top of the window");
+  assert.equal(notices(), `${8 + ROW}px`);
+  assert.equal(scroll(-1), 0);
+  assert.deepEqual(header()?.edges, [0, 8 + ROW], "over the first row");
+  // A box that has grown takes the place of rows, and the header goes with them.
+  scroll(1000);
+  scroll(-3);
+  layer.place(ROW);
+  assert.equal(scroll(0), ROWS - 6);
+  assert.deepEqual(header()?.edges, [-ROW, 8]);
 });
 
 test("under a header that stays there is no empty row, and nothing moves when the command ends", async (t) => {

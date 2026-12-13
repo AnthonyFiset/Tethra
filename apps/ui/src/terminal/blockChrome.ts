@@ -538,10 +538,10 @@ function writeBlock(
 
   if (drawing.sticky) {
     // It reaches up over the terminal's padding, where no row is, and its text
-    // stands in the middle of both. At the top of the window also where the
-    // rows begin further down.
+    // stands in the middle of both. Where the rows begin at the top of the
+    // window it covers the first of them, and further down it stands on it.
     const above = Math.max(0, frame.edges[0]);
-    sticky.el.style("top", `calc(${px(-above)} - var(--block-down, 0px))`);
+    sticky.el.style("top", `calc(${px(-above)} - min(var(--block-down, 0px), ${px(frame.rowHeight)}))`);
     sticky.el.style("height", px(above + heightTo(firstRow)));
     sticky.el.style("--block-sticky-inset", px(above / 2));
     tag(sticky.el, block);
@@ -805,7 +805,11 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   let boxed = false;
   /** Pixels of the terminal under a prompt box that has grown over it. */
   let covered = 0;
-  /** A header stays at the top of the window, over rows that are above it. */
+  /** From the top of the window down to the first row, in pixels. */
+  let down = 0;
+  /** The shell's prompt ends on the last row of its screen, and is hidden. */
+  let full = false;
+  /** The screen is full of one command's output, and its header stays at the top. */
   let pinned = false;
   /** The last row that says something is in view. */
   let endInView = true;
@@ -864,6 +868,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     const { rows, cols } = terminal;
     const hidden = waitingFrom(view, snapshot);
     const screen = { top: view.screenStart, rows, cols, cursorRow: view.cursorRow };
+    const foot = screen.top + rows - 1;
+    full = hidden !== null && (view.cursorRow >= foot || !grid.isEmpty(foot));
     free = freeRowsThatCount(
       free,
       { free: freeRows(grid, screen, hidden), rows, cols },
@@ -875,7 +881,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   function placeRows(): void {
     const height = stage.rowHeight();
     const { type, baseY, viewportY } = terminal.buffer.active;
-    let down = 0;
+    down = 0;
     // The other screen, of vim and its like, has no rows to go back to.
     endInView = type !== "normal" || viewportY >= baseY;
     if (free && boxed && height && type === "normal" && options.atBox?.()) {
@@ -886,7 +892,8 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       const dpr = window.devicePixelRatio || 1;
       const wanted = Math.min(
         rowsDown(free, view) * height - covered,
-        // Such a header is as tall as one row: the rows go on right below it.
+        // Such a header is as tall as one row. The rows go on right below it,
+        // and stay where they are when the command ends.
         pinned ? height : view.room * height - 1,
       );
       down = Math.round(wanted * dpr) / dpr;
@@ -918,7 +925,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     if (document.activeElement === list.el && !snapshot.choice) options.leave?.();
     // Before anything is measured: the overlay moves with the rows.
     placeRows();
-    const frame = view.screenApp ? null : measure();
+    let frame = view.screenApp ? null : measure();
     if (!frame) {
       clear();
       return;
@@ -931,11 +938,12 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       options.sticky?.() ?? false,
       planChrome(view, snapshot),
     );
-    const pins = drawings[0]?.sticky ?? false;
+    const [highest] = drawings;
+    const pins = full && highest?.sticky === true && highest.block.endLine >= view.screenStart;
     if (pins !== pinned) {
-      // What was measured holds: it goes along.
       pinned = pins;
       placeRows();
+      frame = measure() ?? frame;
     }
     last = { snapshot, drawings, frame };
     hovered = blockAtPointer();
@@ -1010,7 +1018,7 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
     const says = writeBanner(snapshot, frame, view.viewportStart);
     root.set("data-banner", says ? "" : null);
     root.hold(empty, some ? list : null, ...boxes, says, spoken);
-    pinnedTo(drawings[0]?.sticky ? frame.edges[1] : 0);
+    pinnedTo(highest?.sticky && down <= frame.rowHeight ? frame.edges[1] : 0);
     const timed = drawings.find(({ block, cover, sticky }) => block.running && (cover || sticky));
     const startedAt = timed?.block.meta.startedAt;
     if (startedAt != null) {
@@ -1123,8 +1131,10 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
   /** A height in the window as a place in the rows (see `BlockDrawing.top`). */
   function rowAtHeight(height: number): number | null {
     if (!last) return null;
-    const { edges, rootTop } = last.frame;
+    const { edges, rootTop, rowHeight } = last.frame;
     const y = height - rootTop;
+    // A header that stays can stand above the rows.
+    if (y < edges[0]) return last.drawings[0]?.sticky && y >= -Math.min(down, rowHeight) ? 0 : null;
     const row = edges.findIndex((edge, at) => edge <= y && y < (edges[at + 1] ?? edge));
     return row < 0 ? null : row + (y - edges[row]) / (edges[row + 1] - edges[row]);
   }
