@@ -10,8 +10,8 @@ const RC: &str = r#"
 bindkey '^Xk' kill-buffer
 alias gs='git status' && alias -s zzz=cat && alias -g GG='| cat'
 here() { : }
-command mkdir -p folder far/away && cdpath=(far)
-place=/tmp
+command mkdir -p folder far/away/in && cdpath=(far)
+place=$PWD/far; path+=(/usr)
 "#;
 
 fn open(place: Place, rc: &'static str) -> Option<Lab> {
@@ -80,6 +80,10 @@ fn a_name_that_is_no_command_is_told() {
             ("folder", ""),
             ("away", ""),
             ("place", ""),
+            ("away/in", ""),
+            ("place/away", ""),
+            ("local/bin", ""),
+            ("away/out", "away/out"),
             ("a.zzz", ""),
             ("true GG cat", ""),
             ("sh -c x; /bin/ls", ""),

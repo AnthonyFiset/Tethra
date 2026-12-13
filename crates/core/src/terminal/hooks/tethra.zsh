@@ -1334,11 +1334,17 @@ __tethra_w_commands() {
 __tethra_w_unknown() {
   [[ $1 == [[:alnum:]_./,:@+-]## && $1 != [-@]* ]] || return 1
   [[ -z ${__tethra_w_names[$1]-} ]] || return $__tethra_w_names[$1]
-  if [[ $1 == */* ]]; then
-    (( first )) && [[ -z $2 && ! -e $1 && ! -h $1 ]]
-    return
-  fi
   local dir
+  if [[ $1 == */* ]]; then
+    (( first )) && [[ -z $2 && ! -e $1 && ! -h $1 ]] || return 1
+    # With an option it is looked for in other places as well.
+    if [[ $1 != (.|..|)/* ]]; then
+      for dir in $cdpath $path; do [[ -e $dir/$1 ]] && return 1; done
+      dir=${1%%/*}
+      [[ $dir == [[:IDENT:]]## && -e ${(P)dir-}/${1#*/} ]] && return 1
+    fi
+    return 0
+  fi
   local -F SECONDS=0
   # Known, until it turns out otherwise.
   __tethra_w_names[$1]=1
