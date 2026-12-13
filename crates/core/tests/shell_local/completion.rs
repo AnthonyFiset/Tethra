@@ -12,9 +12,9 @@ use ssh_client_core::terminal::ShellMark;
 
 use super::support::{Lab, PATIENCE, Place, Setup, Shell, find, read_marks, show};
 
-const KEY: &str = "000102030405060708090a0b0c0d0e0f";
-const TOKEN: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
-const SECRET: &str = "000102030405060708090a0b0c0d0e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
+pub(super) const KEY: &str = "000102030405060708090a0b0c0d0e0f";
+pub(super) const TOKEN: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
+pub(super) const SECRET: &str = "000102030405060708090a0b0c0d0e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
 
 /// The completion system as a user's file starts it, and two keys of the
 /// tests: Ctrl-X L says what is on the line, Ctrl-X M is one native step
@@ -48,7 +48,7 @@ struct Candidate {
 }
 
 /// `\\` is a backslash and `\xHH` a character; nothing else is written so.
-fn decoded(text: &str) -> String {
+pub(super) fn decoded(text: &str) -> String {
     let mut plain = String::new();
     let mut rest = text;
     while let Some(at) = rest.find('\\') {
@@ -89,7 +89,7 @@ fn answer(report: &str) -> Option<Answer> {
 }
 
 /// The reports of the line editor in what the tab has sent since `from`.
-fn reports(lab: &mut Lab, from: usize) -> Vec<String> {
+pub(super) fn reports(lab: &mut Lab, from: usize) -> Vec<String> {
     let bytes = lab.terminal().heard_since(0);
     // Read from the first byte, so that the parser knows the session.
     let before = match from {
@@ -107,7 +107,7 @@ fn reports(lab: &mut Lab, from: usize) -> Vec<String> {
 }
 
 /// The zsh of this machine.
-fn version() -> Option<String> {
+pub(super) fn version() -> Option<String> {
     let mut zsh = Command::new(Shell::Zsh.program()?);
     let said = zsh.args(["-fc", "print -rn $ZSH_VERSION"]).output();
     Some(String::from_utf8(said.expect("zsh runs").stdout).expect("a version"))
@@ -135,7 +135,7 @@ fn start(place: Place, rc: &'static str) -> Option<Lab> {
 }
 
 /// The same bytes as the app sends them.
-fn op(text: &str) -> Vec<u8> {
+pub(super) fn op(text: &str) -> Vec<u8> {
     format!("\x1b[7701~{text}\x07").into_bytes()
 }
 
@@ -253,7 +253,10 @@ fn a_prompt_says_whether_it_can_be_asked() {
                 continue;
             };
             let can = can && is_vouched_for(&version);
-            let expected = format!("I;v=1;s=zsh;sv={version};c={}", u8::from(can));
+            let expected = format!(
+                "I;v=1;s=zsh;sv={version};c={};esc=0;two=0;l=1",
+                u8::from(can)
+            );
             assert_eq!(reports, [expected.clone(), expected], "{place:?} {rc}");
         }
     }
@@ -284,7 +287,7 @@ add-zsh-hook precmd around
     }
     lab.run_line("true");
     let last = reports(&mut lab, 0).pop().expect("a report");
-    assert!(last.ends_with(";c=1"), "{last}");
+    assert!(last.contains(";c=1;"), "{last}");
     lab.type_keys(b"cat on");
     assert_eq!(names(&ask(&mut lab, "m")), ["one", "only"]);
     assert_eq!(ask(&mut lab, "p;2").line, "cat only ");

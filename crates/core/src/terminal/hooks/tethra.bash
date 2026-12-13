@@ -8,6 +8,7 @@
 #                          133;G;<branch>[;d=1]          d=1: a detached HEAD
 #   PROMPT_COMMAND, last   an empty row, where the app asks for one
 #   head of the prompt     133;A;v=2;sh=bash;bp=<0 or 1> bp: takes bracketed paste
+#   behind A               7701;I;v=1;s=bash;c=0;esc=<n> with a key: see __tethra_keys
 #   end of the prompt      133;B                         the command line starts
 #   DEBUG trap             133;C;cmdline_url=<text>[;t=1][;p=1][;late=1]
 #                          t=1: cut. p=1: only a part of the line. late=1:
@@ -316,7 +317,7 @@ __tethra_prompt_end() {
 # one that waits to wrap would put the prompt on the last cell of the row
 # above. In a pane it also makes tmux write the prompt's text before the mark.
 __tethra_prompt() {
-  local IFS=$' \t\n' pasted=0
+  local IFS=$' \t\n' pasted=0 settings=
   __tethra_strip
   # The row between two commands belongs to neither: it comes after the end of
   # the one and before the prompt of the other. It is written here and not in
@@ -328,9 +329,11 @@ __tethra_prompt() {
   fi
   [ "$__tethra_rows" = 0 ] || __tethra_rows=2
   if [ "${BASH_VERSINFO[0]}" -ge 5 ] || [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" = 44 ]; then
-    case $(builtin bind -v 2>/dev/null) in *'enable-bracketed-paste on'*) pasted=1 ;; esac
+    settings=$(builtin bind -v 2>/dev/null)
+    case $settings in *'enable-bracketed-paste on'*) pasted=1 ;; esac
   fi
-  __tethra_marks "133;A;v=2;sh=bash;bp=$pasted$__tethra_k"; __tethra_A=$__tethra_r
+  __tethra_keys
+  __tethra_marks "133;A;v=2;sh=bash;bp=$pasted$__tethra_k" ${__tethra_r:+"$__tethra_r"}; __tethra_A=$__tethra_r
   # tmux passes a mark on at once, wherever it has left the cursor of its
   # terminal: often the first row, after the marks of __tethra_ended. To erase
   # the cell that the prompt is about to take it goes to the cursor of the
@@ -352,6 +355,24 @@ __tethra_prompt() {
     __tethra_tail="\\[${__tethra_B//\\/\\\\}\\]"
   fi
   PS1=$__tethra_start${PS1-}$__tethra_tail
+}
+
+# What the Escape key does at the prompt, as a mark in __tethra_r, for an app
+# that has given a key. It is also the first character of what other keys send.
+# Only the vi mode has a use for it by itself: elsewhere readline waits for the
+# rest of such a key for as long as that takes, and the app must not send it.
+# esc=0 says that, and another number after how many milliseconds readline has
+# waited long enough. $settings is what `bind -v` says, where it was asked.
+__tethra_keys() {
+  local wait=0
+  __tethra_r=
+  [ -n "$__tethra_k" ] || return 0
+  case :${SHELLOPTS:-}: in *:vi:*)
+    wait=${settings##*keyseq-timeout }
+    wait=${wait%%[!0-9]*}
+    [ "${#wait}" -le 5 ] && [ "${wait:-0}" -gt 0 ] || wait=500 ;;
+  esac
+  __tethra_r="7701;I;v=1;s=bash;c=0;esc=$wait$__tethra_k"
 }
 
 # Whether there is an empty row above the prompt without us: the prompt begins

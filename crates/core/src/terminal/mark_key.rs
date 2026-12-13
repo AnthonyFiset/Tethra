@@ -133,6 +133,9 @@ pub enum LineOp {
     Complete,
     /// Put this candidate of the last answer on the line. The first is 1.
     Choose(u32),
+    /// Delete from `start` up to `end` and put the cursor there, if the line
+    /// has `length` characters. The places are counted in characters.
+    Edit { start: u32, end: u32, length: u32 },
 }
 
 impl SessionSecret {
@@ -172,6 +175,9 @@ impl SessionSecret {
             LineOp::Complete => typed.extend_from_slice(b";m"),
             LineOp::Choose(number) => {
                 typed.extend_from_slice(format!(";p;{number}").as_bytes());
+            }
+            LineOp::Edit { start, end, length } => {
+                typed.extend_from_slice(format!(";e;{start};{end};{length}").as_bytes());
             }
         }
         typed.push(0x07);

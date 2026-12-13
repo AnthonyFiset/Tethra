@@ -11,8 +11,8 @@
 #   in the prompt  133;B                                the command line starts
 #   preexec        133;C;cmdline_url=<text>[;t=1]       t=1: cut
 #
-# and, in a shell the app gave a key, after A that it can be asked for the
-# candidates of a completion: see the part about that below.
+# and, in a shell the app gave a key, after A what its line editor can do: see
+# the parts about completion, about the Escape key and about lines below.
 #
 # A shell the app gave a key ends every mark with ;k=<key>, and G (with the
 # directory behind the branch) and C enclose their text:
@@ -236,9 +236,10 @@ __tethra_prompt() {
   local -a marks
   marks=("133;A;v=2;sh=zsh;bp=${+zle_bracketed_paste}$__tethra_k")
   if [[ -n $__tethra_op_token ]]; then
-    __tethra_c_able
-    marks+=("7701;I;v=1;s=zsh;sv=$ZSH_VERSION;c=${${REPLY:+1}:-0}$__tethra_k")
-    # An answer was about the line before.
+    __tethra_can
+    marks+=("$REPLY")
+    # An answer was about the line before. And where this one goes on, as it
+    # does when a widget runs these functions, the app is told of it again.
     __tethra_c_sent=()
   fi
   __tethra_marks $marks
@@ -263,6 +264,15 @@ __tethra_prompt() {
   __tethra_state=0
   __tethra_wrap $percent
   return $ec
+}
+
+# What the line editor can do, as a mark in REPLY.
+__tethra_can() {
+  local -i able=0
+  __tethra_c_able
+  [[ -n $REPLY ]] && able=1
+  __tethra_e_keys
+  REPLY="7701;I;v=1;s=zsh;sv=$ZSH_VERSION;c=$able;$REPLY;l=$__tethra_l_able$__tethra_k"
 }
 
 # Whether there is an empty row above the prompt without us: the prompt begins
@@ -362,6 +372,7 @@ __tethra_line_init() {
     __tethra_precmd
   fi
   (( __tethra_state == 2 )) && __tethra_prompt
+  __tethra_l_on=0
   if (( ! drawn )); then
     __tethra_write ${${__tethra_B#'%{'}%'%}'}
     __tethra_wrap $percent
@@ -379,7 +390,7 @@ __tethra_line_init() {
 #                                    choose from instead of printing it
 #   ESC [ 7701 ~ <token>;p;<n> BEL   put candidate n of the last answer there
 #
-#   7701;I;v=1;s=zsh;sv=<version>;c=<0 or 1>     at every prompt; c=1: ask me
+#   7701;I;v=1;s=zsh;sv=<version>;c=<0 or 1>;... at every prompt; c=1: ask me
 #   7701;C;<total>;<start>;<end>;<cursor>;<line>[;<shown>;<word>;<about>;<tag>]...
 #
 # In a text \ is \\, ; is \x3b and a control character is \xHH.
@@ -475,6 +486,9 @@ __tethra_op() {
       builtin zle $__tethra_c_put
     fi
     __tethra_c_answer
+  elif [[ "$REPLY" == "$__tethra_op_token;e;"* ]]; then
+    __tethra_l_edit "${REPLY#"$__tethra_op_token;e;"}"
+    __tethra_l_report
   fi
   return 0
 }
@@ -972,7 +986,107 @@ __tethra_c_only() {
   compstate[list]=
 }
 
+# What the Escape key does at the prompt. It is also the first character of
+# what other keys send. Where nothing is bound to it, zsh waits for the rest of
+# such a key for as long as that takes, and the app must not send it.
+#
+#   esc=<n>   0: nothing by itself. Otherwise it does something, and zsh has
+#             waited long enough for a rest after n milliseconds.
+#   two=1     something is bound to two of them
+#
+# zsh prints its key bindings and has no variable for them, and to catch what a
+# builtin prints costs a process, at every prompt. So it prints into a file that
+# is open here and has no name any more.
+__tethra_e_open() {
+  builtin emulate -L zsh
+  local file=${TMPDIR:-/tmp}/tethra-$$-$RANDOM$RANDOM
+  typeset -g __tethra_e_fd=
+  zmodload -F zsh/system b:sysopen b:sysseek && zmodload -F zsh/files b:zf_rm || return
+  sysopen -rw -m 600 -o creat,excl,nofollow,cloexec -u __tethra_e_fd -- $file || { __tethra_e_fd=; return }
+  zf_rm -f -- $file
+} 2>/dev/null
+__tethra_e_keys() {
+  local one two
+  local -i wait=0
+  [[ -n ${__tethra_e_fd-} ]] &&
+    sysseek -u $__tethra_e_fd 0 && { builtin bindkey '^['; builtin bindkey '^[^[' } >&$__tethra_e_fd &&
+    sysseek -u $__tethra_e_fd 0 && builtin read -r -u $__tethra_e_fd one && builtin read -r -u $__tethra_e_fd two || {
+      one=$(builtin bindkey '^['; builtin bindkey '^[^[')
+      two=${one#*$'\n'} one=${one%%$'\n'*}
+    }
+  [[ $one == (|*' '(undefined-key|self-insert*|beep)) ]] ||
+    wait=$(( 10 * ${${KEYTIMEOUT:-40}//[^0-9]/} )) wait=$(( wait < 10 ? 10 : wait > 60000 ? 60000 : wait ))
+  REPLY="esc=$wait;two=1"
+  [[ $two == (|*' '(undefined-key|self-insert*|beep)) ]] && REPLY="esc=$wait;two=0"
+} 2>/dev/null
+
+# The line itself, while it has more than one line, or a tab. One line without
+# a tab can be read off the terminal. Of several, it cannot be told from there
+# which rows are theirs and which belong to a list that was drawn under them.
+#
+#   7701;L;<cursor>;<vi>;<line>;<behind>   the line, and what a plugin suggests
+#                       behind it. vi=1: letters are commands. Sent each time
+#                       that the line is drawn, also when no key has changed
+#                       it, and once more when it has come to be a single one.
+#   7701;L;-            it is too long to be sent each time, or it has
+#                       characters that nothing could show
+#
+#   ESC [ 7701 ~ <token>;e;<start>;<end>;<length> BEL
+#                       delete from start up to end and put the cursor there,
+#                       if the line has this length; l=1 at the prompt: ask me
+#
+# Texts are written as in an answer, and places are counted in characters.
+typeset -gi __tethra_l_able=0 __tethra_l_on=0
+
+# Before each time that zsh draws the line. Nearly always there is nothing to
+# say, so nothing comes before that is found out, and it is one command: a trap
+# for every command of the user's runs for it at each key. Whoever has xtrace on
+# is not to see it either.
+__tethra_l_redraw() {
+  [[ $BUFFER != *[$'\n\t']* && $__tethra_l_on == 0 ]] || __tethra_l_report
+} 2>/dev/null
+__tethra_l_report() {
+  builtin emulate -L zsh
+  builtin setopt extended_glob no_all_export no_err_exit no_err_return no_xtrace
+  builtin trap - DEBUG ZERR
+  [[ ${CONTEXT-start} == (start|cont) ]] || return 0
+  local REPLY text body=- behind=${POSTDISPLAY-}
+  local -i __tethra_c_wide=0 vi=0
+  __tethra_l_on=0
+  [[ $BUFFER == *[$'\n\t']* ]] && __tethra_l_on=1
+  text=$'\xc3\xa9'
+  (( ${#text} == 1 )) && __tethra_c_wide=1
+  # Where characters are bytes, zsh and the app count them differently.
+  if (( ${#BUFFER} <= 16384 )) && { (( __tethra_c_wide )) || [[ $BUFFER != *[^$'\n\t'\ -~]* ]] }; then
+    [[ ${KEYMAP-} == (vicmd|visual|viopp) ]] && vi=1
+    (( ${#behind} <= 1024 )) || behind=
+    if __tethra_l_encode "$BUFFER"; then
+      body="$CURSOR;$vi;$REPLY;"
+      __tethra_l_encode "$behind" && body+=$REPLY
+    fi
+  fi
+  __tethra_marks "7701;L;$body$__tethra_k"
+  __tethra_write "$REPLY"
+}
+# $1 as __tethra_c_encode writes it, in REPLY. It may be long, and is sent at
+# each key: this one takes no character out to look at it. Fails where there
+# is a control character that is no line end and no tab.
+__tethra_l_encode() {
+  REPLY=${${${${1//\\/\\\\}//;/\\x3b}//$'\n'/\\x0a}//$'\t'/\\x09}
+  [[ $REPLY != *[$'\0'-$'\x1f'$'\x7f']* ]] || return
+  (( ! __tethra_c_wide )) || [[ $REPLY != *[$'\xc2\x80'-$'\xc2\x9f']* ]]
+}
+__tethra_l_edit() {
+  builtin emulate -L zsh
+  local -a at=("${(@s:;:)1}")
+  [[ $1 == <0-999999>\;<0-999999>\;<0-999999> ]] || return 0
+  (( at[3] == ${#BUFFER} && at[1] <= at[2] && at[2] <= at[3] )) || return 0
+  (( at[1] < at[2] )) && BUFFER=${BUFFER[1,at[1]]}${BUFFER[at[2]+1,-1]}
+  CURSOR=$at[1]
+}
+
 if [[ -n $__tethra_op_token && -o zle ]]; then
+  __tethra_e_open
   builtin zle -N __tethra_op
   builtin zle -C __tethra_c_put complete-word __tethra_c_only
   builtin zle -C __tethra_c_put_prefix expand-or-complete-prefix __tethra_c_only
@@ -990,7 +1104,16 @@ precmd_functions=(__tethra_precmd ${precmd_functions:#(__tethra_precmd|__tethra_
 preexec_functions=(__tethra_preexec ${preexec_functions:#__tethra_preexec})
 # zsh before 5.3 has no such function; the prompt's own mark has to do there.
 [[ -o zle ]] && autoload -Uz add-zle-hook-widget 2>/dev/null &&
-  add-zle-hook-widget line-init __tethra_line_init 2>/dev/null
+  add-zle-hook-widget line-init __tethra_line_init 2>/dev/null &&
+  [[ -n $__tethra_op_token ]] && {
+    # The function that calls several widgets one after the other costs more
+    # than ours, at each key. It takes over a widget that is there before it.
+    if builtin zle -l zle-line-pre-redraw; then
+      add-zle-hook-widget line-pre-redraw __tethra_l_redraw 2>/dev/null
+    else
+      builtin zle -N zle-line-pre-redraw __tethra_l_redraw
+    fi
+  } && __tethra_l_able=1
 
 # Option with an arrow to the side moves by a word, as in other terminals. zsh
 # does not know what a terminal sends for it and types the end of that, ";3D".
