@@ -1842,6 +1842,24 @@ test("a long history is looked through in a pause, and once", async (t) => {
   assert.deepEqual([runs.recalled, await runs.line.recall(1, "a")], [[], false]);
 });
 
+test("a key that the shell counts by is not parted from the next one by a question", async (t) => {
+  const box = await Box.open(t, "git");
+  box.can = KNOWS;
+  // The arrow of many a set-up goes on to the next command that begins with `git`.
+  for (const line of ["git three a b", "git two a b"]) {
+    box.key("\x1b[A");
+    await box.write(`\r${PROMPT}${line}\x1b[K`);
+    box.line.learns(knows({ further: true }));
+    box.wait(300).wait(300);
+    assert.deepEqual(box.recalled, [], line);
+  }
+  // Once somebody types there is a line to look for again.
+  await box.type("x").answer();
+  box.line.learns(knows({ further: true }));
+  box.wait(300).wait(300);
+  assert.deepEqual(box.recalled, [null]);
+});
+
 test("a command the shell does not know is marked once it is whole", async (t) => {
   const box = await Box.open(t, "gti");
   box.line.learns(knows({ unknown: new Set(["gti"]) }));

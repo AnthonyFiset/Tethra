@@ -380,6 +380,12 @@ export class SessionLine {
   private steady = { text: "", since: 0 };
   /** A part of it came at once, and the shell has said nothing since then. */
   private unheard = false;
+  /**
+   * The last key was no typed character. What the shell does when it is pressed
+   * once more can go by that: the next command that begins as the line did, one
+   * more word into what was cut. A question in between would end that.
+   */
+  private keyed = false;
   /** Takes the last command out of what may be suggested. */
   private takeBack: () => void = () => undefined;
   /** The app types one of its own commands. */
@@ -776,6 +782,7 @@ export class SessionLine {
    * before it looks at the line at all, as the widget of oh-my-zsh does.
    */
   private wake(): void {
+    if (this.keyed) return;
     const further = this.knows.further && this.offered === null && this.host.suggests();
     if (!further && !this.unheard) return;
     if (this.now() - this.steady.since < PAUSES_MS || this.steady.text === "") return;
@@ -846,6 +853,7 @@ export class SessionLine {
   }
 
   private pasteComes(): void {
+    this.keyed = false;
     this.freeEscape();
     this.sends();
     this.line.key(PASTE_START_MARKER);
@@ -1103,6 +1111,7 @@ export class SessionLine {
     this.asked = { question, stale: false, again: 0, since: this.now() };
     // The shell does what it does on Tab.
     this.recalled = null;
+    this.keyed = true;
     this.line.key(TAB);
     this.place?.keySent();
     this.host.complete(choice ?? undefined).then(
@@ -1385,6 +1394,7 @@ export class SessionLine {
     const { line, place } = this;
     this.freeEscape();
     this.sends();
+    this.keyed = action.kind === "send" && action.bytes !== BACKSPACE;
     if (action.kind === "send" && !EDITS.test(action.bytes)) {
       this.strange = true;
       this.halfKey ||= !WHOLE.test(action.bytes) && !(this.left && action.bytes === ESCAPE);
