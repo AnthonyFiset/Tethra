@@ -15,6 +15,7 @@ import {
   readActiveShellInputLine,
   sessionScreenApp,
 } from "../terminal/blocks";
+import { rowsSettled } from "../terminal/missingRows";
 import { getTerminalInstance, listTerminalSessionIds } from "../terminal/registry";
 import { setSessionHome } from "../terminal/sessionPlace";
 import { SELECTORS } from "./selectors";
@@ -64,6 +65,10 @@ export interface ReplayHooks {
   /** The xterm.js instance of a session. */
   terminal(sessionId: string): Terminal | undefined;
   state(sessionId: string): ReplayState | null;
+  /** Every row the terminal has, without trailing blanks. */
+  rows(sessionId: string): string[];
+  /** Resolves once rows that are missing are there, or are given up. */
+  rowsSettled(sessionId: string): Promise<void>;
   /** What the input box does when a command is submitted. */
   noteCommand(sessionId: string, text: string): void;
   /** Say which directory is the home of the recorded account. */
@@ -108,10 +113,18 @@ function readState(sessionId: string): ReplayState | null {
   };
 }
 
+function readRows(sessionId: string): string[] {
+  const buffer = getTerminalInstance(sessionId)?.buffer.normal;
+  if (!buffer) return [];
+  return Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row)?.translateToString(true) ?? "");
+}
+
 const hooks: ReplayHooks = {
   sessions: listTerminalSessionIds,
   terminal: getTerminalInstance,
   state: readState,
+  rows: readRows,
+  rowsSettled: (sessionId) => rowsSettled(sessionId),
   noteCommand: noteSubmittedCommand,
   atHome: (sessionId, home) => setSessionHome(sessionId, [home]),
 };

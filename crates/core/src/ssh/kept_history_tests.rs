@@ -249,3 +249,59 @@ fn the_place_is_found_at_once_in_much_output() {
         much.len()
     );
 }
+
+/// What tmux 3.7b has printed for [`kept_rows_script`], with other text in it.
+fn kept_rows(facts: &str, lines: &str) -> Vec<u8> {
+    format!("a word of a start-up file\n{ANSWER}{facts}\n{lines}{ANSWER_END}\n").into_bytes()
+}
+
+#[test]
+fn the_newest_rows_come_with_the_screen_and_what_is_known_of_them() {
+    let lines = "one\n\x1b[31mtwo\x1b[39m\n\n$ \n\n";
+    let rows = parse_kept_rows(&kept_rows("3|100000|2|80|0", lines), 1000);
+    assert_eq!(
+        rows,
+        Some(KeptRows {
+            cols: 80,
+            rows: 2,
+            above: 3,
+            history: 3,
+            whole: true,
+            full_screen: false,
+            text: "one\r\n\x1b[0;31mtwo\x1b[0m\r\n\r\n$ \r\n".to_owned(),
+        })
+    );
+    let facts = |facts: &str, asked| {
+        let kept = parse_kept_rows(&kept_rows(facts, lines), asked).expect("rows");
+        (kept.above, kept.whole, kept.full_screen)
+    };
+    // There are more than were asked for, or tmux has dropped some.
+    assert_eq!(facts("5000|100000|2|80|0", 1000), (1000, false, false));
+    assert_eq!(facts("1900|2000|2|80|0", 5000), (1900, false, false));
+    assert_eq!(facts("3|100000|2|80|1", 1000), (3, true, true));
+}
+
+#[test]
+fn an_answer_that_is_cut_short_or_is_none_says_nothing() {
+    for answer in [
+        &b""[..],
+        b"no server running\n",
+        &kept_rows("3|100000|2|80", "one\n"),
+        &kept_rows("x|100000|2|80|0", "one\n"),
+        format!("{ANSWER}3|100000|2|80|0\none\ntwo\n").as_bytes(),
+    ] {
+        assert_eq!(parse_kept_rows(answer, 1000), None);
+    }
+    // The end is looked for at the end: a program can print the same.
+    let sly = kept_rows("1|100000|1|80|0", &format!("one\n{ANSWER_END}\ntwo\n"));
+    let kept = parse_kept_rows(&sly, 1000).expect("rows");
+    assert!(kept.text.ends_with("\r\ntwo"), "{:?}", kept.text);
+}
+
+#[test]
+fn controls_of_a_host_do_not_come_with_its_rows() {
+    let lines =
+        "a\x1b]52;c;SGk=\x07b\x1b[2J\x1b[?1049hc\x1b]8;;https://example.com/\x1b\\d\x1bce\n";
+    let kept = parse_kept_rows(&kept_rows("0|100000|1|80|0", lines), 10).expect("rows");
+    assert_eq!(kept.text, "abcde");
+}

@@ -200,6 +200,70 @@ fn parse(answer: &[u8], asked: usize) -> Option<Kept> {
     })
 }
 
+/// The rows of a session, for a terminal that has most of them.
+///
+/// tmux draws once for all that it has read from a pane, and what comes and
+/// leaves the screen within that is never drawn. A terminal that shows a burst
+/// of output asks for what it did not get.
+#[derive(Debug, PartialEq, Eq)]
+pub struct KeptRows {
+    /// The size of the pane, at which the text takes `above + rows` rows.
+    pub cols: u32,
+    pub rows: u32,
+    /// How many rows above the screen are in the text.
+    pub above: u32,
+    /// How many there are.
+    pub history: u32,
+    /// There was nothing further up.
+    pub whole: bool,
+    /// The screen is that of a full-screen program, and what is above it is not
+    /// what went before it.
+    pub full_screen: bool,
+    /// Text and colours and nothing else. Lines end with `\r\n`, all but the
+    /// last one; a line that tmux has broken is one line.
+    pub text: String,
+}
+
+/// Asks for the newest `rows` rows above the screen of the session `name`, and
+/// for the screen. Prints nothing when there is no such session.
+pub fn kept_rows_script(name: &str, rows: u32) -> String {
+    let pane = format!("-t '={name}:'");
+    format!(
+        r#"{PATH_PRELUDE}tmux -u -L tethra has-session -t '={name}' 2>/dev/null || exit 0
+tmux -u -L tethra display-message -p {pane} '{ANSWER}#{{history_size}}|#{{history_limit}}|#{{pane_height}}|#{{pane_width}}|#{{alternate_on}}' \; capture-pane -p -e -J -S -{rows} {pane} \; display-message -p '{ANSWER_END}' 2>/dev/null
+"#
+    )
+}
+
+/// What [`kept_rows_script`] printed, when it was asked for `asked` rows.
+pub fn parse_kept_rows(answer: &[u8], asked: u32) -> Option<KeptRows> {
+    // A start-up file of the login shell may print before it.
+    let start = if answer.starts_with(ANSWER.as_bytes()) {
+        0
+    } else {
+        find(answer, format!("\n{ANSWER}").as_bytes())? + 1
+    };
+    let rest = &answer[start + ANSWER.len()..];
+    let end = rest.iter().position(|byte| *byte == b'\n')?;
+    let facts = std::str::from_utf8(&rest[..end]).ok()?;
+    let mut facts = facts.split('|').map(str::parse::<u32>);
+    let mut fact = || facts.next()?.ok();
+    let (history, limit, rows, cols, alternate) = (fact()?, fact()?, fact()?, fact()?, fact()?);
+    let lines = rest[end + 1..].strip_suffix(format!("{ANSWER_END}\n").as_bytes())?;
+    let mut text = String::from_utf8(clean(lines)).ok()?;
+    text.truncate(text.strip_suffix("\r\n")?.len());
+    Some(KeptRows {
+        cols,
+        rows,
+        above: history.min(asked),
+        history,
+        // tmux drops a tenth of what it keeps when that has reached the limit.
+        whole: history <= asked && history < limit - limit / 8,
+        full_screen: alternate != 0,
+        text,
+    })
+}
+
 /// The colours and the like of a character, as `SGR` sets them.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Look {

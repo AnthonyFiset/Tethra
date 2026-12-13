@@ -156,10 +156,12 @@ Checks with a real zsh, the real IPC and the real WebKit: the app unlocks a
 vault of its own, a local shell draws its first prompt, a command gets a block
 with its exact text, status and output, a failing one is marked, vim gives the
 screen back, a paste of two lines does not run unasked, Cmd+click opens an
-address, and a file as text, of two tabs only the one in front has the keys, a lock and an unlock
-keep the tab, a tab that prints moves to a window of its own and back without
-losing a row, `exit` closes it, a first tab is as wide as its window. Each line
-is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`) or `MISSING`:
+address, and a file as text, of two tabs only the one in front has the keys, a
+lock and an unlock keep the tab, a tab that prints moves to a window of its own
+and back without losing a row, `exit` closes it, a first tab is as wide as its
+window, and 3,000 rows printed at once in a project's tab (so through tmux) are
+all there. Each line is `PASS`, `FAIL` (with a picture in `target/dev/app-qa/`)
+or `MISSING`:
 the app says itself that it does not do this yet. A `MISSING` is never a pass.
 
 To look at anything else, start the app and drive it:

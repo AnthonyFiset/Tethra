@@ -557,6 +557,75 @@ const CHECKS = [
       await closeTabs(app);
     },
   ],
+  [
+    "output that comes too fast for tmux has no holes",
+    async (app) => {
+      // The directories in which the app has its programs looked for.
+      if (!["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].some((dir) => existsSync(path.join(dir, "tmux")))) {
+        throw new Missing("there is no tmux on this Mac");
+      }
+      const count = 3000;
+      writeFileSync(path.join(OUT, "burst.txt"), Array.from({ length: count }, (_, row) => `row ${row + 1}\n`).join(""));
+      // A project's tab runs in tmux. The overview reads the projects once, and
+      // shows them only beside a host.
+      const name = "app-qa burst";
+      const made = await onPage(
+        app,
+        async (_page, { name, at }) => {
+          const { invoke } = window.__TAURI_INTERNALS__;
+          const host = { label: name, hostname: "127.0.0.1", port: 9, username: "nobody", identityId: null };
+          const hostId = (await invoke("create_host", { host })).id;
+          const projectId = (await invoke("create_project", { project: { name, location: { kind: "local", path: at } } })).id;
+          setTimeout(() => location.reload(), 100);
+          return { hostId, projectId };
+        },
+        { name, at: OUT },
+      );
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const seen = await onPage(
+          app,
+          async ({ until, pause }, { name, count }) => {
+            const card = () =>
+              [...document.querySelectorAll("[role=button], button")].find(
+                (one) => one.checkVisibility() && one.innerText.startsWith(name) && !one.innerText.includes("127.0.0.1"),
+              );
+            (await until("the project", card)).click();
+            const id = await until("its session", () => dev.sessions()[0]);
+            const all = () => {
+              const { scrollback, viewport } = dev.snapshot(id, { scrollback: 2 * count });
+              return [...scrollback, ...viewport].map((row) => row.trimEnd()).filter((row) => row !== "");
+            };
+            await until("its prompt", () => /[%$]$/.test(all().at(-1) ?? ""));
+            dev.term(id).input("cat burst.txt\r", true);
+            await until("the last row", () => all().includes(`row ${count}`));
+            // The rows are asked for once the output is calm.
+            const rows = () => all().filter((row) => row.startsWith("row "));
+            await until("the rows", () => rows().length >= count, 4000).catch(() => undefined);
+            const found = rows();
+            dev.term(id).input("exit\r", true);
+            await pause(500);
+            // A closed tab can be brought back for ten seconds.
+            document.querySelector('aside button[aria-label^="Close "]')?.click();
+            await until("the tab to be gone", () => dev.sessions().length === 0, 15_000);
+            return { rows: found.length, wrong: found.findIndex((row, at) => row !== `row ${at + 1}`) };
+          },
+          { name, count },
+        );
+        expect("the rows, and the first one that is out of order", seen, { rows: count, wrong: -1 });
+      } finally {
+        await onPage(
+          app,
+          async (_page, { hostId, projectId }) => {
+            const { invoke } = window.__TAURI_INTERNALS__;
+            await invoke("delete_project", { id: projectId });
+            await invoke("delete_host", { id: hostId });
+          },
+          made,
+        );
+      }
+    },
+  ],
 ];
 
 // ------------------------------------------------------------------ running

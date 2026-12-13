@@ -584,9 +584,11 @@ try {
     }
     if (step.reattach) await comeBack(step);
     if (step.asked) await promptIsAskedFor();
+    if (step.kept) window.__tethraKeptRows(step.kept);
     if (step.flood) await flood(step, record);
     else if (step.out) feedShellOutput(step.out);
     await parsed(`step ${index} (${step.label})`);
+    if (step.kept) await hooks.rowsSettled(sessionId);
 
     if ((step.key || step.paste) && typeof step.box === "string" && !record.noBox) {
       const deadline = performance.now() + boxLimit;
@@ -604,7 +606,7 @@ try {
 
     if (step.snap) {
       const settled = await quiet(limits.still);
-      report.snaps.push({ ...snapshot(step.snap, index, "snap"), settled });
+      report.snaps.push({ ...snapshot(step.snap, index, "snap"), all: hooks.rows(sessionId), settled });
     } else if (index > 0 && index % 5 === 0) {
       // A look in the middle of things: only wait for the frames the overlay
       // needs to follow the terminal.

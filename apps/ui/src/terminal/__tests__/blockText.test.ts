@@ -63,7 +63,7 @@ const offered = ({ sessionId }: MarkedReplay): string[] =>
     .filter((b) => b.entry === "command")
     .map((b) => b.output);
 
-const ALL = { soFar: false, startGone: false, endGone: false };
+const ALL = { soFar: false, startGone: false, endGone: false, gaps: false };
 
 test("what a command printed is copied as the lines it printed, at any width of the window", async (t) => {
   const numbers = Array.from({ length: 300 }, (_, i) => `${i + 1}`).join("\n");
@@ -142,7 +142,7 @@ test("what is left of an output is copied once its first lines have left the scr
     assert.ok(first > 150, `the first row is ${rowText(replay.terminal, 0)}`);
     const copied = textOf(replay, "output", soFar ? 1 : 0);
     assert.equal(copied?.text, lines(first, 1200).join("\n"));
-    assert.deepEqual(copied?.output, { lines: 1201 - first, soFar, startGone: true, endGone: false });
+    assert.deepEqual(copied?.output, { lines: 1201 - first, soFar, startGone: true, endGone: false, gaps: false });
   }
   // `true` has no row left and went when this one ended.
   assert.deepEqual(offered(replay), ["some"]);

@@ -583,7 +583,7 @@ function audit(report, kinds) {
  * look it is about and what must be, or must not be, on the screen there.
  */
 export function screenItemProblem(item) {
-  const strange = Object.keys(item ?? {}).filter((field) => !["snap", "row", "text", "includes", "excludes", "headers"].includes(field));
+  const strange = Object.keys(item ?? {}).filter((field) => !["snap", "row", "text", "includes", "excludes", "headers", "counts"].includes(field));
   if (strange.length > 0) return `${text(item)}: unknown field ${strange.map(text).join(", ")}`;
   if (typeof item?.snap !== "string") return `${text(item)}: "snap" must name a look`;
   if ("row" in item !== "text" in item) return `${text(item)}: "row" and "text" belong together`;
@@ -597,7 +597,13 @@ export function screenItemProblem(item) {
   if ("headers" in item && !(Array.isArray(item.headers) && item.headers.every((one) => Array.isArray(one) && one.length === 3 && header(one)))) {
     return `${text(item)}: "headers" must list [first row, last row, command]`;
   }
-  if (!["row", "includes", "excludes", "headers"].some((field) => field in item)) return `${text(item)}: asks nothing of the screen`;
+  if ("counts" in item) {
+    const [first, last, line] = Array.isArray(item.counts) ? item.counts : [];
+    if (!(Number.isInteger(first) && Number.isInteger(last) && first <= last && typeof line === "string" && line.includes("#"))) {
+      return `${text(item)}: "counts" must be [first number, last number, a row with # for the number]`;
+    }
+  }
+  if (!["row", "includes", "excludes", "headers", "counts"].some((field) => field in item)) return `${text(item)}: asks nothing of the screen`;
   return null;
 }
 
@@ -626,6 +632,19 @@ function screenText(scenario, report) {
       const drawn = look.headers.filter((header) => header.shown && header.alpha >= 0.95 && (header.label ?? "") !== "");
       const found = text(drawn.map((header) => [...header.rows, header.label]));
       if (found !== text(item.headers)) reasons.push(`${look.label}: the headers are ${found}, expected ${text(item.headers)}`);
+    }
+    if ("counts" in item) {
+      // In the whole terminal: each of them once, one directly below the other.
+      const [first, last, line] = item.counts;
+      const rows = look.all ?? [];
+      const start = rows.indexOf(line.replace("#", first));
+      for (let number = first; number <= last; number += 1) {
+        const wanted = line.replace("#", number);
+        const seen = rows[start + number - first];
+        if (start >= 0 && seen === wanted && rows.indexOf(wanted) === rows.lastIndexOf(wanted)) continue;
+        reasons.push(`${look.label}: ${start < 0 || seen === wanted ? `the row ${text(wanted)} is not there once` : `${text(seen)} stands where ${text(wanted)} has to`}`);
+        break;
+      }
     }
     if ("excludes" in item) {
       const row = screen.findIndex((candidate) => candidate.includes(item.excludes));

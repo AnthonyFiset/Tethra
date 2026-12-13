@@ -93,6 +93,15 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   and nothing else, so the rows above it are asked for beside the terminal and put in front of that drawing.
 >   After a lost connection the page keeps its own rows and compares the two screens (`sessions/resync.ts`).
 >   The native engine has the same rule in `crates/terminal-metal/src/resync.rs`: **change both or neither.**
+> - **Holes in fast output** (`terminal/missingRows.ts`): tmux draws once for all it has read, and only scrolls for
+>   the rows in between. `pure/scrollRuns.ts` finds in the bytes where more rows went up than were drawn. Once the
+>   output is calm the host is asked once what tmux has kept (`mux_kept_rows`), a terminal that is never on the page
+>   parses it, and `pure/missingRows.ts` says which rows go where. A row goes in only where no other place is
+>   possible. Rows that the same output has printed prove nothing, it can have printed them twice: only rows from
+>   before it do, what tmux told last time, or an answer as long as the scrollback, which is asked for then. What
+>   stays open after three tries gets a notice, and is tried again with later output if the host never told. `scrollbackRows.ts` writes into xterm.js's own
+>   buffer, so **look at it with every update of xterm.js.** Where tmux threw output away, the shell's marks went
+>   with it: `lostMarks.ts`. The native engine has none of this.
 > - **One client per computer:** what a lost connection leaves behind at the host is ended by the tab that comes back
 >   (`ssh/mux_client.rs`). A host without tmux has no such client, and nobody may be told one.
 > - **The tabs of a window** are noted in `localStorage` (`sessions/workspaceRecord.ts`): order, splits, directories,

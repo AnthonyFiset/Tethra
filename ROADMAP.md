@@ -343,5 +343,7 @@ or a payment. Preserve the seam (`Transport::Managed`) either way.
 - **Public catalog hosting** — bundled JSON only today; a public URL means
   strangers get new agent presets without waiting for a release
 - **Zellij parity** — supported as a fallback; tmux gets all the attention
+- **tmux control mode** — would end the holes in fast output at their source
+  instead of filling them (NEXT.md, task d)
 - **When to announce** — the repo is public but unannounced, zero users. v0.4.0
   with notifications working is the version worth showing people

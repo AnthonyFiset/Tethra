@@ -1417,6 +1417,20 @@ export async function onOsFileDrag(
     else handler({ type: "over", x, y });
   });
 }
+
+/**
+ * The newest rows of a terminal as the tmux session `muxSession` has kept them,
+ * `rows` of them above the screen at the most, and the screen. Asked beside the
+ * PTY. null: there is no such session. Rejects when nobody answers, and while
+ * the vault is locked.
+ */
+export function muxKeptRows(
+  sessionId: string,
+  muxSession: string,
+  rows: number,
+): Promise<import("./generated/KeptRowsDto").KeptRowsDto | null> {
+  return invoke("mux_kept_rows", { sessionId, muxSession, rows });
+}
 // endregion: term-core
 
 // region: appearance

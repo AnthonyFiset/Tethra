@@ -68,15 +68,15 @@ export class MarkerCheck {
   }
 }
 
-class HeldRow implements RowAnchor {
+export class HeldRow implements RowAnchor {
   gone = false;
   constructor(
     private readonly rows: ScrollbackRows,
     /** The line of text it is in, counted from any one line downwards. A line
      * stays one line at every width. */
-    readonly textLine: number,
+    public textLine: number,
     /** Cells from the start of that line to the start of the row. */
-    readonly cells: number,
+    public cells: number,
     /** Its row when the rows were last counted. */
     public at: number,
   ) {}
@@ -158,6 +158,42 @@ export class ScrollbackRows {
   /** xterm has put the marker this many rows too high. */
   shift(missing: number): void {
     if (this.marker) lower(this.marker, missing);
+  }
+
+  /** Where the held rows are, for rows that are put between them. */
+  places(): Map<HeldRow, number> {
+    return new Map(this.held.filter((row) => !row.gone).map((row) => [row, this.rowOf(row)]));
+  }
+
+  /** Other rows were put in between: every held row is on the one that `places`
+   * says now. */
+  moveTo(places: ReadonlyMap<HeldRow, number>): void {
+    const held = this.held.filter((row) => !row.gone && (places.get(row) ?? -1) >= 0);
+    for (const row of this.held) row.gone ||= (places.get(row) ?? -1) < 0;
+    const newest = held.at(-1);
+    const start = newest ? this.startOf(places.get(newest) ?? -1) : null;
+    this.held = held;
+    this.free = 0;
+    if (start === null) {
+      this.clear();
+      return;
+    }
+    this.marker?.dispose();
+    this.marker = null;
+    this.standOn(start, 0);
+    let left = held.length - 1;
+    for (let row = start, textLine = 0; row >= 0 && left >= 0; row--) {
+      if (this.isWrapped(row)) continue;
+      for (; left >= 0; left--) {
+        const at = places.get(held[left]) ?? -1;
+        if (at < row) break;
+        held[left].textLine = textLine;
+        held[left].cells = (at - row) * this.cols;
+        held[left].at = at;
+      }
+      textLine -= 1;
+    }
+    held.slice(0, left + 1).forEach((row) => row.dispose());
   }
 
   /** Nothing is held any more. */

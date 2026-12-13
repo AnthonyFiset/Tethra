@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createTerminal, disposeTerminal, getTerminalInstance, writeTerminal } from "../../terminal/registry";
+import { mockKeptRows } from "../../lib/ipc.mock";
+import { rowsMissing, rowsSettled, setSessionMux, takePlaces } from "../../terminal/missingRows";
 import { terminalTexts } from "../terminalTexts";
 
 const ESC = "\u001b";
@@ -48,4 +50,30 @@ test("a terminal arrives with its scrollback, colours, cursor and modes, and wit
   // What comes after it goes on where it ended.
   for (const id of ["old", "new"]) await put(id, "ls\r\nfile\r\n");
   assert.deepEqual(cells("new"), cells("old"));
+});
+
+test("where rows are missing goes with it, and they are asked for there", async (t) => {
+  const callbacks = { onInput: () => undefined, onResize: () => undefined };
+  for (const id of ["from", "to"]) {
+    createTerminal(id, callbacks);
+    t.after(() => disposeTerminal(id));
+    getTerminalInstance(id)!.resize(40, 12);
+    setSessionMux(id, "rig");
+  }
+  const all = Array.from({ length: 200 }, (_, at) => `line ${at}`);
+  // What tmux sends of them: the last twelve, and only the way there.
+  const screen = all.slice(-12).map((row) => `${row}${ESC}[K`);
+  await put("from", `${all.slice(0, 60).join("\r\n")}${ESC}[12;1H${"\n".repeat(60)}${ESC}[H${screen.join("\r\n")}`);
+  mockKeptRows(() => null);
+  const { text, places } = (await terminalTexts(["from"])).from;
+  assert.equal(places?.length, 1);
+  await put("to", text);
+  assert.equal(rowsMissing("to", 0, Infinity), false);
+  takePlaces("to", structuredClone(places!));
+  assert.deepEqual([rowsMissing("to", 0, 40), rowsMissing("to", 0, Infinity)], [false, true]);
+  const kept = { cols: 40, rows: 12, above: 188, history: 188, whole: true, fullScreen: false };
+  mockKeptRows(() => ({ ...kept, text: all.join("\r\n") }));
+  await rowsSettled("to");
+  assert.deepEqual(cells("to").map((row) => row.split("|")[0]), all);
+  assert.equal(rowsMissing("to", 0, Infinity), false);
 });

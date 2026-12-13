@@ -24,7 +24,7 @@ mod tunnel;
 pub use agent_forward::AgentForwardStatus;
 pub use approval::{Action, AlwaysApprove, AlwaysDeny, ApprovalGate};
 pub use fingerprint::{PresentedHostKey, fingerprint_sha256, presented_from_public_key};
-pub use kept_history::{HISTORY_MAX, KeptHistory};
+pub use kept_history::{HISTORY_MAX, KeptHistory, KeptRows, kept_rows_script, parse_kept_rows};
 pub use links::UnlockedTime;
 pub use mux_client::{MuxClient, PARENT_OF};
 pub use platform::PtyEnd;

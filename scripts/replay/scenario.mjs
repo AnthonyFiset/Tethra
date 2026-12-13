@@ -196,7 +196,7 @@ function waitOf(item, defaults) {
 const ITEM_KINDS = {
   type: [],
   local: [],
-  enter: ["shift", "send"],
+  enter: ["shift", "send", "kept"],
   key: ["ctrl", "alt", "shift", "send"],
   pty: ["flood"],
   paste: ["send", "asks"],
@@ -226,7 +226,7 @@ function checkItem(item) {
   if ("paste" in item && !(item.paste && typeof item.paste === "string" && item.send && typeof item.send === "string")) {
     throw new Error(`recipe: item ${said}: a paste needs its text and, as "send", what the shell gets`);
   }
-  for (const field of ["reattach", "asked"]) {
+  for (const field of ["reattach", "asked", "kept"]) {
     if (field in item && item[field] !== true) throw new Error(`recipe: item ${said}: "${field}" can only be true`);
   }
   if (item.type === "" || item.local === "") throw new Error(`recipe: item ${said} types nothing`);
@@ -239,6 +239,10 @@ function checkItem(item) {
  *   {"type": "ls -l"}            one key press per character, typed in the input box
  *   {"enter": true}              Enter; waits for the next prompt ("until": "none" or a
  *                                pattern for a command that does not return)
+ *                                With "kept": true (via "tmux" only) what tmux has
+ *                                kept of its rows is recorded after it, and the
+ *                                page gets that for its question which rows
+ *                                tmux did not pass on
  *   {"key": "Tab"}               one named key, with "ctrl"/"alt"/"shift"; "send" overrides
  *                                the bytes the shell receives
  *   {"local": "/clear"}          typed in the box, nothing may reach the shell
@@ -278,6 +282,7 @@ export function expandRecipe(recipe) {
       ...(step.resize ? { resize: step.resize } : {}),
       ...(step.reattach ? { reattach: true } : {}),
       ...(step.asked ? { asked: true } : {}),
+      ...(extras.kept ? { kept: true } : {}),
       ...(step.flood ? { flood: step.flood } : {}),
       wait: step.wait ?? {},
       box: step.checkBox === false ? null : typed,
@@ -398,7 +403,10 @@ export function expandRecipe(recipe) {
 /** The fingerprint the scrub step stamps on what was recorded. */
 export function recordedDigest(steps) {
   const hash = createHash("sha256");
-  for (const step of steps) hash.update(`${step.sent ?? ""}:${step.out ?? ""}\n`);
+  for (const step of steps) {
+    hash.update(`${step.sent ?? ""}:${step.out ?? ""}\n`);
+    if (step.kept) hash.update(`${step.kept.text}\n`);
+  }
   return `sha256:${hash.digest("hex")}`;
 }
 

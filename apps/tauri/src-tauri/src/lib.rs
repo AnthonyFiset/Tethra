@@ -1806,6 +1806,7 @@ pub fn run() {
             // endregion: sessions
 
             // region: term-core
+            session_cmds::mux_kept_rows,
             // endregion: term-core
 
             // region: appearance

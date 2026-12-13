@@ -2284,6 +2284,28 @@ export function mockFileDrag(event: OsFileDragEvent): void {
 if (typeof window !== "undefined") {
   (window as unknown as Record<string, unknown>).__tethraFileDrag = mockFileDrag;
 }
+
+type KeptRowsDto = import("./generated/KeptRowsDto").KeptRowsDto;
+/** What tmux has kept, as a test says it. Without one no host answers. */
+let keptRows: ((sessionId: string, rows: number) => KeptRowsDto | null) | undefined;
+const keptRowsAsked: { sessionId: string; muxSession: string; rows: number }[] = [];
+
+export async function muxKeptRows(
+  sessionId: string,
+  muxSession: string,
+  rows: number,
+): Promise<KeptRowsDto | null> {
+  keptRowsAsked.push({ sessionId, muxSession, rows });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return keptRows?.(sessionId, rows) ?? null;
+}
+
+/** Mock only: answers for `muxKeptRows`. Returns the questions from here on. */
+export function mockKeptRows(answer: typeof keptRows): typeof keptRowsAsked {
+  keptRows = answer;
+  keptRowsAsked.length = 0;
+  return keptRowsAsked;
+}
 // endregion: term-core
 
 // region: appearance
@@ -2480,6 +2502,12 @@ if (typeof window !== "undefined") {
   w.__tethraPtyWrites = () => ptyWrites.slice();
   w.__tethraAnswerInput = (on: boolean) => {
     answerInput = on;
+  };
+  /** What tmux has kept, when it is asked for the rows it did not pass on. The
+   * text is in base64. */
+  w.__tethraKeptRows = ({ text, history, ...size }: { cols: number; rows: number; history: number; text: string }) => {
+    const read = new TextDecoder().decode(Uint8Array.from(atob(text), (char) => char.charCodeAt(0)));
+    mockKeptRows(() => ({ ...size, above: history, history, whole: true, fullScreen: false, text: read }));
   };
   /** Points the feed hook at a session that is on no host: a local tab. */
   w.__tethraFeedInto = (sessionId: string) => {

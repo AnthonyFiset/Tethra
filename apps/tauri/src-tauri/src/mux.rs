@@ -790,6 +790,27 @@ fn parse_mux_list(stdout: &str) -> Option<Vec<MuxSessionDto>> {
     Some(listed.iter().filter_map(entry).collect())
 }
 
+/// What a script prints that runs on this machine. The caller waits no longer
+/// than `limit` for it.
+pub(crate) async fn local_script_output(
+    script: String,
+    limit: Duration,
+) -> Result<Vec<u8>, String> {
+    let run = tokio::task::spawn_blocking(move || {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+        let output = Command::new(shell)
+            .args(["-lc", &script])
+            .stdin(std::process::Stdio::null())
+            .output();
+        output.map(|output| output.stdout)
+    });
+    let output = tokio::time::timeout(limit, run).await;
+    output
+        .map_err(|_elapsed| "this computer did not answer in time".to_owned())?
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("local script failed: {error}"))
+}
+
 async fn run_local_script(script: &str) -> Result<String, String> {
     let script = script.to_string();
     tokio::task::spawn_blocking(move || {

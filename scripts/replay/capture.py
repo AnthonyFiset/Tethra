@@ -418,6 +418,25 @@ def stop_child(pid, master):
             time.sleep(0.02)
 
 
+def kept_rows(tmux):
+    """What tmux has kept of the rows of its one pane, as the app asks for it
+    (kept_rows_script in crates/core/src/ssh/kept_history.rs)."""
+    answer = subprocess.run(
+        [tmux["real"], "-u", "-L", tmux["socket"]]
+        + ["display-message", "-p", "#{history_size} #{pane_width} #{pane_height}", ";"]
+        + ["capture-pane", "-p", "-e", "-J", "-S", "-"],
+        env=tmux_env(tmux),
+        capture_output=True,
+        timeout=10,
+    )
+    if answer.returncode != 0:
+        raise CaptureError("tmux does not say what it has kept: %s" % answer.stderr.decode("utf-8", "replace").strip())
+    facts, _, text = answer.stdout.partition(b"\n")
+    history, cols, rows = (int(fact) for fact in facts.split())
+    text = b"\r\n".join(text.split(b"\n")[:-1])
+    return {"cols": cols, "rows": rows, "history": history, "text": base64.b64encode(text).decode("ascii")}
+
+
 def set_size(fd, size):
     cols, rows = size
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -485,6 +504,7 @@ def record(job):
     pid, master = start()
 
     outs = []
+    kept = {}
     problems = []
     try:
         try:
@@ -516,6 +536,8 @@ def record(job):
                     continue
                 try:
                     outs.append(exchange(master, data, wait))
+                    if step.get("kept"):
+                        kept[index] = kept_rows(tmux)
                 except CaptureError as error:
                     raise CaptureError("step %d (%s): %s" % (index, step.get("label"), error))
         finally:
@@ -537,6 +559,7 @@ def record(job):
     return {
         "name": job["name"],
         "outs": [base64.b64encode(out).decode("ascii") for out in outs],
+        "kept": [kept.get(index) for index in range(len(outs))],
         "versions": versions,
         "private": this_machine(rig),
     }
