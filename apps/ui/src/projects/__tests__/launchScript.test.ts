@@ -22,6 +22,7 @@ import type { AgentSpecDto } from "../../lib/ipc";
 import {
   RESET_AFTER_TUI,
   WIPE_SCREEN,
+  isLaunchLine,
   launchLine,
   muxSessionName,
   projectLaunchScript,
@@ -425,6 +426,16 @@ test("a shell that cannot read a POSIX script leaves it to sh", () => {
   }
   // It is typed into a line editor: see the characters of the script below.
   assert.match(launchLine({ path: "/tmp/d\u00e9j\u00e0/x", shell: "bash" }), /^ \. "\$\(printf '[ -~]*'\)"\n$/);
+
+  for (const path of ["/tmp/a b/tethra-launch.x1Yz9Q", "/tmp/d\u00e9j\u00e0/tethra-launch.x1Yz9Q"]) {
+    for (const shell of [null, "zsh", "fish"]) {
+      const line = launchLine({ path, shell });
+      assert.ok(isLaunchLine(line) && isLaunchLine(line.trim()), line);
+    }
+  }
+  for (const typed of ["ls /tmp/tethra-launch.x", ". ./env.sh", "sh build.sh", ". /tmp/tethra-launch.x/y"]) {
+    assert.equal(isLaunchLine(typed), false, typed);
+  }
 });
 
 for (const shell of ["/bin/csh", "/bin/tcsh"].filter((shell) => existsSync(shell))) {
