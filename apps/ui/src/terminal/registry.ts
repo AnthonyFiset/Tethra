@@ -25,6 +25,7 @@ import {
   noteUserInput,
   recordOpLog,
   flushBlockPhases,
+  endWithSession,
   forgetFinishedBlocks,
   readActiveShellInputLine,
   refreshActiveBlock,
@@ -1510,4 +1511,16 @@ export function onTerminalSearchResults(
     all.delete(handler);
     if (all.size === 0 && findListeners.get(sessionId) === all) findListeners.delete(sessionId);
   };
+}
+
+/** The session is over: so is the command that ran last, once all that came
+ * before the end has been drawn. */
+export function endTerminalBlocks(sessionId: string): void {
+  const record = terminals.get(sessionId);
+  if (!record) return;
+  const { terminal, flow } = record;
+  flow.after(() => {
+    flushBlockPhases(sessionId, terminal);
+    endWithSession(sessionId, terminal);
+  });
 }

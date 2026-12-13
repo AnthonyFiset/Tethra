@@ -214,6 +214,7 @@ import {
   disposeTerminal,
   focusTerminal,
   getTerminalInstance,
+  endTerminalBlocks,
   getTerminalSelectionForCopy,
   getTuiState,
   pasteTerminalText,
@@ -1348,6 +1349,8 @@ function Workspace({
         );
       } else if (event.kind === "closed") {
         reattachSeeds.current.get(sessionId)?.cancel();
+        // Where tmux keeps the session, what ran in it goes on.
+        if (event.end.kind === "exited" && !event.end.mux_alive) endTerminalBlocks(sessionId);
         store.dispatch({
           t: "ended",
           sessionId,
