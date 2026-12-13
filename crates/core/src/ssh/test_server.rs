@@ -17,11 +17,13 @@
 //! this or that.
 //!
 //! Every connection runs through a [`Line`], which a test can silence or cut.
+//! [`TestServer::serve_files`] lets clients read files, which are what the test
+//! says they are.
 //!
 //! The server listens on a port the system picks. Set `TETHRA_TEST_PORTS` to
 //! `first-last` to keep it inside a range instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -34,6 +36,7 @@ use russh::keys::PrivateKey;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::server::{Auth, ChannelOpenHandle, Config, Handle, Handler, Msg, Session};
 use russh::{Channel, ChannelId, ChannelOpenFailure, ChannelWriteHalf, Disconnect, Pty, Sig};
+use russh_sftp::protocol as sftp;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
@@ -188,7 +191,11 @@ struct Reach {
     calls: Mutex<Vec<Handle>>,
     terminals: Mutex<Vec<ServerTerminal>>,
     stand_ins: Mutex<Vec<(String, String)>>,
+    files: Mutex<Option<Listing>>,
 }
+
+/// Says what is in a folder: names, and whether each is a folder itself.
+type Listing = Arc<dyn Fn(&str) -> Vec<(String, bool)> + Send + Sync>;
 
 pub(crate) struct TestServer {
     port: u16,
@@ -342,6 +349,15 @@ impl TestServer {
     pub(crate) async fn stand_in(&self, needle: &str, script: &str) {
         let mut stand_ins = self.reach.stand_ins.lock().await;
         stand_ins.push((needle.to_owned(), script.to_owned()));
+    }
+
+    /// From now on clients can read files: every folder holds what `listing`
+    /// says, and every file [`FILE`].
+    pub(crate) async fn serve_files(
+        &self,
+        listing: impl Fn(&str) -> Vec<(String, bool)> + Send + Sync + 'static,
+    ) {
+        *self.reach.files.lock().await = Some(Arc::new(listing));
     }
 
     /// Let a server from [`TestServer::start_slow`] open the channel it holds
@@ -582,9 +598,97 @@ impl Visitor {
     }
 }
 
+/// What every file holds that the server lets clients read.
+pub(crate) const FILE: &[u8] = b"from the host";
+
+/// The server's end of a client's file browser.
+struct Files {
+    listing: Listing,
+    /// The folders of which the client has been told everything.
+    told: HashSet<String>,
+}
+
+impl Files {
+    fn attributes(is_folder: bool) -> sftp::FileAttributes {
+        let mut attributes = sftp::FileAttributes::empty();
+        attributes.size = Some(FILE.len() as u64);
+        attributes.set_type(if is_folder {
+            sftp::FileMode::DIR
+        } else {
+            sftp::FileMode::REG
+        });
+        attributes
+    }
+}
+
+/// A path is the handle of what is there.
+impl russh_sftp::server::Handler for Files {
+    type Error = sftp::StatusCode;
+
+    fn unimplemented(&self) -> Self::Error {
+        sftp::StatusCode::OpUnsupported
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<sftp::Handle, Self::Error> {
+        self.told.remove(&path);
+        Ok(sftp::Handle { id, handle: path })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<sftp::Name, Self::Error> {
+        let files = (self.listing)(&handle);
+        if !self.told.insert(handle) {
+            return Err(sftp::StatusCode::Eof);
+        }
+        let file = |(name, is_folder)| sftp::File::new(name, Self::attributes(is_folder));
+        let files = files.into_iter().map(file).collect();
+        Ok(sftp::Name { id, files })
+    }
+
+    async fn close(&mut self, id: u32, _handle: String) -> Result<sftp::Status, Self::Error> {
+        Ok(sftp::Status {
+            id,
+            status_code: sftp::StatusCode::Ok,
+            error_message: String::new(),
+            language_tag: String::new(),
+        })
+    }
+
+    async fn stat(&mut self, id: u32, _path: String) -> Result<sftp::Attrs, Self::Error> {
+        let attrs = Self::attributes(false);
+        Ok(sftp::Attrs { id, attrs })
+    }
+
+    async fn fstat(&mut self, id: u32, handle: String) -> Result<sftp::Attrs, Self::Error> {
+        self.stat(id, handle).await
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        _flags: sftp::OpenFlags,
+        _attributes: sftp::FileAttributes,
+    ) -> Result<sftp::Handle, Self::Error> {
+        let handle = filename;
+        Ok(sftp::Handle { id, handle })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        _handle: String,
+        offset: u64,
+        _len: u32,
+    ) -> Result<sftp::Data, Self::Error> {
+        let rest = FILE.get(offset as usize..).filter(|rest| !rest.is_empty());
+        let data = rest.ok_or(sftp::StatusCode::Eof)?.to_vec();
+        Ok(sftp::Data { id, data })
+    }
+}
+
 enum Kind {
-    /// Opened, nothing asked of it yet. Holds the end a command will print to.
-    Fresh(ChannelWriteHalf<Msg>),
+    /// Opened, nothing asked of it yet.
+    Fresh(Channel<Msg>),
     /// Asked for a terminal: echoes its input.
     Terminal,
     /// Runs a command; dropping `_stop` stops it. `input` takes what the
@@ -666,8 +770,7 @@ impl Handler for Connection {
             hold.notified().await;
         }
         self.seen.channels.fetch_add(1, Ordering::SeqCst);
-        let (_input, output) = channel.split();
-        self.channels.insert(output.id(), Kind::Fresh(output));
+        self.channels.insert(channel.id(), Kind::Fresh(channel));
         reply.accept().await;
         Ok(())
     }
@@ -722,9 +825,10 @@ impl Handler for Connection {
             _stop: stop,
             input: Some(input),
         };
-        let Some(Kind::Fresh(output)) = self.channels.insert(channel, kind) else {
+        let Some(Kind::Fresh(fresh)) = self.channels.insert(channel, kind) else {
             return Ok(());
         };
+        let (_input, output) = fresh.split();
         let handle = session.handle();
         let closes = self.max_channels == usize::MAX;
         let seen = Arc::clone(&self.seen);
@@ -780,6 +884,25 @@ impl Handler for Connection {
                 }
             }
         });
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let listing = self.reach.files.lock().await.clone();
+        let (Some(listing), "sftp") = (listing, name) else {
+            return session.channel_failure(channel);
+        };
+        let Some(Kind::Fresh(fresh)) = self.channels.remove(&channel) else {
+            return session.channel_failure(channel);
+        };
+        session.channel_success(channel)?;
+        let told = HashSet::new();
+        russh_sftp::server::run(fresh.into_stream(), Files { listing, told }).await;
         Ok(())
     }
 

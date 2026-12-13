@@ -27,6 +27,14 @@ fn goes_on_at(counted: u64, arrived: Option<u64>, source: Option<u64>) -> u64 {
     counted.min(arrived)
 }
 
+/// Whether what a host lists in a folder is the name of something in it. One
+/// with a slash leads elsewhere, here as well as there: what is saved as
+/// `../.zshrc` is not in the folder that a person has chosen for it.
+fn is_name(listed: &str) -> bool {
+    let leads_on = |c| matches!(c, '/' | '\0') || cfg!(windows) && matches!(c, '\\' | ':');
+    !matches!(listed, "" | "." | "..") && !listed.contains(leads_on)
+}
+
 /// Portable file type for directory listings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteFileType {
@@ -131,20 +139,35 @@ impl SftpSession {
         Ok(Self { sftp, link })
     }
 
+    /// What is in a folder. Every name is that of one thing in it, and can be
+    /// joined to another folder.
     pub async fn list(&self, path: impl AsRef<Path>) -> Result<Vec<RemoteDirEntry>> {
-        let path = path_to_str(path.as_ref())?;
+        let (entries, strays) = self.list_with_strays(path.as_ref()).await?;
+        if !strays.is_empty() {
+            tracing::warn!(count = strays.len(), "a host lists what is in no folder");
+        }
+        Ok(entries)
+    }
+
+    /// The same, and what else the host has listed: see [`is_name`].
+    async fn list_with_strays(&self, path: &Path) -> Result<(Vec<RemoteDirEntry>, Vec<String>)> {
+        let path = path_to_str(path)?;
         let entries = self
             .sftp
             .read_dir(path)
             .await
             .map_err(|e| Error::Sftp(e.to_string()))?;
 
-        let mut out = Vec::new();
+        let (mut out, mut strays) = (Vec::new(), Vec::new());
         for entry in entries {
-            let meta = entry.metadata();
-            out.push(entry_from_metadata(entry.file_name(), meta));
+            let name = entry.file_name();
+            if is_name(&name) {
+                out.push(entry_from_metadata(name, entry.metadata()));
+            } else {
+                strays.push(name);
+            }
         }
-        Ok(out)
+        Ok((out, strays))
     }
 
     pub async fn stat(&self, path: impl AsRef<Path>) -> Result<RemoteFileStat> {
@@ -580,11 +603,12 @@ impl SftpSession {
         notes: &mut Vec<String>,
     ) -> Result<()> {
         plan.push((remote_dir.to_path_buf(), local_dir.to_path_buf(), true));
-        let entries = self.list(remote_dir).await?;
+        let (entries, strays) = self.list_with_strays(remote_dir).await?;
+        notes.extend(strays.iter().map(|stray| {
+            let folder = remote_dir.display();
+            format!("skipped {stray:?}, which is not in {folder} though the host says so")
+        }));
         for entry in entries {
-            if entry.name == "." || entry.name == ".." {
-                continue;
-            }
             let remote_child = remote_dir.join(&entry.name);
             let local_child = local_dir.join(&entry.name);
             match entry.file_type {
@@ -692,7 +716,93 @@ fn paths_would_nest(remote: &Path, local: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::goes_on_at;
+    use std::path::{Path, PathBuf};
+
+    use super::super::test_server::{FILE, TestServer};
+    use super::{SftpSession, TransferControl, goes_on_at};
+
+    /// The file browser on a host whose folders hold what `listing` says.
+    async fn browser(
+        listing: impl Fn(&str) -> Vec<(String, bool)> + Send + Sync + 'static,
+    ) -> (TestServer, SftpSession) {
+        let server = TestServer::start().await;
+        server.serve_files(listing).await;
+        let (manager, host_id) = server.client().await;
+        let files = manager.sftp(host_id).await.expect("a file browser");
+        (server, files)
+    }
+
+    /// Everything below `folder`, with what files hold.
+    fn all_in(folder: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir(folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            all.push((path.clone(), std::fs::read(&path).ok()));
+            if path.is_dir() {
+                all.extend(all_in(&path));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// A host that means harm names files that are not in the folder, such as
+    /// one that the next shell of this user reads.
+    #[tokio::test]
+    async fn what_a_host_lists_is_saved_in_its_folder_and_nowhere_else() {
+        let home = tempfile::tempdir().expect("a home");
+        let home = home.path();
+        std::fs::write(home.join(".zshrc"), "mine").expect("a start-up file");
+        let absolute = home.join("absolute").display().to_string();
+        let strays = [
+            ("../.zshrc", false),
+            (&absolute, false),
+            ("../up", true),
+            ("more/../../.zshrc", false),
+            ("more/owl.txt", false),
+            ("/", true),
+            ("", false),
+            ("a\0b", false),
+        ];
+        let strays = strays.map(|(name, is_folder)| (name.to_owned(), is_folder));
+        let count = strays.len();
+        let (_server, files) = browser(move |folder| match folder {
+            "photos" => [("cat.txt".into(), false), ("more".into(), true)]
+                .into_iter()
+                .chain(strays.clone())
+                .collect(),
+            "photos/more" => vec![("dog.txt".into(), false)],
+            _ => vec![("stray.txt".into(), false)],
+        })
+        .await;
+
+        let photos = home.join("photos");
+        let saved = files
+            .get_tree("photos", &photos, &TransferControl::new(), |_| Ok(()))
+            .await
+            .expect("the folder is saved");
+
+        let file = Some(FILE.to_vec());
+        assert_eq!(
+            all_in(home),
+            [
+                (home.join(".zshrc"), Some(b"mine".to_vec())),
+                (photos.clone(), None),
+                (photos.join("cat.txt"), file.clone()),
+                (photos.join("more"), None),
+                (photos.join("more/dog.txt"), file),
+            ]
+        );
+        assert_eq!((saved.files_done, saved.failures.len()), (2, 0));
+        // The person is told what was left out.
+        assert_eq!(saved.notes.len(), count, "{:?}", saved.notes);
+        assert!(saved.notes[0].contains("../.zshrc"), "{:?}", saved.notes);
+
+        // A single file is saved under the name that the list shows.
+        let listed = files.list("photos").await.expect("a list");
+        let names: Vec<_> = listed.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["cat.txt", "more"]);
+    }
 
     #[test]
     fn a_transfer_goes_on_behind_what_is_there_and_was_counted() {
