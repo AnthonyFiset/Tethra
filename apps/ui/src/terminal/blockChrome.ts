@@ -921,6 +921,9 @@ export function createBlockLayer(options: LayerOptions): BlockLayer {
       // With the prompt at its top the screen was cleared, and is to be empty.
       cameAt.above?.dispose();
       cameAt.above = mark(baseY - 1);
+    } else if (cameAt?.above?.isDisposed && baseY > 0 && baseY < (terminal.options.scrollback ?? 0)) {
+      // It has not left at the top: the rows of a pager were taken away.
+      cameAt.above = mark(baseY - 1);
     }
     const scrolled = baseY - viewportY;
     const ours =

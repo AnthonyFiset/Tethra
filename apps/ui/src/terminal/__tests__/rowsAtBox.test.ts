@@ -14,6 +14,7 @@ import {
   setUncoverLivePrompt,
   startedSince,
 } from "../blocks";
+import { takeRowsOut } from "../scrollbackRows";
 import { FakeElement, Page, rowsAt } from "./blockPage";
 import { RECORDING_KEY } from "./blockRecordingsShell";
 import { openMarkedReplay } from "./blockReplay";
@@ -229,6 +230,23 @@ test("the view is at the end again however a command of many lines was left", as
   await say(`\x1b[${ROWS};1H\r\n${prompt(undefined, "\r\n")}`);
   await say(`${"\n".repeat(ROWS - 2)}\x1b[2;3H`);
   assert.equal(back(), 0);
+});
+
+test("what Ctrl+L has sent up stays there when the pages of a program are taken away", async (t) => {
+  const { say, terminal } = await open(t);
+  const lines = (count: number): string => Array.from({ length: count }, (_, i) => `line ${i}\r\n`).join("");
+  const { active } = terminal.buffer;
+  const back = (): number => active.baseY - active.viewportY;
+  await say(prompt() + run("seq 30", lines(30)) + prompt(0));
+  await say(`${"\n".repeat(ROWS - 1)}\x1b[1;3H`);
+  assert.equal(back(), 0);
+  const first = active.baseY;
+  // tmux gives the screen back, and then what it says of its rows arrives.
+  await say(run("less notes", `${lines(40)}\x1b[${ROWS};1H${"\n".repeat(ROWS)}\x1b[H% less notes\r\n`) + prompt(0));
+  assert.equal(back(), 0);
+  takeRowsOut(terminal, first, active.baseY);
+  await say("");
+  assert.deepEqual([active.baseY, back()], [first, 0]);
 });
 
 test("the header of a long command stands on the rows that are scrolled back to", async (t) => {
