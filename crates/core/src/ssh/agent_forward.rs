@@ -3,6 +3,7 @@
 //! Tethra never parses agent protocol messages — bytes are copied bidirectionally
 //! between the SSH channel and the local agent endpoint.
 
+#[cfg(unix)]
 use std::path::PathBuf;
 
 use russh::Channel;

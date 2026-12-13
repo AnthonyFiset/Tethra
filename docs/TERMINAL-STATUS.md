@@ -25,10 +25,16 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
 - `scripts/ci-check.sh` on 92de666: 22 steps passed, with 2,666 frontend tests, all Rust tests, and 47 recorded sessions
   in WebKit and Chrome (94 of 94).
 - Linux after that, on bash 5.2 and zsh 5.9 (Rust 1.100). Clippy's `chunks_exact` lint is fixed with `as_chunks`. A bash
-  5 shell with `set -u` and a string `PROMPT_COMMAND` reaches its prompt. Closing a local terminal whose program is not
-  reading no longer sticks on Linux. A pane-state test was starting dash with bash's flags; the pane is bash and the
-  report is still read by `sh`. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`. Tests that need a Unix
-  shell are not part of the Windows job.
+  5 shell with `set -u` and a string `PROMPT_COMMAND` reaches its prompt. A tab whose environment has no `USER` is given
+  one from `id` before the user's files, so `set -u` does not trip system scripts that read `$USER` (GitHub's
+  `ubuntu-latest` is 26.04, and those scripts run there). Closing a local terminal whose program is not reading no
+  longer sticks on Linux. A pane-state test was starting dash with bash's flags; the pane is bash and the report is
+  still read by `sh`. A report can name the shell for a moment while its prompt command runs, so the test waits until
+  the foreground program is `sleep`. Ubuntu's zshrc runs `compinit` and can ask a question; the host tests set
+  `skip_global_compinit` so that question is not asked. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`.
+  Tests that need a Unix shell are not part of the Windows job. The Windows build's unused-import failure on
+  `PathBuf` (unix-only) is fixed. The Metal line test only uses cells large enough for the margin it measures, and
+  still requires both an odd and an even width.
 - The real Mac app in an isolated copy: `scripts/app-qa.mjs`, 16 of 16, and more than 20 drivers that are not in the
   repository (blocks, typing, splits, tabs, pagers, lost connections, the lock, transfers, slow hosts).
 - Random sessions in the real app: short and long output, bursts, `less`, vi, Ctrl+L, zoom, lost connections and locks in

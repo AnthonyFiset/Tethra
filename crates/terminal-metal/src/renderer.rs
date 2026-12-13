@@ -1856,13 +1856,16 @@ mod tests {
     ///
     /// 12.5 and 13.5 points are one of each on some Macs. A newer rasterizer
     /// rounds both to an even number of pixels at 1x, so the sizes go on until
-    /// both parities have been seen.
+    /// both parities have been seen. A cell has to be taller and wider than
+    /// the margin the line test reads off its edges: a smaller one makes that
+    /// range run backwards.
     fn cells_of_many_sizes() -> Option<Vec<(String, MetalRenderer)>> {
         let mut all = Vec::new();
         for scale in [1.0, 2.0] {
             let mut have = [false; 2];
-            let mut size_pt = 9.0;
-            while size_pt <= 22.0 && have != [true; 2] {
+            let mut size_pt = 12.0;
+            let margin = scale as usize;
+            while size_pt <= 36.0 && have != [true; 2] {
                 let parity = {
                     let mut r = test_renderer(size_pt, scale)?;
                     let font = FontRequest {
@@ -1870,9 +1873,18 @@ mod tests {
                         ..font(size_pt)
                     };
                     r.update_font(&font, scale);
-                    r.metrics().width_px as usize % 2
+                    let m = r.metrics();
+                    let wide = m.width_px as usize > 6 * margin;
+                    let tall = m.height_px as usize > 10 * margin;
+                    if wide && tall {
+                        Some(m.width_px as usize % 2)
+                    } else {
+                        None
+                    }
                 };
-                if !have[parity] {
+                if let Some(parity) = parity
+                    && !have[parity]
+                {
                     have[parity] = true;
                     for line_height in [1.0, 1.4] {
                         let mut r = test_renderer(size_pt, scale)?;

@@ -102,6 +102,10 @@ impl Home {
             format!("PATH={PATH}"),
             "TERM=xterm-256color".into(),
             "BASH_SILENCE_DEPRECATION_WARNING=1".into(),
+            // Ubuntu's zshrc runs compinit, and asks a question when a
+            // completion directory is writable by others. The question blocks
+            // the prompt. The variable is how that file says to leave it out.
+            "skip_global_compinit=1".into(),
         ]);
         args.extend(["/bin/sh", "-c", command].map(str::to_owned));
         ShellSpec {

@@ -104,6 +104,13 @@ __tethra_boot() {
   if declare -F __tethra_order >/dev/null; then __tethra_order; fi
 }
 
+# A login names the account. A tab started without that name meets system
+# files that read $USER, and `set -u` then prints an error at every prompt.
+if [ -z "${USER+x}" ]; then
+  USER=$(command id -un 2>/dev/null) || USER=
+  export USER
+fi
+
 if [ -n "$__tethra_login" ]; then
   # With an --rcfile bash is never a login shell: what one does is done here.
   # The trap does a little more than it should: it also runs when the tab is

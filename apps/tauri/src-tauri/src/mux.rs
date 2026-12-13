@@ -2535,6 +2535,25 @@ tethra-pane|end
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+
+        /// As [`Self::wait_for`], until the foreground program has this name.
+        /// A report can say the pane is running while the name is still the
+        /// shell's, for the moment its own prompt command takes.
+        fn wait_for_command(&self, login_shell: &Path, name: &str, command: &str) -> PaneReport {
+            let started = Instant::now();
+            loop {
+                let report = self.ask_with(login_shell, name);
+                if report.state == PaneState::Running && report.command == command {
+                    return report;
+                }
+                assert!(
+                    started.elapsed() < WAIT,
+                    "the pane never ran {command}: {report:?}\n{}",
+                    self.screen(name)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     impl Drop for Lab {
@@ -2863,7 +2882,9 @@ tethra-pane|end
             // A program goes on running behind copy mode.
             lab.type_text(&name, "sleep 30");
             lab.press(&name, "Enter");
-            lab.wait_for(Path::new("/bin/sh"), &name, PaneState::Running);
+            // The shell is briefly "running" while its own prompt command
+            // goes, and the report then still names the shell.
+            lab.wait_for_command(Path::new("/bin/sh"), &name, "sleep");
             lab.tmux(&["copy-mode", "-t", &target]);
             let report = lab.ask_with(Path::new("/bin/sh"), &name);
             assert_eq!(report.state, PaneState::Running);
@@ -2907,8 +2928,9 @@ tethra-pane|end
             // The shell is still the pane's first process while a job runs.
             lab.type_text(&name, "sleep 30");
             lab.press(&name, "Enter");
-            let report = lab.wait_for(sh, &name, PaneState::Running);
-            assert_eq!(report.command, "sleep");
+            // The shell is briefly "running" while its own prompt command
+            // goes, and the report then still names the shell.
+            let report = lab.wait_for_command(sh, &name, "sleep");
             assert_eq!(report.shell_marks, *expected, "{shell:?} {rc:?}");
 
             // A second window gets a shell from tmux, not from the wrapper.
