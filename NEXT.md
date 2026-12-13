@@ -52,7 +52,25 @@ connected devices can pull the new vault items immediately, rather than
 waiting for the next periodic sync. This is a natural follow-on to task (a).
 The message is metadata-only (cursor, item count), never vault plaintext.
 
-### (d) WebdriverIO real-app harness (deferred from v0.5.0)
+### (d) tmux control mode for persistent and project tabs
+
+tmux draws a screen for its client, and the app puts back what that leaves out
+(`HANDOFF.md`, "Holes in fast output"). In control mode (`tmux -CC`) every byte
+of the pane reaches the app, so there are no holes to fill, and the shell's
+marks need no passthrough. It replaces how a tab attaches, is resized and comes
+back. Until then these are known:
+
+- The native engine has the holes, and says nothing about them.
+- Rows that a program cleared from the screen are in tmux's history and not in
+  the app's. They are not put in.
+- A program that scrolls only a part of the screen below its first row loses
+  rows as before; they belong to no scrollback.
+- A wrapped line of wide characters, in a terminal with an odd number of
+  columns, is copied as several lines: tmux does not say that it goes on.
+- `clear; some-command` in one line leaves a block without its output.
+- A command whose end tmux threw away ends without its exit status.
+
+### (e) WebdriverIO real-app harness (deferred from v0.5.0)
 
 > **Head start:** `node scripts/app-qa.mjs` starts a copy of the app with data
 > and a vault of its own, checks it and stops it; `scripts/dev-app.mjs` and
