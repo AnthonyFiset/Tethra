@@ -2681,7 +2681,12 @@ function Workspace({
         prompt: () =>
           firstPrompt(() => !goesOn() || getPromptState(sessionId).phase === "prompt"),
         writeKeys: async () => {
-          keys.handle = await prepareProjectByok(project.id).catch(() => null);
+          try {
+            keys.handle = await prepareProjectByok(project.id);
+          } catch (reason) {
+            // It goes on: the way back to an agent that runs needs no key.
+            if (goesOn()) setError(`The key of this project could not be used: ${String(reason)}`);
+          }
           return keys.handle?.envPath;
         },
         script: (byokEnvPath) =>
