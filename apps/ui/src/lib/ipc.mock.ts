@@ -2298,6 +2298,15 @@ export async function listFixedWidthFonts(): Promise<import("./ipc").FontFamily[
   ];
 }
 
+/** The files a test drops, by path. */
+export const mockDroppedFiles = new Map<string, Uint8Array>();
+
+export async function readDroppedFile(path: string): Promise<ArrayBuffer> {
+  const bytes = mockDroppedFiles.get(path);
+  if (!bytes) throw new Error("this file was not dropped on the window");
+  return bytes.slice().buffer;
+}
+
 /** What the window frame was last given; undefined until it is. */
 export const mockWindowFrame: { appearance?: "light" | "dark" | null; background?: string } = {};
 

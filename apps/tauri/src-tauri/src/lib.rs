@@ -33,6 +33,7 @@ mod app_menu;
 mod assist;
 #[cfg(all(debug_assertions, feature = "dev-profile"))]
 mod dev_profile;
+mod dropped_files;
 mod fonts;
 mod host_key_prompts;
 mod launch_files;
@@ -1656,7 +1657,9 @@ pub fn run() {
 
             Ok(())
         })
+        .manage(dropped_files::DroppedFiles::default())
         .on_window_event(|window, event| {
+            window.state::<dropped_files::DroppedFiles>().note(event);
             if let tauri::WindowEvent::Focused(true) = event
                 && let Some(webview) = window.app_handle().get_webview_window(window.label())
             {
@@ -1807,6 +1810,7 @@ pub fn run() {
 
             // region: appearance
             fonts::list_fixed_width_fonts,
+            dropped_files::read_dropped_file,
             // endregion: appearance
 
             // region: metal

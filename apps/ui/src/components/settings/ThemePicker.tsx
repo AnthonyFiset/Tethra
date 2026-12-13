@@ -1,14 +1,22 @@
 // The choice of a terminal theme. Every theme is shown as a piece of terminal
 // drawn in its own colors, through the same rules the terminal uses.
-import { Check } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { useRef } from "react";
+import { flushSync } from "react-dom";
 
 import { cn } from "../../lib/cn";
 import { PREFS, usePref } from "../../lib/prefs";
 import { resolveTheme } from "../../terminal/theme/resolve";
 import { paletteOf } from "../../terminal/theme/palette";
 import { DEFAULT_INK, textColours } from "../../terminal/theme/textColours";
-import { listThemes, setTheme, themePair, type TerminalThemeDef } from "../../terminal/theme";
+import {
+  isOwnTheme,
+  listThemes,
+  removeOwnTheme,
+  setTheme,
+  themePair,
+  type TerminalThemeDef,
+} from "../../terminal/theme";
 import { useAppearance } from "./AppearanceRow";
 import { PrefRow } from "./rows";
 
@@ -71,6 +79,8 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
   const group = useRef<HTMLDivElement>(null);
 
   function move(event: React.KeyboardEvent): void {
+    // Beside the radio buttons stand those that remove a theme.
+    if ((event.target as HTMLElement).role !== "radio") return;
     const at = themes.findIndex((def) => def.id === chosen);
     const steps: Record<string, number> = {
       ArrowRight: at + 1,
@@ -88,6 +98,13 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
     group.current?.querySelectorAll<HTMLElement>("[role=radio]")[next]?.focus();
   }
 
+  function remove(def: TerminalThemeDef): void {
+    // Its button goes with it, and the focus would go to the page: drawn at
+    // once, so that the theme chosen in its place is there to take it.
+    flushSync(() => removeOwnTheme(def.id));
+    group.current?.querySelector<HTMLElement>("[role=radio][aria-checked=true]")?.focus();
+  }
+
   return (
     <div
       ref={group}
@@ -98,7 +115,8 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
     >
       {themes.map((def) => {
         const on = def.id === chosen;
-        return (
+        const own = isOwnTheme(def.id);
+        const card = (
           <button
             key={def.id}
             type="button"
@@ -108,16 +126,33 @@ function ThemeCards({ side, label }: { side: Side; label: string }): React.JSX.E
             tabIndex={on ? 0 : -1}
             onClick={() => setTheme(def)}
             className={cn(
-              "min-w-0 cursor-pointer rounded-panel border bg-surface text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
+              "w-full min-w-0 cursor-pointer rounded-panel border bg-surface text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
               on ? "border-accent ring-1 ring-accent" : "border-line-strong hover:border-fg-subtle",
             )}
           >
             <Sample def={def} />
-            <span className="flex items-center gap-2 border-t border-line px-2.5 py-1.5">
+            <span
+              className={cn("flex items-center gap-2 border-t border-line px-2.5 py-1.5", own && "pr-9")}
+            >
               <span className="min-w-0 flex-1 truncate text-ui text-fg">{def.name}</span>
               {on && <Check aria-hidden size={14} className="shrink-0 text-accent" />}
             </span>
           </button>
+        );
+        if (!own) return card;
+        return (
+          <div key={def.id} className="relative min-w-0">
+            {card}
+            <button
+              type="button"
+              aria-label={`Remove ${def.name}`}
+              title={`Remove ${def.name}`}
+              onClick={() => remove(def)}
+              className="absolute right-1.5 bottom-1 grid size-6 cursor-pointer place-items-center rounded-md text-fg-subtle outline-none transition-colors hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <X aria-hidden size={14} />
+            </button>
+          </div>
         );
       })}
     </div>
@@ -131,6 +166,7 @@ export function ThemePicker(): React.JSX.Element {
   usePref("terminalThemeLight");
   usePref("terminalThemeDark");
   usePref("terminalTheme");
+  usePref("ownThemes");
   const sides: readonly Side[] = mode === "system" ? [side, side === "light" ? "dark" : "light"] : [side];
   return (
     <>

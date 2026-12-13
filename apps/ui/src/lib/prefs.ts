@@ -106,6 +106,7 @@ const KEYS = {
   /** Read by the migration only: `bellMode` took its place. */
   bell: "tethra.terminal.bell",
   bellMode: "tethra.terminal.bellMode",
+  ownThemes: "tethra.theme.own",
   contrast: "tethra.terminal.contrast",
   osc52: "tethra.terminal.osc52",
   optionKey: "tethra.terminal.optionKey",
@@ -184,6 +185,8 @@ export const DEFAULTS = {
   terminalThemeDark: "tethra-dark",
   terminalThemeLight: "tethra-light",
   followSystemTheme: false,
+  /** Themes added from files, as terminal/theme/ownThemes.ts writes them; empty for none. */
+  ownThemes: "",
   closeTabOnExit: "clean" as CloseTabOnExitPref,
   closeRunning: "ask" as CloseRunningPref,
   restoreWorkspace: true,
@@ -442,6 +445,8 @@ export const PREFS = {
   terminalThemeDark: themeId(KEYS.terminalThemeDark, DEFAULTS.terminalThemeDark),
   terminalThemeLight: themeId(KEYS.terminalThemeLight, DEFAULTS.terminalThemeLight),
   followSystemTheme: flag(KEYS.followSystemTheme, DEFAULTS.followSystemTheme),
+  /** Read and written by the theme module only. */
+  ownThemes: text(KEYS.ownThemes, DEFAULTS.ownThemes),
   contrast: choice(KEYS.contrast, CONTRAST_MODES, DEFAULTS.contrast),
 
   // Text

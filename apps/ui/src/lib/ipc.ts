@@ -1429,6 +1429,14 @@ export function listFixedWidthFonts(): Promise<FontFamily[]> {
 }
 
 /**
+ * The contents of a file that was just dropped on the window; no other file is
+ * read. Past 256 KB they are cut.
+ */
+export function readDroppedFile(path: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("read_dropped_file", { path });
+}
+
+/**
  * Gives the frame, the buttons and the native menus of every window an
  * appearance of the app's own, or, with null, the system's.
  */

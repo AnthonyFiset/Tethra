@@ -6,7 +6,7 @@
 // custom properties and kept on every attached terminal.
 import type { ITheme, Terminal } from "@xterm/xterm";
 
-import { getPref, setPref, subscribePref } from "../../lib/prefs";
+import { getPref, PREFS, setPref, subscribePref } from "../../lib/prefs";
 import { onTerminalFontChange } from "../font";
 import { onFacesArrived } from "../font/arrivals";
 import {
@@ -24,7 +24,9 @@ import {
   type AppearanceMode,
   type ThemeChoice,
 } from "./choice";
+import { createOwnThemes, isOwnTheme, ownTheme, OWN_THEMES_MAX, storedOwnThemes, themeNameOf } from "./ownThemes";
 import type { TerminalPalette } from "./palette";
+import { readThemeBytes } from "./readThemeFile";
 import { BUILT_IN_THEMES } from "./themes";
 import type { ResolvedTheme, TerminalThemeDef } from "./types";
 
@@ -59,6 +61,19 @@ const CHOICE = [
   "terminalThemeLight",
 ] as const satisfies readonly (keyof ThemeChoice)[];
 
+const readOwnThemes = createOwnThemes();
+let offered: { own: readonly TerminalThemeDef[]; all: readonly TerminalThemeDef[] } = {
+  own: [],
+  all: BUILT_IN_THEMES,
+};
+
+/** The app's themes and the user's own, in the order to list them. The same array while neither changes. */
+function allThemes(): readonly TerminalThemeDef[] {
+  const own = readOwnThemes(getPref("ownThemes"));
+  if (own !== offered.own) offered = { own, all: [...BUILT_IN_THEMES, ...own] };
+  return offered.all;
+}
+
 const storedChoice = (): ThemeChoice =>
   withKnownPair(
     {
@@ -67,18 +82,20 @@ const storedChoice = (): ThemeChoice =>
       terminalThemeDark: getPref("terminalThemeDark"),
       terminalThemeLight: getPref("terminalThemeLight"),
     },
-    BUILT_IN_THEMES,
+    allThemes(),
   );
 
 const appearance = createAppearance({
-  themes: BUILT_IN_THEMES,
+  get themes() {
+    return allThemes();
+  },
   themeId: () => themeInUse(storedChoice(), systemIsDark()),
   contrast: () => getPref("contrast"),
   document: () => (typeof document === "undefined" ? undefined : document),
 });
 
 // The choice changed, in this window or in another one.
-subscribePref(CHOICE, () => appearance.refresh());
+subscribePref([...CHOICE, "ownThemes"], () => appearance.refresh());
 // macOS went from light to dark, or back.
 systemDark?.addEventListener?.("change", () => appearance.refresh());
 subscribePref("contrast", () => appearance.refresh());
@@ -131,7 +148,67 @@ export function setTheme(def: TerminalThemeDef): void {
   store(chooseTheme(storedChoice(), def));
 }
 
-/** Every theme the app ships, in the order to list them. */
+/** What became of a theme file. */
+export type AddedTheme =
+  | {
+      readonly ok: true;
+      readonly def: TerminalThemeDef;
+      /** A theme of that name was there, and this one has its place. */
+      readonly replaced: boolean;
+      /** It is what the app looks like from now on; a theme for the other side waits there. */
+      readonly inUse: boolean;
+      /** What was left out of the file or changed, each a sentence. */
+      readonly notes: readonly string[];
+    }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Add the theme in a file, under the name of the file, and choose it for its
+ * side. A theme for the other side than the one the app is on does not turn
+ * the app over.
+ */
+export function addThemeFile(fileName: string, bytes: ArrayBuffer | Uint8Array): AddedTheme {
+  const read = readThemeBytes(bytes);
+  if (!read.ok) return read;
+  const def = ownTheme(themeNameOf(fileName), read.colours);
+  const own = readOwnThemes(getPref("ownThemes"));
+  const at = own.findIndex(({ id }) => id === def.id);
+  if (at === -1 && own.length >= OWN_THEMES_MAX) {
+    return {
+      ok: false,
+      reason: `There are ${OWN_THEMES_MAX} themes of yours already. Remove one to add another.`,
+    };
+  }
+  setPref("ownThemes", storedOwnThemes(at === -1 ? [...own, def] : own.map((each, index) => (index === at ? def : each))));
+  const choice = storedChoice();
+  if (choice.followSystemTheme || def.appearance === appearance.currentTheme().def.appearance) {
+    setTheme(def);
+  } else {
+    store({ [def.appearance === "light" ? "terminalThemeLight" : "terminalThemeDark"]: def.id });
+  }
+  const inUse = appearance.currentTheme().def.id === def.id;
+  return { ok: true, def, replaced: at !== -1, inUse, notes: read.notes };
+}
+
+/** Whether a theme came from a file, and can be removed. */
+export { isOwnTheme };
+
+/** Remove a theme that came from a file. Where it was chosen, the app's own takes its place. */
+export function removeOwnTheme(id: string): void {
+  const own = readOwnThemes(getPref("ownThemes"));
+  const gone = own.find((def) => def.id === id);
+  if (!gone) return;
+  // The choice goes first: without its theme it would fall back to a dark one.
+  const standard = PREFS[gone.appearance === "light" ? "terminalThemeLight" : "terminalThemeDark"].def;
+  const change: { -readonly [K in keyof ThemeChoice]?: ThemeChoice[K] } = {};
+  for (const name of ["terminalThemeDark", "terminalThemeLight", "terminalTheme"] as const) {
+    if (getPref(name) === id) change[name] = standard;
+  }
+  store(change);
+  setPref("ownThemes", storedOwnThemes(own.filter((def) => def !== gone)));
+}
+
+/** Every theme there is to choose, the app's first, in the order to list them. */
 export function listThemes(): readonly TerminalThemeDef[] {
   return appearance.listThemes();
 }

@@ -100,7 +100,10 @@ function liftActiveMatch(terminal: Terminal, theme: () => ResolvedTheme): () => 
 
 /** Where an appearance gets its themes, the user's choice and its document. */
 export interface AppearanceSource {
-  /** The themes to choose from. The first is used when the choice names none of them. */
+  /**
+   * The themes to choose from. The first is used when the choice names none of
+   * them. Read whenever the theme is needed: the list can change.
+   */
   readonly themes: readonly TerminalThemeDef[];
   /** The stored choice: a theme id. Read whenever the theme is needed. */
   readonly themeId: () => string;
@@ -207,14 +210,15 @@ function announcer<T>(initial: T) {
  * own with themes, a choice and a document of its choosing.
  */
 export function createAppearance(source: AppearanceSource): Appearance {
-  const themes = [...source.themes];
-  if (themes.length === 0) throw new Error("an appearance needs at least one theme");
-  const byId = new Map(themes.map((def) => [def.id, def]));
+  if (source.themes.length === 0) throw new Error("an appearance needs at least one theme");
 
   // A choice that names no theme (one removed since it was stored, or not
   // shipped yet) falls back without touching the stored value, so the choice
   // comes back to life if the theme returns.
-  const current = (): ResolvedTheme => resolveTheme(byId.get(source.themeId()) ?? themes[0]);
+  const current = (): ResolvedTheme => {
+    const id = source.themeId();
+    return resolveTheme(source.themes.find((def) => def.id === id) ?? source.themes[0]);
+  };
 
   const palette = (): TerminalPalette => paletteOf(current(), source.contrast());
 
@@ -294,7 +298,7 @@ export function createAppearance(source: AppearanceSource): Appearance {
   }
 
   return {
-    listThemes: () => themes,
+    listThemes: () => source.themes,
     currentTheme: current,
     currentPalette: palette,
     applyToDocument: sync,

@@ -11,6 +11,7 @@ import { renderToString } from "react-dom/server.browser";
 
 import { PREFS, resetPref, setMaterialPref, setPref, type MaterialPref } from "../../lib/prefs";
 import { TERMINAL_CAPS, type TerminalCaps } from "../../terminal/capabilities";
+import { WARP_DARK } from "../../terminal/theme/__tests__/themeFiles";
 import { BUILT_IN_THEMES } from "../../terminal/theme/themes";
 import {
   missingRow,
@@ -101,6 +102,7 @@ test("the rows Settings shows, by address", async () => {
   assert.deepEqual(await rowsOf("appearance"), [
     "appearance.mode",
     "appearance.theme",
+    "appearance.themeFiles",
     "appearance.contrast",
     "appearance.sidebar",
     "appearance.chrome",
@@ -109,6 +111,7 @@ test("the rows Settings shows, by address", async () => {
   assert.deepEqual(await rowsOf("appearance", "custom"), [
     "appearance.mode",
     "appearance.theme",
+    "appearance.themeFiles",
     "appearance.contrast",
     "appearance.sidebar",
     "appearance.chrome",
@@ -263,6 +266,24 @@ test("while the system decides there is a theme to choose for each side", async 
   }
 });
 
+test("a theme from a file stands with the app's own of its side, and can be removed", async () => {
+  const { addThemeFile, removeOwnTheme } = await import("../../terminal/theme");
+  const added = addThemeFile("Harbour & <b>.yaml", new TextEncoder().encode(WARP_DARK));
+  assert.ok(added.ok);
+  try {
+    const [group] = await themeGroups();
+    assert.deepEqual(group.names.slice(0, -1), namesOf("dark"));
+    assert.equal(group.names.at(-1), "Harbour &amp; &lt;b&gt;");
+    assert.deepEqual(group.chosen, group.names.slice(-1));
+    const html = await render("appearance");
+    assert.deepEqual(html.match(/aria-label="Remove [^"]*"/g), ['aria-label="Remove Harbour &amp; &lt;b&gt;"']);
+  } finally {
+    removeOwnTheme(added.def.id);
+    for (const name of ["ownThemes", "terminalTheme", "terminalThemeDark"] as const) resetPref(name);
+  }
+  assert.doesNotMatch(await render("appearance"), /aria-label="Remove /);
+});
+
 test("a stored theme that does not exist shows as the one that is used for it", async () => {
   setPref("terminalTheme", "no-such-theme");
   try {
@@ -284,7 +305,7 @@ test("every control of Settings has a name", async () => {
 
 test("the palette finds a section by what people call its settings", async () => {
   const { settingsSectionForQuery } = await import("../SettingsModal");
-  for (const word of ["light", "dark mode", "theme", "contrast", "material"]) {
+  for (const word of ["light", "dark mode", "theme", "iterm", "contrast", "material"]) {
     assert.equal(settingsSectionForQuery(word), "appearance", word);
   }
   for (const word of ["font", "font family", "weight", "line height"]) {

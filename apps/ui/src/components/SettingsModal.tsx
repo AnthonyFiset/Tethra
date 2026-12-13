@@ -70,6 +70,7 @@ import { ContrastRow } from "./settings/ContrastRow";
 import { EngineRow } from "./settings/EngineRow";
 import { AppearanceRow } from "./settings/AppearanceRow";
 import { FontRows } from "./settings/FontRow";
+import { ThemeFilesRow } from "./settings/ThemeFilesRow";
 import {
   attachSettingsDialog,
   missingRow,
@@ -116,7 +117,7 @@ const SECTIONS: Array<{
     id: "appearance",
     label: "Appearance",
     icon: <Palette size={14} />,
-    keywords: "light dark mode match system theme text contrast sidebar chrome window material opacity",
+    keywords: "light dark mode match system theme file warp iterm2 kitty ghostty text contrast sidebar chrome window material opacity",
   },
   {
     id: "terminal",
@@ -556,6 +557,7 @@ function AppearanceSection({
     <div className="flex flex-col gap-4">
       <AppearanceRow />
       <ThemePicker />
+      <ThemeFilesRow />
       <ContrastRow />
       <PrefRow
         row="appearance.sidebar"
