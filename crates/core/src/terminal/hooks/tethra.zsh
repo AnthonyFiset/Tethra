@@ -495,7 +495,7 @@ __tethra_line_init() {
     __tethra_precmd
   fi
   (( __tethra_state == 2 )) && __tethra_prompt
-  __tethra_l_on=0
+  __tethra_l_on=0 __tethra_l_sign=0
   if (( ! drawn )); then
     __tethra_write ${${__tethra_B#'%{'}%'%}'}
     __tethra_wrap $percent
@@ -1246,9 +1246,13 @@ __tethra_e_keys() {
   [[ $two == (|*' '(undefined-key|self-insert*|beep)) ]] && REPLY="esc=$wait;two=0"
 } 2>/dev/null
 
-# The line itself, while it has more than one line, or a tab. One line without
-# a tab can be read off the terminal. Of several, it cannot be told from there
-# which rows are theirs and which belong to a list that was drawn under them.
+# The line itself, while it has more than one line, a tab, or a sign of several
+# characters. One line without them can be read off the terminal. Of several,
+# it cannot be told from there which rows are theirs and which belong to a list
+# that was drawn under them. And an emoji with a skin tone, a flag or a family
+# is one character to tmux, with another width than zsh gives it. What zsh draws
+# behind one then comes to stand in the wrong place, so once it is gone, and
+# when the line is entered, all of the line is drawn again.
 #
 #   7701;L;<cursor>;<vi>;<line>;<behind>;<number>   the line, and what a plugin
 #                       suggests behind it. vi=1: letters are commands. Sent
@@ -1263,7 +1267,7 @@ __tethra_e_keys() {
 #                       if the line has this length; l=1 at the prompt: ask me
 #
 # Texts are written as in an answer, and places are counted in characters.
-typeset -gi __tethra_l_able=0 __tethra_l_on=0 __tethra_l_number=0
+typeset -gi __tethra_l_able=0 __tethra_l_on=0 __tethra_l_number=0 __tethra_l_sign=0
 
 # Before each time that zsh draws the line. Often it is the one that it was, so
 # nothing comes before that is found out, and it is one command: a trap for
@@ -1276,14 +1280,31 @@ __tethra_l_drawn() {
   builtin emulate -L zsh
   builtin trap - DEBUG ZERR
   builtin setopt extended_glob no_all_export no_err_exit no_err_return no_xtrace
-  [[ $BUFFER != *[$'\n\t']* && $__tethra_l_on == 0 ]] || __tethra_l_report
+  local -i sign=0
+  __tethra_l_signs && sign=1
+  [[ $BUFFER != *[$'\n\t']* ]] && (( ! sign && ! __tethra_l_on )) || __tethra_l_report
+  (( sign < __tethra_l_sign )) && builtin zle .redisplay
+  __tethra_l_sign=$sign
   [[ $BUFFER == "$__tethra_w_line" ]] || __tethra_w_look
+}
+__tethra_l_finish() {
+  [[ $__tethra_l_sign == 0 ]] || builtin zle .redisplay
+} 2>/dev/null
+# Whether the line has a sign of several characters.
+__tethra_l_signs() {
+  [[ $BUFFER == *[^$'\n\t'\ -~]* ]] || return
+  # Where characters are bytes, the ones below are none.
+  local text=$'\xc3\xa9'
+  # A joiner, the emoji selector, the letters of flags and the skin tones.
+  (( ${#text} == 1 )) &&
+    [[ $BUFFER == *[$'\xe2\x80\x8d\xef\xb8\x8f\xf0\x9f\x87\xa6'-$'\xf0\x9f\x87\xbf\xf0\x9f\x8f\xbb'-$'\xf0\x9f\x8f\xbf']* ]]
 }
 __tethra_l_report() {
   [[ ${CONTEXT-start} == (start|cont) ]] || return 0
   local REPLY text body=- behind=${POSTDISPLAY-}
   local -i __tethra_c_wide=0 vi=0
-  __tethra_l_on=0
+  # Of the function that calls this one.
+  __tethra_l_on=$sign
   [[ $BUFFER == *[$'\n\t']* ]] && __tethra_l_on=1
   text=$'\xc3\xa9'
   (( ${#text} == 1 )) && __tethra_c_wide=1
@@ -1603,6 +1624,7 @@ preexec_functions=(__tethra_preexec ${preexec_functions:#__tethra_preexec})
     else
       builtin zle -N zle-line-pre-redraw __tethra_l_redraw
     fi
+    add-zle-hook-widget line-finish __tethra_l_finish 2>/dev/null
   } && __tethra_l_able=1
 
 # Keys that edit a line. zsh does not know what a terminal sends for Option with

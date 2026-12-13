@@ -707,9 +707,9 @@ bind 'set visible-stats on' 2>/dev/null
 # Option with an arrow to the side moves by a word, and with Delete it deletes
 # one, as in other terminals. readline does not know what a terminal sends for
 # it and types the end of that, ";3D", or leaves the insert mode of vi, where
-# the letters typed next are commands. ESC [ 7703 ~ is a key of the app's own: it
-# deletes the word in front of the cursor. A key that the user's inputrc has
-# bound stays as it is.
+# the letters typed next are commands. Two are keys of the app's own: ESC [ 7703 ~
+# deletes the word in front of the cursor, and ESC [ 7704 ~ draws the line anew.
+# A key that the user's inputrc has bound stays as it is.
 __tethra_words() {
   unset -f __tethra_words
   local keymap bound key back=menu-complete-backward
@@ -721,7 +721,8 @@ __tethra_words() {
       builtin bind -m $keymap -s
     done
   )
-  for key in '1;3D": backward-word' '1;3C": forward-word' '3;3~": kill-word' '7703~": backward-kill-word'; do
+  for key in '1;3D": backward-word' '1;3C": forward-word' '3;3~": kill-word' \
+    '7703~": backward-kill-word' '7704~": redraw-current-line'; do
     case $bound in *"[${key%: *}: "*) continue ;; esac
     for keymap in emacs vi-insert vi-command; do builtin bind -m $keymap "\"\\e[$key"; done
   done

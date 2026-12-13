@@ -97,6 +97,83 @@ fn a_line_of_several_lines_is_told() {
     }
 }
 
+/// tmux gives a thumb with a skin tone, a flag and a family two cells, and zsh
+/// counts their characters. From the terminal it cannot be told what is left
+/// of one.
+#[test]
+fn a_line_with_a_sign_of_several_characters_is_told() {
+    for place in Place::ALL {
+        let Some(mut lab) = open(Shell::Zsh, place, "") else {
+            continue;
+        };
+        let from = lab.type_keys("echo ab\u{e9}\u{6f22}\u{1f44d}".as_bytes());
+        lab.terminal().listen(Duration::from_millis(300));
+        assert!(reports(&mut lab, from).is_empty(), "one character each");
+        lab.type_keys(b"\x15");
+        for (sign, left) in [
+            ("\u{1f44d}\u{1f3fd}", "\u{1f44d}"),
+            ("\u{1f1e8}\u{1f1e6}", "\u{1f1e8}"),
+            ("\u{1f469}\u{200d}\u{1f467}", "\u{1f469}\u{200d}"),
+        ] {
+            let length = 7 + sign.chars().count();
+            tells(
+                &mut lab,
+                format!("echo ab{sign}").as_bytes(),
+                length,
+                &format!("echo ab{sign}"),
+            );
+            tells(&mut lab, b"\x7f", length - 1, &format!("echo ab{left}"));
+            // It is deleted as a whole when the app asks for that.
+            tells(&mut lab, &edit(7, length - 1, length - 1), 7, "echo ab");
+            let from = lab.type_keys(b"c");
+            lab.terminal().listen(Duration::from_millis(300));
+            assert!(
+                reports(&mut lab, from).is_empty(),
+                "{place:?}: told after {sign}"
+            );
+            lab.type_keys(b"\x15");
+        }
+    }
+}
+
+/// What zsh and bash draw behind such a sign comes to stand in the wrong place
+/// in tmux. The row says what the line is all the same: zsh draws it anew by
+/// itself, bash when it is asked to.
+#[test]
+fn a_row_with_a_sign_of_several_characters_says_what_the_line_is() {
+    let row = |lab: &mut Lab, keys: &[u8], text: &str| {
+        lab.type_keys(keys);
+        let shown = |lab: &Lab| {
+            let rows = lab.screen();
+            let found = rows.iter().any(|row| {
+                let row = row.trim_end();
+                row.ends_with(text) && row.len() > text.len()
+            });
+            found.then_some(()).ok_or(rows)
+        };
+        let there = lab.wait_until(PATIENCE, |lab| shown(lab).is_ok());
+        assert!(there, "{text:?} is not shown: {:?}", shown(lab).err());
+    };
+    for sign in ["\u{1f44d}\u{1f3fd}", "\u{1f1e8}\u{1f1e6}"] {
+        if let Some(mut lab) = open(Shell::Zsh, Place::Tmux, "") {
+            lab.type_keys(format!("echo ab{sign} cd").as_bytes());
+            row(&mut lab, &edit(7, 9, 12), "echo ab cd");
+            lab.type_keys(format!("\x15echo ab{sign} cd").as_bytes());
+            // In front of it, and then the command runs.
+            row(
+                &mut lab,
+                b"\x1b[D\x1b[D\x1b[D\x1b[D\x1b[Dx\r",
+                &format!("echo abx{sign} cd"),
+            );
+        }
+        if let Some(mut lab) = open(Shell::Bash, Place::Tmux, "") {
+            lab.type_keys(format!("echo ab{sign} cd").as_bytes());
+            let keys = b"\x1b[D\x1b[D\x1b[D\x7f\x7f\x1b[7704~";
+            row(&mut lab, keys, "echo ab cd");
+        }
+    }
+}
+
 #[test]
 fn a_part_of_a_told_line_is_deleted_on_demand() {
     for place in Place::ALL {

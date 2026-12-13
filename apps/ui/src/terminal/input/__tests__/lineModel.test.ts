@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { editedAt, plainBefore, plainBehind, shows, steps, typedAt } from "../lineModel";
+import { characterBeside, editedAt, plainBefore, plainBehind, shows, steps, typedAt } from "../lineModel";
 
 test("typing and editing take the cursor along", () => {
   assert.deepEqual(typedAt({ text: "ac", caret: 1 }, "b漢"), { text: "ab漢c", caret: 3 });
@@ -33,6 +33,20 @@ test("a character that goes by itself, on either side of the cursor", () => {
     assert.equal(plainBehind({ text, caret: 0 }), null, text);
   }
   assert.equal(plainBefore({ text: "😀", caret: 1 }), null);
+});
+
+test("what a person takes for one character, on either side of the cursor", () => {
+  for (const one of ["a", "\n", "😀", "👍🏽", "🇨🇦", "👩\u200d👩\u200d👧", "1\ufe0f\u20e3", "e\u0301"]) {
+    const text = `x${one}${one}y`;
+    const caret = 1 + one.length;
+    assert.equal(characterBeside({ text, caret }, true), one, `in front: ${one}`);
+    assert.equal(characterBeside({ text, caret }, false), one, `behind: ${one}`);
+  }
+  // Inside of one.
+  const inside = { text: "a👍🏽b", caret: 3 };
+  assert.deepEqual([characterBeside(inside, true), characterBeside(inside, false)], [null, null]);
+  assert.equal(characterBeside({ text: "a", caret: 0 }, true), null);
+  assert.equal(characterBeside({ text: "a", caret: 1 }, false), null);
 });
 
 test("as many keys as it certainly takes, and whether that is enough", () => {

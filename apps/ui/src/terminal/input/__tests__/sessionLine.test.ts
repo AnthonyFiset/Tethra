@@ -27,6 +27,7 @@ const VI: ShellCan = {
   escapes: false,
   remembers: false,
   redoes: false,
+  redraws: false,
 };
 
 /**
@@ -42,6 +43,8 @@ class Shell {
   ran: string[] = [];
   received = "";
   private due = "";
+  /** How far in front of its place the cursor is drawn when something stands behind it. */
+  astray = 0;
 
   take(bytes: string): void {
     this.received += bytes;
@@ -50,7 +53,7 @@ class Shell {
 
   /** Reads what has arrived, and returns what it draws. */
   answer(): string {
-    const keys = this.due.match(/\x1b\[200~.*?\x1b\[201~|\x1b[[O].|\x1b.|./gsu) ?? [];
+    const keys = this.due.match(/\x1b\[200~.*?\x1b\[201~|\x1b\[\d+~|\x1b[[O].|\x1b.|./gsu) ?? [];
     this.due = "";
     let out = "";
     for (const key of keys) out += this.press(key);
@@ -71,7 +74,8 @@ class Shell {
     const front = this.text.slice(0, this.caret).join("");
     // A cursor behind the last column goes to the next row.
     const turn = column(PROMPT + front) === COLS ? " \r" : "";
-    return `\r${PROMPT}${front}${turn}\x1b7${this.line.slice(front.length)}\x1b[J\x1b8`;
+    const off = this.astray > 0 && this.caret < this.text.length ? `\x1b[${this.astray}D` : "";
+    return `\r${PROMPT}${front}${turn}\x1b7${this.line.slice(front.length)}\x1b[J\x1b8${off}`;
   }
 
   private press(key: string): string {
@@ -79,7 +83,8 @@ class Shell {
     else if (key === RIGHT || key === "\x1bOC") this.caret = Math.min(this.text.length, this.caret + 1);
     else if (key === BACKSPACE) {
       if (this.caret > 0) this.text.splice(--this.caret, 1);
-    } else if (key === "\x1b[A") this.set(this.last);
+    } else if (key === "\x01") this.caret = 0;
+    else if (key === "\x1b[A") this.set(this.last);
     else if (key === "\x15") this.set("");
     else if (key === "\x03" || key === "\r") {
       if (key === "\r") this.ran.push(this.line);
@@ -1636,6 +1641,55 @@ test("a shell that never answers has Tab again after a while", async (t) => {
   assert.equal(box.shell.received, "");
   box.wait(1001).key(TAB);
   assert.deepEqual([box.shell.received, box.asked], [TAB, ["line"]]);
+});
+
+// ---- signs of several characters
+
+/** bash with our hook. It tells no line, and can draw it anew. */
+const BASH: ShellCan = { ...VI, escape: 0, redraws: true };
+const REDRAW = "\x1b[7704~";
+
+test("bash gets a key for each character of a sign, and draws the line anew behind a change", async (t) => {
+  // Those without a width go with the one in front of them.
+  const signs: [string, number][] = [["👍🏽", 2], ["🇨🇦", 2], ["👩\u200d👩\u200d👧", 3], ["❤\ufe0f", 1], ["1\ufe0f\u20e3", 1]];
+  for (const [sign, times] of signs) {
+    const box = await Box.open(t, `echo ab${sign}`);
+    box.can = BASH;
+    box.key(BACKSPACE);
+    assert.equal(box.shell.received, BACKSPACE.repeat(times) + REDRAW, sign);
+    assert.deepEqual([box.line.view.text, box.line.view.caret], ["echo ab", 7]);
+  }
+  // Where nothing is bound to that, a key is sent as it is.
+  const other = await Box.open(t, "echo ab👍🏽");
+  other.can = null;
+  other.key(BACKSPACE);
+  assert.equal(other.shell.received, BACKSPACE);
+});
+
+test("in a line of bash with a sign the cursor is where the keys have led", async (t) => {
+  const line = "echo ab👍🏽 cd";
+  const box = await Box.open(t, line);
+  box.can = BASH;
+  // tmux gives the sign two columns, and bash four.
+  box.shell.astray = 2;
+  for (let i = 0; i < 4; i += 1) box.key(LEFT);
+  assert.equal(box.shell.received, LEFT.repeat(5));
+  (await box.answer()).has(line, 7);
+  box.type("x");
+  (await box.answer()).has("echo abx👍🏽 cd", 8);
+  // Over it and back, and into the middle of the line at once.
+  box.key(RIGHT).key(RIGHT).key(LEFT);
+  (await box.answer()).has("echo abx👍🏽 cd", 12);
+  assert.equal(box.line.moveTo(5), true);
+  (await box.answer()).has("echo abx👍🏽 cd", 5);
+  // In front of the first character the terminal's cursor is in the prompt.
+  box.key("\x01").type("X");
+  (await box.answer()).has("Xecho abx👍🏽 cd", 1);
+  box.shell.received = "";
+  assert.equal(box.put(0, box.line.view.text.length, "ls"), true);
+  assert.ok(box.shell.received.endsWith(`ls${REDRAW}`));
+  (await box.answer()).has("ls", 2);
+  assert.deepEqual(box.gaveUp, []);
 });
 
 // ---- Escape

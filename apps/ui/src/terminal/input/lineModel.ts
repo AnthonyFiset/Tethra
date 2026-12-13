@@ -95,17 +95,31 @@ const BY_ITSELF =
 const clusters = new Intl.Segmenter("en", { granularity: "grapheme" });
 
 /** The character in front of the cursor, if it is one that goes by itself. */
-export function plainBefore({ text, caret }: LineAt): string | null {
-  const found = caret > 0 ? clusters.segment(text).containing(caret - 1) : undefined;
-  if (!found || found.index + found.segment.length !== caret) return null;
-  return BY_ITSELF.test(found.segment) ? found.segment : null;
+export function plainBefore(at: LineAt): string | null {
+  const found = characterBeside(at, true);
+  return found !== null && BY_ITSELF.test(found) ? found : null;
 }
 
 /** The same for the character behind the cursor. */
-export function plainBehind({ text, caret }: LineAt): string | null {
-  const found = clusters.segment(text).containing(caret);
-  if (!found || found.index !== caret || !BY_ITSELF.test(found.segment)) return null;
-  return found.segment;
+export function plainBehind(at: LineAt): string | null {
+  const found = characterBeside(at, false);
+  return found !== null && BY_ITSELF.test(found) ? found : null;
+}
+
+/**
+ * All that stands in front of the cursor, or behind it, and that a person takes
+ * for one character. WebKit cannot be asked what begins at `caret`: for one of
+ * two units it returns the one in front as well.
+ */
+export function characterBeside(at: LineAt, before: boolean): string | null {
+  const { text, caret } = at;
+  if (before) {
+    const found = caret > 0 ? clusters.segment(text).containing(caret - 1) : undefined;
+    return found && found.index + found.segment.length === caret ? found.segment : null;
+  }
+  if (caret > 0 && characterBeside(at, true) === null) return null;
+  const [first] = clusters.segment(text.slice(caret));
+  return first?.segment ?? null;
 }
 
 /**

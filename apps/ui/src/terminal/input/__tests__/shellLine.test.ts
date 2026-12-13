@@ -2,10 +2,18 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { charactersIn, parseCan, parseLine } from "../shellLine";
+import { charactersIn, isTold, parseCan, parseLine } from "../shellLine";
 
 test("what a line editor can do is what it says, and no more", () => {
-  const none = { completes: false, tells: false, escape: 0, escapes: false, remembers: false, redoes: false };
+  const none = {
+    completes: false,
+    tells: false,
+    escape: 0,
+    escapes: false,
+    remembers: false,
+    redoes: false,
+    redraws: false,
+  };
   assert.deepEqual(parseCan("I;v=1;s=zsh;sv=5.9;c=1;esc=400;two=1;l=1;h=1"), {
     completes: true,
     tells: true,
@@ -13,11 +21,19 @@ test("what a line editor can do is what it says, and no more", () => {
     escapes: true,
     remembers: true,
     redoes: true,
+    redraws: false,
   });
   // The report of a hook from before these were said.
   assert.deepEqual(parseCan("I;v=1;s=zsh;sv=5.9;c=0"), { ...none, redoes: true });
   assert.equal(parseCan("I;v=1;s=zsh;sv=5.9;c=0;h=0")?.remembers, false);
-  assert.deepEqual(parseCan("I;v=1;s=bash;c=0;esc=-1;two=;l=10;x=l=1"), none);
+  assert.deepEqual(parseCan("I;v=1;s=bash;c=0;esc=-1;two=;l=10;x=l=1"), { ...none, redraws: true });
+});
+
+test("a line is told that the terminal cannot show", () => {
+  for (const text of ["a\nb", "\tls", "a 👍🏽", "🇨🇦", "👩\u200d👧 b", "❤\ufe0f", "1\ufe0f\u20e3"]) {
+    assert.equal(isTold(text), true, JSON.stringify(text));
+  }
+  for (const text of ["", "ls", "a 👍", "漢字", "e\u0301", "❤"]) assert.equal(isTold(text), false, text);
 });
 
 test("a line is told with its ends and its cursor", () => {

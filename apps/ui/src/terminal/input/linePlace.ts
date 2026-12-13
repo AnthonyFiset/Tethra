@@ -117,6 +117,12 @@ export class LinePlace {
     return { text: read, whole: false, sure: false, gaps: [], ...this.behindCursor() };
   }
 
+  /** The line that the cursor is on has `text` at its end, wherever the cursor is in it. */
+  endsWith(text: string): boolean {
+    const here = cursorLine(this.terminal, cursorRow(this.terminal));
+    return here !== null && here.text.trimEnd().endsWith(text.trimEnd());
+  }
+
   /** Something was sent since the shell's report, so the line has had its chance to be found. */
   get touched(): boolean {
     return !this.untouched;
