@@ -659,8 +659,10 @@ function ended(
   // tmux's client ends with 0 when the shell in it was left. Any other status
   // is its own: it has something to say.
   const meant = left && !end.signal && (own || end.status === 0);
+  // What came back after a loss had begun long before, and ran on meanwhile.
+  const cameBack = attempts > 0 && survivesLoss(pane);
   // A clock that was set back says nothing about how long it lasted.
-  if (!meant && lived >= 0 && lived < MIN_LIFETIME_MS) {
+  if (!meant && !cameBack && lived >= 0 && lived < MIN_LIFETIME_MS) {
     return withStatus(ws, pane, {
       s: "failed",
       what: "start",
