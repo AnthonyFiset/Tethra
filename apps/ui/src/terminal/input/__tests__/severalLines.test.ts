@@ -295,6 +295,21 @@ test("the ends of a line are those of the one that the cursor is in", async (t) 
   (await box.settle()).has("onethree", 3);
 });
 
+test("the end of a line is looked for behind what only the shell knows the outcome of", async (t) => {
+  const box = await Box.open(t, "one\ntwo\nthree");
+  await box.settle();
+  // The first Up has no column yet that it is known to keep to.
+  box.key(LEFT, UP).do({ kind: "goTo", end: "start", bytes: null }).type("a");
+  (await box.settle()).has("one\natwo\nthree", 5);
+  box.do({ kind: "goTo", end: "end", bytes: null }).type("b");
+  (await box.settle()).has("one\natwob\nthree", 9);
+  box.line.insertText({ start: 9, end: 9 }, "\n1\n2", "shortcut");
+  box.do({ kind: "goTo", end: "start", bytes: null }).type("c");
+  box.do({ kind: "deleteTo", end: "end", bytes: null });
+  (await box.settle()).has("one\natwob\n1\nc\nthree", 13);
+  assert.deepEqual(box.gaveUp, []);
+});
+
 test("the arrows go through the lines first and then through the history", async (t) => {
   const box = await Box.open(t);
   box.zsh.history = ["ls", "if a\nb long\nfi"];

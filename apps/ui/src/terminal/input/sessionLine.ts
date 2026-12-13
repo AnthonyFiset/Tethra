@@ -270,7 +270,16 @@ const questionFor = (wanted: Wanted | null): Question => ({
   worked: null,
 });
 
-type Waiting = Change | Paste | Question | { kind: "action"; action: LineAction };
+/** A key for an end of a line, behind something whose outcome only the shell knows. */
+interface Edge {
+  kind: "edge";
+  action: ToEnd;
+  since: number;
+}
+
+type ToEnd = Extract<LineAction, { kind: "goTo" | "deleteTo" }>;
+
+type Waiting = Change | Paste | Question | Edge | { kind: "action"; action: LineAction };
 
 const NOWHERE: SeenLine = {
   text: null,
@@ -788,7 +797,7 @@ export class SessionLine {
   private get ahead(): { at: LineAt; certain: boolean } {
     let at = this.line.shown;
     for (const held of this.waiting) {
-      if (held.kind === "paste" || held.kind === "question") return { at, certain: false };
+      if (held.kind !== "change" && held.kind !== "action") return { at, certain: false };
       const next = held.kind === "change" ? held.goal : outcomeOf(held.action, at, this.line.senses);
       if (!next) return { at, certain: false };
       at = next;
@@ -800,7 +809,14 @@ export class SessionLine {
     const { at, certain } = this.ahead;
     if (!certain || edit.start > edit.end || edit.end > at.text.length) return false;
     if (!this.reaches(edit, at)) return false;
-    this.waiting.push({
+    this.waiting.push(this.changeOf(edit, at, settle));
+    this.advance();
+    this.show();
+    return true;
+  }
+
+  private changeOf(edit: LineEdit, at: LineAt, settle: (made: boolean) => void): Change {
+    return {
       ...edit,
       kind: "change",
       from: at.text,
@@ -815,10 +831,7 @@ export class SessionLine {
       loose: false,
       asked: null,
       settle,
-    });
-    this.advance();
-    this.show();
-    return true;
+    };
   }
 
   /**
@@ -835,6 +848,13 @@ export class SessionLine {
   private advance(): void {
     while (this.waiting.length > 0) {
       const [first] = this.waiting;
+      if (first.kind === "edge") {
+        if (!this.findsEdge(first)) {
+          this.lookAgain(LOOK_MS);
+          return;
+        }
+        continue;
+      }
       let made: boolean | null = true;
       if (first.kind === "change") made = this.make(first);
       if (first.kind === "question") made = this.ask(first);
@@ -845,7 +865,7 @@ export class SessionLine {
       this.waiting.shift();
       // The next one has waited for this one, and not yet for the shell.
       const [next] = this.waiting;
-      if (next?.kind === "change") next.since = this.now();
+      if (next?.kind === "change" || next?.kind === "edge") next.since = this.now();
       if (first.kind === "paste") {
         this.pasteComes();
         first.settle(true);
@@ -869,6 +889,17 @@ export class SessionLine {
     }
   }
 
+  /** Puts what the key does in its place, once it is known where the line ends. False until then. */
+  private findsEdge({ action, since }: Edge): boolean {
+    const { line } = this;
+    const there = line.reachable && line.settled;
+    if (!there && this.now() - since < PATIENCE_MS) return false;
+    this.waiting.shift();
+    const edit = there ? toLineEnd(action, line.shown) : null;
+    if (edit) this.waiting.unshift(this.changeOf(edit, line.shown, () => undefined));
+    return true;
+  }
+
   /**
    * What waits behind something that did not work out. Characters and keys still
    * go to the shell. `quiet`: the user is told only of an Enter that does not.
@@ -877,7 +908,7 @@ export class SessionLine {
     const rest = this.waiting;
     const enter = rest.findIndex((held) => held.kind === "action" && held.action.kind === "submit");
     const goes = enter < 0 ? rest : rest.slice(0, enter);
-    this.waiting = goes.filter((held) => held.kind !== "change" && held.kind !== "question");
+    this.waiting = goes.filter((held) => held.kind === "action" || held.kind === "paste");
     for (const held of rest) {
       if ("settle" in held && !this.waiting.includes(held)) held.settle(false);
     }
@@ -1143,9 +1174,23 @@ export class SessionLine {
   }
 
   /** The cursor, or everything up to there, to one end of the line. False when its key is to be sent. */
-  private toEnd(action: Extract<LineAction, { kind: "goTo" | "deleteTo" }>): boolean {
+  private toEnd(action: ToEnd): boolean {
     const { at, certain } = this.ahead;
-    if (this.told) return this.toLineEnd(action, at);
+    if (this.told) {
+      // Nothing to take over where the cursor may be somewhere else by then.
+      const known = certain && (this.waiting.length > 0 || this.line.known);
+      const takes = known && action.kind === "goTo" && action.end === "end";
+      if (takes && at.caret === at.text.length && this.view.suggestion !== "") {
+        this.act({ kind: "send", bytes: this.arrow("C") });
+        return true;
+      }
+      const edit = known ? toLineEnd(action, at) : null;
+      if (edit) this.change(edit);
+      if (known) return true;
+      this.waiting.push({ kind: "edge", action, since: this.now() });
+      this.advance();
+      return true;
+    }
     const end = action.end === "start" ? 0 : at.text.length;
     if (action.kind === "goTo") {
       // Every shell that suggests something takes it over with the arrow.
@@ -1161,27 +1206,6 @@ export class SessionLine {
     if (at.caret === end) return certain;
     const { caret } = at;
     return this.change({ start: Math.min(caret, end), end: Math.max(caret, end), text: "" });
-  }
-
-  /** The same in one of several lines. The ends are those of the line that the cursor is in. */
-  private toLineEnd(
-    action: Extract<LineAction, { kind: "goTo" | "deleteTo" }>,
-    { text, caret }: LineAt,
-  ): boolean {
-    const toStart = action.end === "start";
-    const end = toStart ? lineStart(text, caret) : lineEnd(text, caret);
-    if (action.kind === "goTo") {
-      if (!toStart && caret === text.length && this.view.suggestion !== "") {
-        this.act({ kind: "send", bytes: this.arrow("C") });
-      } else if (caret !== end) this.moveTo(end);
-      return true;
-    }
-    // Where nothing is left to delete, it is the line end in between.
-    const to = caret !== end ? end : toStart ? Math.max(0, end - 1) : Math.min(text.length, end + 1);
-    if (to !== caret) {
-      this.change({ start: Math.min(caret, to), end: Math.max(caret, to), text: "" });
-    }
-    return true;
   }
 
   /**
@@ -1477,6 +1501,19 @@ function inFrontOf({ text, behind }: SeenLine): string | null {
 }
 
 /** What `action` makes of the line. Null when only the shell can tell. */
+/**
+ * What a key for an end of the line does in one of several: the ends are those
+ * of the line that the cursor is in. Null when that is nothing.
+ */
+function toLineEnd({ kind, end }: ToEnd, { text, caret }: LineAt): LineEdit | null {
+  const toStart = end === "start";
+  let to = toStart ? lineStart(text, caret) : lineEnd(text, caret);
+  if (kind === "goTo") return to === caret ? null : { start: to, end: to, text: "" };
+  // Where nothing is left to delete, it is the line end in between.
+  if (to === caret) to = toStart ? Math.max(0, to - 1) : Math.min(text.length, to + 1);
+  return to === caret ? null : { start: Math.min(caret, to), end: Math.max(caret, to), text: "" };
+}
+
 function outcomeOf(action: LineAction, at: LineAt, { vi, breaks }: KeySense): LineAt | null {
   if (action.kind === "text") return typedAt(at, action.text);
   if (action.kind !== "send") return null;
