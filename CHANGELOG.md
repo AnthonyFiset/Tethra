@@ -77,7 +77,7 @@
 - **Emoji keep their row in order:** a family, a flag or a skin tone, which is several characters drawn as one, pushed the rest of its line aside. In persistent tabs every emoji now takes the cells that tmux gives it.
 - **No character is lost between two pieces of output:** a dash, a bullet or a quotation mark could be missing where the output happened to be cut in the middle of it.
 - **A screen reader can read the terminal:** VoiceOver and others get its rows and hear new output. Settings has the switch, under Terminal.
-- **Programs learn what terminal they run in and its colours:** editors and agents that ask for the background, the palette or the terminal's name got no answer and guessed. They hear it now, also in persistent tabs, and those that want to know are told when the theme changes between light and dark. An answer that comes too late for the program that asked is dropped and not typed at the prompt.
+- **Programs learn what terminal they run in and its colours:** editors and agents that ask for the background, the palette or the terminal's name got no answer and guessed. They hear it now, in persistent tabs the colours but the one of the cursor (tmux answers for itself there), and those that want to know are told when the theme changes between light and dark. An answer that comes too late for the program that asked is dropped and not typed at the prompt.
 - **The wheel moves less, man and vim as far as it was turned:** each turn moved them by one line, however far it went.
 - **`exec zsh` and `omz reload` keep the command blocks and the prompt box:** a shell that takes the place of the tab's own, zsh or bash, here and on hosts, had neither.
 
