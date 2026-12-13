@@ -637,6 +637,11 @@ const CHECKS = [
               return [...scrollback, ...viewport].map((row) => row.trimEnd()).filter((row) => row !== "");
             };
             await until("its prompt", () => /[%$]$/.test(all().at(-1) ?? ""));
+            // The prompt box goes and comes while the project starts. Output in
+            // the middle of that can lose rows (NEXT.md): nobody types as early.
+            for (let [rows, since] = [0, Date.now()]; Date.now() - since < 700; await pause(50)) {
+              if (rows !== dev.term(id).rows) [rows, since] = [dev.term(id).rows, Date.now()];
+            }
             dev.term(id).input("cat burst.txt\r", true);
             await until("the last row", () => all().includes(`row ${count}`));
             // The rows are asked for once the output is calm.

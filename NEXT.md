@@ -68,6 +68,12 @@ back. Until then these are known:
   columns, is copied as several lines: tmux does not say that it goes on.
 - `clear; some-command` in one line leaves a block without its output.
 - A command whose end tmux threw away ends without its exit status.
+- A project's tab changes its size while it starts. Much output in that moment
+  can lose rows, and nothing says so (about one new tab in ten, with 3,000
+  lines at once).
+- A program that takes the whole screen and gives it back within a tenth of a
+  second leaves a screen of blank rows. The pages of a pager stay when the
+  connection is lost while it is open.
 
 ### (e) WebdriverIO real-app harness (deferred from v0.5.0)
 
