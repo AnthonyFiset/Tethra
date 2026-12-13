@@ -59,6 +59,7 @@
 - **The mouse selects across headers:** a drag can begin and end on one, the selected part of it looks selected, and what is copied is the command without its prompt. A double click on a word in a header selects it.
 - **A click on the output of a command chooses the command,** as a click on its header does. A second click, Esc or typing lets go of it, and what is typed goes to the prompt.
 - **Boxes and blocks in a command of several lines** no longer reach into the lines above and below in its header.
+- **The menu in the output has the actions of the command** it is opened on, below the usual entries: copy the command, its output or both, find in it, run it again. Opened with the keyboard it has those of the chosen command, or of the last one.
 - **Commands with joined emoji have a header:** zsh writes the invisible sign that joins a family or a flag as `<200d>`, and the app did not know the command again.
 - **Headers stay on their own command in persistent tabs:** after the window changed its size or the tab was connected again, a header could stand on an older run of the same command. Where the app cannot tell, it shows none.
 - **Commands in persistent tabs keep their headers when the window changes its width:** tmux breaks the rows anew, and the headers of all commands on the screen were lost.

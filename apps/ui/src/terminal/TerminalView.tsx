@@ -22,6 +22,7 @@ import {
   scheduleBlockOverlaySync,
   setBlockOverlayHost,
   syncBlockOverlayNow,
+  blockForMenu,
 } from "./blockOverlay";
 import { drawRowsNow } from "./rowsStage";
 import { DropHint } from "./DropHint";
@@ -39,7 +40,11 @@ import {
 } from "./links";
 import { middleClickPastes, pasteText } from "./paste";
 import { TerminalFindBar } from "./TerminalFindBar";
-import { TerminalMenu, terminalMenuGroups } from "./TerminalMenu";
+import { TerminalMenu, terminalMenuGroups, type MenuEntry } from "./TerminalMenu";
+import { canOpenFind, openFind } from "./blockFind";
+import { actionsOnSeveral, copyBlocks, runBlockAction } from "./blockMenuBridge";
+import { blockActions, labelOf } from "./blockModel";
+import { chooseBlock, type BlockChromeEntry } from "./blocks";
 import { getNotices, subscribeNotices } from "./notices";
 import { TerminalNotices } from "./TerminalNotices";
 import type { TooltipLine } from "./pure/linkMessages";
@@ -77,8 +82,36 @@ interface MenuState {
   selection: string;
   /** The link the menu was opened on. */
   link?: HoveredLink;
+  /** The command whose rows it was opened on, or the chosen one. */
+  command?: BlockChromeEntry;
   /** It was opened with a key, and this is what there is to know of the link. */
   about?: TooltipLine[];
+}
+
+/** The actions of the command's own menu. Where it is one of several that are
+ * chosen they are for all of those. */
+function commandEntries(sessionId: string, block: BlockChromeEntry): MenuEntry[] {
+  const several = actionsOnSeveral(sessionId, block.id);
+  const entries: MenuEntry[] = (several ?? blockActions(block)).items.map(({ id, label, blocked }) => ({
+    label,
+    disabled: blocked !== null,
+    reason: blocked ?? undefined,
+    run: () =>
+      void (several && id !== "rerun"
+        ? copyBlocks(sessionId, several.ids, id)
+        : runBlockAction(sessionId, block.id, id)),
+  }));
+  if (block.entry === "command" && canOpenFind(sessionId)) {
+    entries.push({
+      label: several ? "Find in these blocks" : "Find in block",
+      run: () => {
+        if (several || chooseBlock(sessionId, block.id)) openFind(sessionId);
+      },
+    });
+  }
+  const { text } = labelOf(block.commandText, block.incomplete);
+  const heading = several ? `${several.ids.length} blocks` : text || "Command not known";
+  return entries.map((entry, at) => (at === 0 ? { ...entry, heading } : entry));
 }
 
 /** Whether a mouse event landed on the terminal's own text area. */
@@ -166,6 +199,7 @@ export function TerminalView({
         y: top + ((row + 1) * height) / rows,
         selection: getTerminalSelectionForCopy(sessionId),
         link: near?.link,
+        command: blockForMenu(sessionId) ?? undefined,
         about: near?.about ?? [],
       });
     };
@@ -345,6 +379,7 @@ export function TerminalView({
           y: event.clientY,
           selection: getTerminalSelectionForCopy(sessionId),
           link: getHoveredLink(sessionId),
+          command: blockForMenu(sessionId, event.clientY) ?? undefined,
         });
       }}
     >
@@ -402,6 +437,7 @@ export function TerminalView({
             splitRight: onSplitRight,
             splitDown: onSplitDown,
             close: onClose,
+            command: menu.command && commandEntries(sessionId, menu.command),
           })}
           about={menu.about}
           keyboard={menu.about !== undefined}
