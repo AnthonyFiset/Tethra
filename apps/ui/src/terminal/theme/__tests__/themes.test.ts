@@ -45,6 +45,7 @@ const SURFACES: TermVarName[] = [
   "--term-surface-hover",
   "--term-block-active-bg",
   "--term-block-hover-bg",
+  "--term-block-fail-bg",
 ];
 
 /**
