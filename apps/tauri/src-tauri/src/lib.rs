@@ -1784,14 +1784,7 @@ pub fn run() {
             sync::sync_now,
             updater::update_check,
             updater::update_install,
-            // Parity work regions (scaffolding, removed before the PR): each area
-            // registers its new commands inside its own region, above "endregion".
-
-            // region: pump
             output_pump::terminal_ack,
-            // endregion: pump
-
-            // region: sessions
             session_cmds::vault_note_activity,
             session_cmds::mux_pane_state,
             session_cmds::mux_kept_output,
@@ -1807,26 +1800,14 @@ pub fn run() {
             launch_files::discard_launch_files,
             mux::list_mux_sessions,
             mux::end_idle_mux_session,
-            // endregion: sessions
-
-            // region: term-core
             session_cmds::mux_kept_rows,
-            // endregion: term-core
-
-            // region: appearance
             fonts::list_fixed_width_fonts,
             dropped_files::read_dropped_file,
             open_file::file_editors,
             open_file::find_files,
             open_file::open_file,
-            // endregion: appearance
-
-            // region: metal
             native_terminal::native_terminal_set_visible,
             native_terminal::native_terminal_input_written,
-            // endregion: metal
-
-            // region: verification
             #[cfg(all(debug_assertions, feature = "dev-profile"))]
             dev_profile::dev_bridge,
             #[cfg(all(debug_assertions, feature = "dev-profile"))]
@@ -1835,10 +1816,6 @@ pub fn run() {
             dev_profile::dev_picture,
             #[cfg(all(debug_assertions, feature = "dev-profile"))]
             dev_profile::dev_presence,
-            // endregion: verification
-
-            // region: other
-            // endregion: other
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Tauri application")

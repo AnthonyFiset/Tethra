@@ -1981,12 +1981,6 @@ export async function readClipboardText(): Promise<string> {
   }
 }
 
-// ─── Parity work regions ────────────────────────────────────────────────────
-// Scaffolding for the terminal-parity branch: each area appends its new
-// wrappers inside its own region, directly above the matching "endregion"
-// line, so parallel branches merge cleanly. Removed before the PR.
-
-// region: pump
 /**
  * How much output each session has sent that was not acknowledged, counted as
  * the app's output pump counts it. Nothing is held back here however much it
@@ -2017,9 +2011,7 @@ export function terminalAckAll(sessionId: string): Promise<void> {
 export function mockUnacknowledged(sessionId: string): number {
   return unacknowledged.get(sessionId) ?? 0;
 }
-// endregion: pump
 
-// region: sessions
 let vaultActivityNotes = 0;
 
 export function vaultNoteActivity(): Promise<void> {
@@ -2289,9 +2281,7 @@ if (typeof window !== "undefined") {
     for (const listener of hostKeyOverListeners) listener(promptId);
   };
 }
-// endregion: sessions
 
-// region: term-core
 /** Files the user drags over the window, and where, in CSS pixels of the page. */
 export type OsFileDragEvent =
   | { type: "over"; x: number; y: number }
@@ -2336,9 +2326,7 @@ export function mockKeptRows(answer: typeof keptRows): typeof keptRowsAsked {
   keptRowsAsked.length = 0;
   return keptRowsAsked;
 }
-// endregion: term-core
 
-// region: appearance
 /** What a Mac as it comes has. A font that is missing is left out by the picker. */
 export async function listFixedWidthFonts(): Promise<import("./ipc").FontFamily[]> {
   return [
@@ -2410,9 +2398,7 @@ export async function setAppAppearance(appearance: "light" | "dark" | null): Pro
 export async function setWindowBackground(colour: string): Promise<void> {
   mockWindowFrame.background = colour;
 }
-// endregion: appearance
 
-// region: metal
 let mockNativeTerminalIsAvailable = false;
 
 /**
@@ -2513,9 +2499,7 @@ export type NativeClipboardEvent = {
   sessionId: string;
   notice: NativeClipboardNotice;
 };
-// endregion: metal
 
-// region: verification
 /** The mock is no app that scripts/dev-app.mjs has started. */
 export function devInvoke<T = unknown>(command: string): Promise<T> {
   return Promise.reject(new Error(`${command}: not in the mock`));
@@ -2555,13 +2539,10 @@ if (typeof window !== "undefined") {
   w.__tethraSetPaneState = mockSetPaneState;
   w.__tethraSizesSent = (sessionId: string) => [...(sizesSent.get(sessionId) ?? [])];
 }
-// endregion: verification
 
-// region: other
 /** For a test: the menu bar is the system's, so nothing on the page can choose a command of it. */
 if (typeof window !== "undefined") {
   (window as unknown as Record<string, unknown>).__tethraMenuCommand = (commandId: string) => {
     for (const listener of menuListeners) listener(commandId);
   };
 }
-// endregion: other

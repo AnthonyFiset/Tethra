@@ -1147,13 +1147,6 @@ export async function readClipboardText(): Promise<string> {
   }
 }
 
-
-// ─── Parity work regions ────────────────────────────────────────────────────
-// Scaffolding for the terminal-parity branch: each area appends its new
-// wrappers inside its own region, directly above the matching "endregion"
-// line, so parallel branches merge cleanly. Removed before the PR.
-
-// region: pump
 /**
  * Tell the output pump that this window has dealt with `bytes` more of a
  * session's output: what its data events held, decoded and before anything
@@ -1180,9 +1173,7 @@ export function terminalAck(sessionId: string, bytes: number): Promise<void> {
 export function terminalAckAll(sessionId: string): Promise<void> {
   return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
 }
-// endregion: pump
 
-// region: sessions
 /**
  * Tell the vault that a person just used this window; it restarts the idle
  * lock timer. Only for key presses, clicks, scrolls and pastes the browser
@@ -1415,9 +1406,7 @@ export function onHostKeyPromptOver(
 ): Promise<UnlistenFn> {
   return listen<string>("host-key-prompt-over", (event) => handler(event.payload));
 }
-// endregion: sessions
 
-// region: term-core
 /** Files the user drags over the window, and where, in CSS pixels of the page. */
 export type OsFileDragEvent =
   | { type: "over"; x: number; y: number }
@@ -1458,9 +1447,7 @@ export function muxKeptRows(
 ): Promise<import("./generated/KeptRowsDto").KeptRowsDto | null> {
   return invoke("mux_kept_rows", { sessionId, muxSession, rows });
 }
-// endregion: term-core
 
-// region: appearance
 /** A fixed-width font family of this machine. */
 export type FontFamily = import("./generated/FontFamilyDto").FontFamilyDto;
 
@@ -1523,9 +1510,7 @@ export async function setWindowBackground(colour: string): Promise<void> {
   if (!("__TAURI_INTERNALS__" in window)) return;
   await getCurrentWindow().setBackgroundColor(colour);
 }
-// endregion: appearance
 
-// region: metal
 /**
  * Shows or hides one session's native view and changes nothing else. A pane
  * that is leaving the page is hidden this way: it has no frame to report.
@@ -1595,9 +1580,7 @@ export type NativeClipboardEvent = {
   sessionId: string;
   notice: NativeClipboardNotice;
 };
-// endregion: metal
 
-// region: verification
 /**
  * A command that only an app started by scripts/dev-app.mjs has. Every other
  * app rejects it.
@@ -1605,7 +1588,4 @@ export type NativeClipboardEvent = {
 export function devInvoke<T = unknown>(command: string): Promise<T> {
   return invoke<T>(command);
 }
-// endregion: verification
 
-// region: other
-// endregion: other
