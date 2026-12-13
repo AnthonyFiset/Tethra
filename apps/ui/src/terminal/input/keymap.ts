@@ -20,6 +20,7 @@
 // - Shift with an arrow, Home or End selects text in the box.
 // - Page Up and Page Down scroll the terminal, and Command with plus, minus or
 //   zero changes the size of its text.
+// - Command with Z is the shell's undo, and with Shift its redo, if it has one.
 // - Command with R, on Windows and Linux Control with Shift and R, opens the
 //   list of the commands that were run in this session.
 // - Control with Tab, Escape, Page Up or Page Down is left to the app. On
@@ -52,6 +53,8 @@ export interface KeyContext {
   modifiedKeys: boolean;
   /** It has the keys of vi: Escape is a key by itself, and what comes behind it is another. */
   viKeys: boolean;
+  /** It can do again what was undone. */
+  redoes: boolean;
   /** What the Option key is for. */
   optionKey: OptionKeyPref;
   /** Which Option keys are down. */
@@ -104,6 +107,9 @@ const VI_WORDS: typeof WORDS = {
   delete: `${ESC}[3;3~`,
 };
 const wordKeys = (ctx: KeyContext) => (ctx.viKeys ? VI_WORDS : WORDS);
+const UNDO = "\x1f";
+/** Not one that a terminal has either: a shell that can do it has no key for it. */
+const REDO = `${ESC}[7702~`;
 
 const ARROWS: Readonly<Record<string, string>> = {
   ArrowUp: "A",
@@ -275,7 +281,7 @@ function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
     case "0":
       return { kind: "zoom", step: "reset" };
   }
-  if (event.shiftKey) return NONE;
+  if (event.shiftKey) return ctx.redoes && /^z$/i.test(event.key) ? send(REDO) : NONE;
   switch (event.key) {
     case "Backspace":
       return { kind: "deleteTo", end: "start", bytes: "\x15" };
@@ -290,7 +296,7 @@ function commandKey(event: KeyEventLike, ctx: KeyContext): KeyAction {
       return { kind: "history" };
     case "z":
     case "Z":
-      return send("\x1f");
+      return send(UNDO);
     default:
       return NONE;
   }

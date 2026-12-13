@@ -27,6 +27,8 @@ export interface ShellCan {
   escapes: boolean;
   /** It tells what its history has when it is asked to. */
   remembers: boolean;
+  /** It has a key for doing again what was undone. */
+  redoes: boolean;
 }
 
 /**
@@ -71,6 +73,7 @@ export function parseCan(body: string): ShellCan {
     escape: /^\d{1,5}$/.test(wait) ? Number(wait) : 0,
     escapes: fields.get("two") === "1",
     remembers: fields.get("h") === "1",
+    redoes: fields.get("s") === "zsh",
   };
 }
 

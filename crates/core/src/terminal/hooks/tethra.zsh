@@ -1609,8 +1609,12 @@ preexec_functions=(__tethra_preexec ${preexec_functions:#__tethra_preexec})
 # an arrow to the side or with Delete, and Delete alone only where a file of the
 # system has told it. It types the end of that, ";3D", and with the keys of vi it
 # leaves the insert mode, where the letters typed next are commands. The app has
-# a key that no terminal has: ESC [ 7703 ~ deletes the word in front of the
-# cursor. A key that the user's files have bound stays theirs.
+# two keys that no terminal has:
+#
+#   ESC [ 7702 ~   does again what was undone
+#   ESC [ 7703 ~   deletes the word in front of the cursor
+#
+# A key that the user's files have bound stays theirs.
 [[ -o zle ]] && () {
   builtin emulate -L zsh
   local keymap key widget
@@ -1619,7 +1623,7 @@ preexec_functions=(__tethra_preexec ${preexec_functions:#__tethra_preexec})
   keys=(
     '^[[1;3D' backward-word '^[[1;3C' forward-word
     '^[[3~' delete-char '^[[3;3~' kill-word '^[[7703~' backward-kill-word
-    '^_' undo
+    '^_' undo '^[[7702~' redo
   )
   # Asked in one subshell for all of them: each costs the first prompt time.
   bound=("${(@f)$(

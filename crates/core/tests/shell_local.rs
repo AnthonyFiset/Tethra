@@ -1511,7 +1511,7 @@ fn option_with_an_arrow_moves_by_a_word() {
 #[test]
 fn the_keys_that_edit_a_line_stay_in_the_insert_mode_of_vi() {
     const WORD_LEFT: &str = "\x1b[1;3D";
-    let cases: [(&str, String, &str, &str); 8] = [
+    let cases: [(&str, String, &str, &str); 9] = [
         (
             "Option+Left",
             WORD_LEFT.into(),
@@ -1560,6 +1560,8 @@ fn the_keys_that_edit_a_line_stay_in_the_insert_mode_of_vi() {
             "one two threeX",
             "one two threeX",
         ),
+        // Only zsh can do again what was undone.
+        ("Redo", "\x17\x1f\x1b[7702~".into(), "one two X", ""),
     ];
     for shell in Shell::ALL {
         for place in Place::ALL {
@@ -1574,6 +1576,9 @@ fn the_keys_that_edit_a_line_stay_in_the_insert_mode_of_vi() {
                 lab.run_line(mode);
                 for (key, bytes, zsh, bash) in &cases {
                     let expected = if shell == Shell::Zsh { zsh } else { bash };
+                    if expected.is_empty() {
+                        continue;
+                    }
                     lab.run_line(&format!("> ~/printed echo one two three{bytes}X"));
                     let printed = fs::read_to_string(lab.home().join("printed"));
                     let printed = printed.expect("what the command printed");

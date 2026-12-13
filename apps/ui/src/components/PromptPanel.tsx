@@ -1053,6 +1053,7 @@ export function PromptPanel({
       appCursor: terminal?.modes.applicationCursorKeysMode ?? false,
       modifiedKeys: shellKnowsModifiedKeys(),
       viKeys: (can?.escape ?? 0) > 0,
+      redoes: can?.redoes ?? false,
       optionKey: getPref("optionKey"),
       option: optionRef.current,
     });

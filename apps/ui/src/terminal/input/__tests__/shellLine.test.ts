@@ -5,16 +5,17 @@ import { test } from "node:test";
 import { charactersIn, parseCan, parseLine } from "../shellLine";
 
 test("what a line editor can do is what it says, and no more", () => {
-  const none = { completes: false, tells: false, escape: 0, escapes: false, remembers: false };
+  const none = { completes: false, tells: false, escape: 0, escapes: false, remembers: false, redoes: false };
   assert.deepEqual(parseCan("I;v=1;s=zsh;sv=5.9;c=1;esc=400;two=1;l=1;h=1"), {
     completes: true,
     tells: true,
     escape: 400,
     escapes: true,
     remembers: true,
+    redoes: true,
   });
   // The report of a hook from before these were said.
-  assert.deepEqual(parseCan("I;v=1;s=zsh;sv=5.9;c=0"), none);
+  assert.deepEqual(parseCan("I;v=1;s=zsh;sv=5.9;c=0"), { ...none, redoes: true });
   assert.equal(parseCan("I;v=1;s=zsh;sv=5.9;c=0;h=0")?.remembers, false);
   assert.deepEqual(parseCan("I;v=1;s=bash;c=0;esc=-1;two=;l=10;x=l=1"), none);
 });

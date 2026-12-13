@@ -94,6 +94,7 @@ const MAC: KeyContext = {
   appCursor: false,
   modifiedKeys: false,
   viKeys: false,
+  redoes: false,
   optionKey: "meta",
   option: { left: true, right: false },
 };
@@ -458,6 +459,14 @@ test("with the keys of vi the word keys have no Escape that the shell would take
     assert.equal(deletesSelection(resolveKey(press(key), VI)), true, key);
   }
   assert.equal(deletesSelection(resolveKey(press("opt+Left"), VI)), false);
+});
+
+test("what was undone is done again where the shell can do that", () => {
+  const redo = send("\x1b[7702~");
+  const zsh = { ...MAC, redoes: true };
+  check([["shift+cmd+z", redo], ["shift+cmd+Z", redo], ["cmd+z", send("\x1f")]], zsh);
+  check([["shift+opt+cmd+Z", none], ["ctrl+shift+cmd+Z", none], ["shift+cmd+y", none]], zsh);
+  check([["shift+cmd+z", none], ["shift+cmd+Z", none]], MAC);
 });
 
 test("Command", () => {

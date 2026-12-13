@@ -20,7 +20,14 @@ const BACKSPACE = "\x7f";
 const TAB = "\t";
 const COLS = 40;
 /** A shell in vi mode: Escape does something by itself. */
-const VI: ShellCan = { completes: false, tells: false, escape: 400, escapes: false, remembers: false };
+const VI: ShellCan = {
+  completes: false,
+  tells: false,
+  escape: 400,
+  escapes: false,
+  remembers: false,
+  redoes: false,
+};
 
 /**
  * A line editor as far as the keys go that every shell has. It has no marks:
@@ -1633,7 +1640,7 @@ test("a shell that never answers has Tab again after a while", async (t) => {
 
 // ---- Escape
 
-const EMACS: ShellCan = { completes: false, tells: false, escape: 0, escapes: false, remembers: false };
+const EMACS: ShellCan = { ...VI, escape: 0 };
 
 test("Escape goes to a shell only where it does something by itself", async (t) => {
   for (const can of [null, EMACS]) {
