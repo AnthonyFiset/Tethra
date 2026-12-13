@@ -12,7 +12,12 @@
 import type { Terminal } from "@xterm/xterm";
 
 export interface OverlayCall {
-  fn: "setBlockOverlayHost" | "scheduleBlockOverlaySync" | "disposeBlockOverlay";
+  fn:
+    | "setBlockOverlayHost"
+    | "placeTerminalRows"
+    | "syncBlockOverlayNow"
+    | "scheduleBlockOverlaySync"
+    | "disposeBlockOverlay";
   sessionId: string;
 }
 
@@ -29,6 +34,19 @@ export function setBlockOverlayHost(
   _terminal: Terminal | null,
 ): void {
   overlayCalls.push({ fn: "setBlockOverlayHost", sessionId });
+}
+
+export function placeTerminalRows(sessionId: string, _covered?: number): void {
+  overlayCalls.push({ fn: "placeTerminalRows", sessionId });
+}
+
+/** Nothing is drawn, so the pointer is never over a command. */
+export function blockForMenu(_sessionId: string, _y?: number): null {
+  return null;
+}
+
+export function syncBlockOverlayNow(sessionId: string): void {
+  overlayCalls.push({ fn: "syncBlockOverlayNow", sessionId });
 }
 
 export function scheduleBlockOverlaySync(sessionId: string): void {
