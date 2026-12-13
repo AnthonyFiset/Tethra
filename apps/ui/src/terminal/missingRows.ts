@@ -331,6 +331,9 @@ export function installMissingRows(host: FillHost): Filler {
     timer = setTimeout(() => void question(), Math.max(wait, notBefore - Date.now()));
   };
 
+  /** So many rows are asked for at the most. */
+  const limitNow = (): number => Math.min(terminal.options.scrollback ?? 0, ROWS_MAX);
+
   const textOf = (first: number, end: number): string[] => {
     const rows: string[] = [];
     const normal = normalNow();
@@ -414,6 +417,14 @@ export function installMissingRows(host: FillHost): Filler {
     const keptRows: string[] = [];
     for (let row = 0; row < count; row++) keptRows.push(all.getLine(row)?.translateToString(true) ?? "");
 
+    // tmux has told its rows before, and those are further up than it did now.
+    // With them the place of every later row is known.
+    const isAbove =
+      known !== null &&
+      known.history <= answer.history &&
+      known.history - known.above.length < answer.history - answer.above;
+    if (isAbove && rows < limitNow()) return true;
+
     const before = places;
     const at = (marker: IMarker): number => (marker.isDisposed ? 0 : marker.line);
     const gaps: Gap[] = before.map(({ from, to, cut }) => ({ from: at(from), to: to.line, cut }));
@@ -494,7 +505,7 @@ export function installMissingRows(host: FillHost): Filler {
     asking = true;
     const begun = (askedAt = Date.now());
     const name = mux;
-    const limit = Math.min(terminal.options.scrollback ?? 0, ROWS_MAX);
+    const limit = limitNow();
     const first = places.find(isOpen);
     const since = normalNow().length - (first && !first.from.isDisposed ? first.from.line : 0);
     const rows = Math.min(limit, Math.max(ROWS_MIN, since * TIMES));
