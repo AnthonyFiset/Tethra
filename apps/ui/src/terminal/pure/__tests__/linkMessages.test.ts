@@ -120,6 +120,9 @@ test("the question before a target that signs in names the host, the user and wh
     rest: "/accounts.google.com/signin/v2/identifier",
     confirm: "Open link",
   });
+  assert.deepEqual(linkQuestionCopy(web("https://other.test/x"), "example.com").sentences, [
+    "The text shows example.com, but the link goes to other.test.",
+  ]);
   const copy = linkQuestionCopy(web("http://anna:s3cret@example.com:8080/"));
   assert.equal(copy.sentences[0], 'It signs in at example.com with the user name "anna" and a password.');
   assert.equal(copy.rest, "http, port 8080");
