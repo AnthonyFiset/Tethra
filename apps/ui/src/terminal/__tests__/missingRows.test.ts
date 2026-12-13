@@ -248,6 +248,20 @@ test("rows that tmux never had one above the other are left alone", async (t) =>
   assert.ok(rowsMissing(session.id, 0, Infinity));
 });
 
+test("where the connection was lost the app does not say that output came too fast", async (t) => {
+  const { steps, kept } = thrownAway();
+  mockKeptRows(() => kept);
+  const session = open(t, "rig");
+  const anew = steps.indexOf("\x1b[?25l");
+  writeTerminal(session.id, bytes(steps.slice(0, anew)));
+  noteCut(session.id);
+  writeTerminal(session.id, bytes(steps.slice(anew)));
+  await rowsSettled(session.id);
+  // The line of the app that stands there says why.
+  assert.ok(rowsMissing(session.id, 0, Infinity));
+  assert.deepEqual(getNotices(session.id), []);
+});
+
 test("the rows in view stay", async (t) => {
   const { steps, kept } = RECORDINGS["two bursts"];
   mockKeptRows(() => kept);

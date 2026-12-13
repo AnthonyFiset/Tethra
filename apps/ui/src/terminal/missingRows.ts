@@ -67,7 +67,7 @@ export interface FillHost {
   hasScreen(): boolean;
   /** Rows were put in. */
   onFilled(): void;
-  /** A place was given up. */
+  /** A place was given up, and tmux has left those rows out. */
   onMissing(): void;
   /** tmux has thrown output away, and has been calm since. Marks of the shell
    * can have been in it. `isCalm`: that is still so. */
@@ -534,7 +534,8 @@ export function installMissingRows(host: FillHost): Filler {
       again = Date.now() + againIn;
       againIn = Math.min(2 * againIn, AGAIN_MAX_MS);
     }
-    if (given.some((place) => !place.covered && !place.told)) host.onMissing();
+    // Where the connection was lost the line of the app says what is missing.
+    if (given.some((place) => !place.covered && !place.cut && !place.told)) host.onMissing();
     for (const place of given) place.told = true;
     if (!hasOpen()) release();
     else if (!covered) schedule(Math.max(0, CALM_MS - (Date.now() - lastOutput)));
