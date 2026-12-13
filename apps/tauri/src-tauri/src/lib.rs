@@ -1659,7 +1659,9 @@ pub fn run() {
         })
         .manage(dropped_files::DroppedFiles::default())
         .on_window_event(|window, event| {
-            window.state::<dropped_files::DroppedFiles>().note(event);
+            window
+                .state::<dropped_files::DroppedFiles>()
+                .note(window.label(), event);
             if let tauri::WindowEvent::Focused(true) = event
                 && let Some(webview) = window.app_handle().get_webview_window(window.label())
             {
@@ -1907,11 +1909,16 @@ mod tests {
     fn what_works_with_a_terminal_asks_for_the_lock_first() {
         let lib = include_str!("lib.rs");
         let native = include_str!("native_terminal.rs");
+        let files = include_str!("open_file.rs");
+        let dropped = include_str!("dropped_files.rs");
         for (source, command, asks) in [
             (lib, "async fn terminal_input(", "may_be_written("),
             (lib, "async fn resize_terminal(", "refuse_locked("),
             (lib, "async fn open_local_terminal(", "ensure_unlocked("),
             (lib, "fn vault_set_idle_lock_secs(", "refuse_locked("),
+            (files, "async fn find_files(", "refuse_locked("),
+            (files, "async fn open_file(", "refuse_locked("),
+            (dropped, "async fn read_dropped_file(", "refuse_locked("),
             (native, "fn native_terminal_focus(", "refuse_locked("),
             (native, "fn native_terminal_paste(", "refuse_locked("),
             (

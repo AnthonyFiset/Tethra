@@ -17,10 +17,14 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use serde::Serialize;
+use tauri::State;
 use ts_rs::TS;
+
+use crate::{AppState, session_cmds::refuse_locked};
 
 /// What is looked up at once at most. The page asks for the line under the
 /// pointer, or, for the keyboard, for the lines on the screen.
@@ -28,6 +32,11 @@ const MOST: usize = 512;
 
 /// The longest path that macOS takes.
 const LONGEST: usize = 1024;
+
+/// How many questions wait for a disk at once. One whose server has gone
+/// answers none of them, and every one holds a thread that all of the app
+/// takes its threads from.
+const WAITING: usize = 8;
 
 /// How much of a file is read to tell whether it is text.
 const LOOK: u64 = 8 * 1024;
@@ -141,18 +150,44 @@ fn offered(folders: &[PathBuf]) -> Vec<&'static str> {
 /// is looked up in `folder`, where the command ran, and then at the top of the
 /// repository around it, from where git and compilers count.
 #[tauri::command]
-pub async fn find_files(paths: Vec<String>, folder: Option<String>) -> Vec<Option<FoundFileDto>> {
+pub async fn find_files(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    folder: Option<String>,
+) -> Result<Vec<Option<FoundFileDto>>, String> {
+    refuse_locked(&state.manager)?;
+    let none = vec![None; paths.len()];
     if !cfg!(target_os = "macos") {
-        return vec![None; paths.len()];
+        return Ok(none);
     }
-    let count = paths.len();
+    static QUESTIONS: AtomicUsize = AtomicUsize::new(0);
+    let Some(place) = Waiting::among(&QUESTIONS) else {
+        return Ok(none);
+    };
     // A disk that is slow to answer holds up nothing else.
-    tauri::async_runtime::spawn_blocking(move || {
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        let _place = place;
         let home = home();
         find(&paths, folder.as_deref().map(Path::new), home.as_deref())
-    })
-    .await
-    .unwrap_or_else(|_| vec![None; count])
+    });
+    Ok(found.await.unwrap_or(none))
+}
+
+/// The place of a question among those that wait, until it is dropped.
+struct Waiting(&'static AtomicUsize);
+
+impl Waiting {
+    /// None when there are enough already.
+    fn among(all: &'static AtomicUsize) -> Option<Self> {
+        let place = Self(all);
+        (all.fetch_add(1, Ordering::Relaxed) < WAITING).then_some(place)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 fn find(paths: &[String], folder: Option<&Path>, home: Option<&Path>) -> Vec<Option<FoundFileDto>> {
@@ -212,9 +247,12 @@ fn is_ours(path: &Path) -> bool {
         } else {
             below
         };
-    !below
-        .first()
-        .is_some_and(|first| ["net", "network", "home", ".."].contains(&first.as_str()))
+    // What begins with a dot there is the system's: `/.nofollow/home` and
+    // `/.resolve/1/home` are other names of `/home`, and `/.vol` has a number
+    // for every folder.
+    !below.first().is_some_and(|first| {
+        first.starts_with('.') || ["net", "network", "home"].contains(&first.as_str())
+    })
 }
 
 /// `path` without the links in it. Each is followed here and not by the
@@ -259,8 +297,13 @@ fn look(path: &Path) -> Option<FoundFileDto> {
     if !found.is_file() && !found.is_dir() {
         return None;
     }
+    let path = real.to_str()?;
+    // A link can lead to a name that would be two lines, shown or copied.
+    if path.chars().any(char::is_control) {
+        return None;
+    }
     Some(FoundFileDto {
-        path: real.to_str()?.to_owned(),
+        path: path.to_owned(),
         folder: found.is_dir(),
         formatted: found.is_file() && has_extension(&real, &FORMATTED),
     })
@@ -271,11 +314,13 @@ fn look(path: &Path) -> Option<FoundFileDto> {
 /// is what `editor` says. An editor that is gone gives way to the one of macOS.
 #[tauri::command]
 pub async fn open_file(
+    state: State<'_, AppState>,
     path: String,
     line: Option<u32>,
     column: Option<u32>,
     editor: String,
 ) -> Result<(), String> {
+    refuse_locked(&state.manager)?;
     if !cfg!(target_os = "macos") {
         return Err("files are opened on macOS only".into());
     }
@@ -324,7 +369,11 @@ fn opener(
     let Some(program) = installed.filter(|_| !has_extension(path, &["code-workspace"])) else {
         return Ok(mac(if found.formatted { "-R" } else { "-t" }));
     };
-    let Some((line, column)) = place else {
+    // With a line, these editors take every number between colons out of the
+    // name: `x.code-workspace:1` would be opened as a workspace, and `folder:1`
+    // as a folder.
+    let plain = !found.path.contains(':');
+    let Some((line, column)) = place.filter(|_| plain) else {
         return Ok((program, vec![path.into()]));
     };
     let mut at = OsString::from(path);
@@ -341,11 +390,13 @@ fn opener(
 
 /// What TextEdit opens as a document and not as text, with the pictures that
 /// it names fetched from wherever they are.
-const FORMATTED: [&str; 14] = [
+const FORMATTED: [&str; 21] = [
     "html",
     "htm",
     "shtml",
+    "shtm",
     "xhtml",
+    "xhtm",
     "xht",
     "webarchive",
     "rtf",
@@ -354,6 +405,11 @@ const FORMATTED: [&str; 14] = [
     "docx",
     "docm",
     "odt",
+    "ott",
+    "sxw",
+    "sdw",
+    "stw",
+    "dot",
     "wordml",
     "svg",
 ];
@@ -535,6 +591,10 @@ mod tests {
             lab.find("w", &["readme.txt", "share", "broken"]),
             [some("/elsewhere/secret.txt"), None, None]
         );
+        // Nor does one lead to a name that would be shown or copied as two lines.
+        lab.file("w/two\nlines.txt", b"text");
+        symlink("two\nlines.txt", lab.0.join("w/one.txt")).unwrap();
+        assert_eq!(lab.find("w", &["one.txt"]), [None]);
         symlink("round", lab.0.join("w/round")).unwrap();
         symlink("/", lab.0.join("w/top")).unwrap();
         symlink("./../w/top/etc", lab.0.join("w/etc")).unwrap();
@@ -564,6 +624,10 @@ mod tests {
             "/network/Servers/h",
             "/home/h",
             "/../net/h",
+            "/.nofollow/home/h",
+            "/.nofollow/System/Volumes/Data/home/h",
+            "/.resolve/1/home/h",
+            "/.vol/1/2/h",
             "w/x",
             "",
         ] {
@@ -587,6 +651,18 @@ mod tests {
         let found = find(&many, None, None);
         assert!(found[MOST - 1].is_some() && found[MOST].is_none());
         assert_eq!(find(&["/".repeat(LONGEST + 1)], None, None), [None]);
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_holds_a_few_questions_and_no_more() {
+        static ALL: AtomicUsize = AtomicUsize::new(0);
+        let mut waiting: Vec<_> = (0..WAITING).map(|_| Waiting::among(&ALL)).collect();
+        assert!(waiting.iter().all(Option::is_some));
+        assert!(Waiting::among(&ALL).is_none() && Waiting::among(&ALL).is_none());
+        waiting.pop();
+        assert!(Waiting::among(&ALL).is_some());
+        drop(waiting);
+        assert_eq!(ALL.load(Ordering::Relaxed), 0);
     }
 
     /// The program and its arguments, the root of the lab cut off.
@@ -637,7 +713,15 @@ mod tests {
                 format!("open | -t | /{name}")
             );
         }
-        for name in ["x.html", "x.HTM", "x.rtf", "x.webarchive", "x.svg"] {
+        for name in [
+            "x.html",
+            "x.HTM",
+            "x.shtm",
+            "x.xhtm",
+            "x.rtf",
+            "x.webarchive",
+            "x.svg",
+        ] {
             lab.file(name, b"<img src=http://example.com/x>");
             assert!(look(&lab.0.join(name)).unwrap().formatted, "{name}");
             assert_eq!(
@@ -705,6 +789,21 @@ mod tests {
             opened(&lab, name, at, Editor::Zed),
             format!("/Apps/Zed.app/Contents/MacOS/cli | /{name}:12:5")
         );
+        // A name with a number of its own: no line is given, so that nothing
+        // of the name is taken for one.
+        for name in [
+            "x.code-workspace:1",
+            "folder:7",
+            "a:5:b.ts",
+            "x.code-workspace:",
+        ] {
+            lab.file(name, b"text");
+            for editor in [Editor::Vscode, Editor::Cursor, Editor::Zed] {
+                let opened = opened(&lab, name, at, editor);
+                assert!(opened.ends_with(&format!(" | /{name}")), "{opened}");
+                assert!(!opened.contains("--goto"), "{opened}");
+            }
+        }
         // Its text is wanted, not the folders it lists.
         lab.file("x.code-workspace", b"{}");
         assert_eq!(
