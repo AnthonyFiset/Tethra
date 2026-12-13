@@ -190,6 +190,7 @@
 ### Native macOS Terminal Engine
 
 - **It looks like the other engine:** a native terminal has the theme, the light or dark mode, the contrast, and the font, weight and size from Settings, and follows them while it is open. It always had the colors of one dark theme and the system's own font.
+- **Boxes, prompts and emoji are whole:** in a native terminal heavy, double and rounded lines did not meet at the corners, the arrows and marks of prompt themes were boxed question marks, and flags, skin tones and families fell apart. Lines and prompt signs now fit the cell with any font and line height, and an emoji of several parts is one picture. Curly, dotted, dashed and double underlines look like it and have the colour the program asked for.
 - **A drawing fault no longer closes the app:** a native terminal that cannot draw stops after three failed frames and tries again when its size or font changes, while its session goes on. One such fault is gone: jumping to a search result in a pane less than 40 points tall.
 - **History survives a split:** splitting, unsplitting or moving a tab cut a native terminal's scrollback to a few hundred lines and cleared a full-screen program.
 - **A connection that is lost and made again leaves no second copy of the screen** in the scrollback of a persistent tab. Where output may be missing, a line says so.

@@ -7,6 +7,7 @@
 //! | mode 3, the column mode | nothing: the core clears the screen for it, and xterm ignores it unless its user allowed it |
 //! | the mark of a frame (mode 2026) with other modes in one sequence | the other modes, then the mark on its own: the parser takes no other form for the end of a frame |
 //! | a soft reset, `CSI ! p` | the same and what it does, spelled out: the core ignores it |
+//! | `CSI 21 m`, a double underline | the same as `CSI 4:2 m`: the parser takes 21 for the end of bold |
 //! | `CSI 3 J` inside a frame | nothing: a program that redraws would wipe the scrollback |
 //! | `CSI 2 J` inside a frame | a clear that does not push the old screen up into the scrollback |
 //! | an operating system command that is longer than any use for one | its first part, made void: the parser keeps all of it in memory |
@@ -193,6 +194,7 @@ impl Prefilter {
                     (2, None)
                 }
                 Sequence::Other { length } => (length, None),
+                Sequence::Style { given, length } => (length, double_underline(given)),
                 Sequence::SoftReset { length } => (length, Some(Cow::Borrowed(SOFT_RESET))),
                 Sequence::Erase { what, length } => (length, self.erase(what)),
                 Sequence::PrivateModes { modes, set, length } => {
@@ -273,14 +275,20 @@ impl Prefilter {
 /// them. This looks at every byte and never branches, so that the compiler
 /// makes it look at many at once.
 fn may_need_rewriting(bytes: &[u8], redraws: bool) -> bool {
-    bytes.windows(2).fold(false, |found, pair| {
-        let (byte, next) = (pair[0], pair[1]);
-        found
-            | ((byte == ESC) & (next == b']'))
+    let begins = |byte: u8, next: u8, third: u8| {
+        ((byte == ESC) & (next == b']'))
             | ((byte == b'[') & (next == b'?'))
             | ((byte == b'!') & (next == b'p'))
             | ((byte == b'J') & redraws)
-    })
+            | (((byte == b'[') | (byte == b';')) & (next == b'2') & (third == b'1'))
+    };
+    let last = match bytes {
+        [.., byte, next] => begins(*byte, *next, 0),
+        _ => false,
+    };
+    bytes
+        .windows(3)
+        .fold(last, |found, at| found | begins(at[0], at[1], at[2]))
 }
 
 /// How many bytes at the end of `bytes` begin a character whose rest has not
@@ -321,6 +329,34 @@ fn number(parameter: &[u8]) -> u16 {
 
 fn contains(modes: &[u8], mode: u16) -> bool {
     parameters(modes).any(|parameter| number(parameter) == mode)
+}
+
+/// What to give the parser instead of a sequence that sets colors and styles,
+/// if one of those is the double underline.
+fn double_underline(given: &[u8]) -> Option<Cow<'static, [u8]>> {
+    // Other numbers are far more common.
+    if !given.windows(2).any(|pair| pair == b"21") {
+        return None;
+    }
+    let mut found = false;
+    let mut styles: Vec<&[u8]> = parameters(given).collect();
+    let mut at = 0;
+    while let Some(style) = styles.get_mut(at) {
+        at += match *style {
+            b"21" => {
+                (*style, found) = (b"4:2", true);
+                1
+            }
+            // The numbers of a color follow: one of the 256, or three parts.
+            b"38" | b"48" | b"58" => match styles.get(at + 1) {
+                Some(&b"5") => 3,
+                Some(&b"2") => 5,
+                _ => 1,
+            },
+            _ => 1,
+        };
+    }
+    found.then(|| Cow::Owned([b"\x1b[", styles.join(&b';').as_slice(), b"m"].concat()))
 }
 
 /// What to give the parser instead of a sequence that sets or resets private
@@ -365,6 +401,8 @@ enum Sequence<'a> {
     },
     /// `CSI Ps J`.
     Erase { what: u16, length: usize },
+    /// `CSI Pm m`.
+    Style { given: &'a [u8], length: usize },
     /// `CSI ! p`, with or without a parameter.
     SoftReset { length: usize },
     /// `ESC ]`, the start of an operating system command.
@@ -411,6 +449,10 @@ fn read_sequence(bytes: &[u8]) -> Sequence<'_> {
         },
         [b'J', ..] if !private => Sequence::Erase {
             what: parameters(given).next().map_or(0, number),
+            length: length + 1,
+        },
+        [b'm', ..] if !private => Sequence::Style {
+            given,
             length: length + 1,
         },
         [b'!'] if !private => unfinished,
@@ -553,6 +595,11 @@ mod tests {
         b"\x1b[38;2;10;20;30m",
         b"\x1b[38:2::10:20:30m",
         b"\x1b[0;1;4m",
+        b"\x1b[121;210m",
+        b"\x1b[38;5;21m",
+        b"\x1b[1;48;2;21;21;21;4m",
+        b"\x1b[58:5:21m",
+        b"\x1b[21;1H",
         b"\x1b[2 q",
         b"\x1b[>4;2m",
         b"\x1b[!q",
@@ -588,6 +635,11 @@ mod tests {
         (b"\x1b[?2026:1h", b"\x1b[?2026h"),
         (b"\x1b[?3l", b""),
         (b"\x1b[?3;4l", b"\x1b[?4l"),
+        (b"\x1b[21m", b"\x1b[4:2m"),
+        (b"\x1b[1;21;21;31m", b"\x1b[1;4:2;4:2;31m"),
+        (b"\x1b[38;5;21;21m", b"\x1b[38;5;21;4:2m"),
+        (b"\x1b[48;2;21;21;21;21m", b"\x1b[48;2;21;21;21;4:2m"),
+        (b"\x1b[38:5:21;21m", b"\x1b[38:5:21;4:2m"),
         (b"\x1b[!p", SOFT_RESET),
         // The parser takes a parameter in it for nothing.
         (b"\x1b[0!p", SOFT_RESET),

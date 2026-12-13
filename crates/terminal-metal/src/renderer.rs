@@ -3,7 +3,8 @@
 //! Renders a complete `RenderSnapshot` in a single Metal render pass:
 //! 1. Background / selection / search / decoration / geometric block-element &
 //!    box-drawing / cursor / scrollbar quads (instanced).
-//! 2. CoreText grayscale text & Apple Color Emoji atlas quads (instanced).
+//! 2. CoreText grayscale text & Apple Color Emoji atlas quads (instanced), and
+//!    the curves and slants that the engine draws itself.
 
 // This code runs under AppKit callbacks and inside frames, where a panic is a
 // crash in someone's terminal. The lints keep panicking shortcuts out of it;
@@ -29,11 +30,12 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
-use crate::atlas::{CellMetrics, GlyphAtlas, GlyphKey};
+use crate::atlas::{CachedGlyph, CellMetrics, GlyphAtlas, GlyphKey};
 use crate::fonts::FontRequest;
 use crate::geometry::{PAD_X_PT, PAD_Y_PT, grid_for_frame, scrollbar_thumb};
+use crate::signs::{Sign, curl_height};
 use crate::theme::Rgba;
-use crate::vt::{CursorStylePref, RenderSnapshot};
+use crate::vt::{CursorStylePref, RenderCell, RenderSnapshot, Underline};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -309,7 +311,11 @@ impl MetalRenderer {
         let default_bg = snapshot.background;
         let cursor = snapshot.cursor;
 
-        for cell in &snapshot.cells {
+        // Cells before the first of these have been looked at for a picture that
+        // takes several of them, and those before the second are part of one.
+        let (mut looked, mut covered) = (0, 0);
+
+        for (at, cell) in snapshot.cells.iter().enumerate() {
             if cell.wide_spacer {
                 continue;
             }
@@ -352,24 +358,12 @@ impl MetalRenderer {
                 fg = snapshot.cursor_text;
             }
 
-            if cell.underline {
-                self.fg_quads.push(QuadInstance {
-                    pos: [x, y + m.underline_y_px],
-                    size: [span_w, m.underline_thickness_px],
-                    color: fg.to_array(),
-                });
-            } else if cell.double_underline {
-                let t = m.underline_thickness_px;
-                self.fg_quads.push(QuadInstance {
-                    pos: [x, y + (m.underline_y_px - t).max(0.0)],
-                    size: [span_w, t],
-                    color: fg.to_array(),
-                });
-                self.fg_quads.push(QuadInstance {
-                    pos: [x, y + (m.underline_y_px + t).min(m.height_px - t)],
-                    size: [span_w, t],
-                    color: fg.to_array(),
-                });
+            if cell.underline != Underline::None {
+                let color = match cell.underline_color {
+                    Some([r, g, b]) => Rgba::from_rgb(r, g, b),
+                    None => fg,
+                };
+                self.underline(cell.underline, (x, y), (cell.col, span_w), color);
             }
             if cell.strikeout {
                 self.fg_quads.push(QuadInstance {
@@ -384,45 +378,110 @@ impl MetalRenderer {
                 continue;
             }
 
-            if cell.zerowidth.is_none()
-                && emit_geometric_glyph(
-                    cell.ch,
-                    x,
-                    y,
-                    span_w,
-                    m.height_px,
-                    m.scale,
-                    fg,
-                    &mut self.fg_quads,
-                )
-            {
+            if at < covered {
                 continue;
             }
-
-            let mut text = String::with_capacity(4);
-            text.push(cell.ch);
-            if let Some(ref zw) = cell.zerowidth {
-                for &c in zw {
-                    text.push(c);
+            if at >= looked && cell.ch >= FIRST_JOINED {
+                let picture = joined(&snapshot.cells, at, &mut self.atlas);
+                looked = picture.end;
+                if let Some(glyph) = picture.glyph {
+                    covered = picture.end;
+                    self.glyphs.push(instance(&glyph, x, y, fg));
+                    continue;
                 }
             }
-            let key = GlyphKey {
-                text,
-                bold: cell.bold,
-                italic: cell.italic,
-                wide: cell.wide,
+
+            let key = match self.atlas.signs.get(cell.ch) {
+                Some(Sign::Rects(rects)) => {
+                    self.fg_quads.extend(rects.iter().map(|rect| QuadInstance {
+                        pos: [x + rect.x, y + rect.y],
+                        size: [rect.width, rect.height],
+                        color: [fg.r, fg.g, fg.b, fg.a * rect.share],
+                    }));
+                    continue;
+                }
+                Some(Sign::Picture) => GlyphKey::Sign(cell.ch),
+                None => match &cell.zerowidth {
+                    None => GlyphKey::Char {
+                        ch: cell.ch,
+                        bold: cell.bold,
+                        italic: cell.italic,
+                        wide: cell.wide,
+                    },
+                    Some(marks) => GlyphKey::Text {
+                        text: std::iter::once(&cell.ch).chain(marks).collect(),
+                        bold: cell.bold,
+                        italic: cell.italic,
+                        wide: cell.wide,
+                    },
+                },
             };
             let cached = self.atlas.get_or_rasterize(&key);
             if !cached.empty {
-                self.glyphs.push(GlyphInstance {
-                    pos: [x + cached.offset_x, y + cached.offset_y],
-                    size: [cached.width_px, cached.height_px],
-                    uv: cached.uv,
-                    color: fg.to_array(),
-                    is_color: u32::from(cached.is_color),
-                    _pad: [0; 3],
-                });
+                self.glyphs.push(instance(&cached, x, y, fg));
             }
+        }
+    }
+
+    /// The line under a character that begins in column `col` and is `width`
+    /// wide. It stays in the cell, and below the baseline as far as there is
+    /// room.
+    fn underline(
+        &mut self,
+        style: Underline,
+        (x, y): (f32, f32),
+        (col, width): (u16, f32),
+        color: Rgba,
+    ) {
+        let m = self.atlas.metrics;
+        let t = m.underline_thickness_px;
+        let baseline = m.height_px - m.descent_px;
+        let top = |height: f32| {
+            let top = (m.underline_y_px - t).max(baseline + t);
+            y + top.min(m.height_px - height).max(0.0)
+        };
+        let color_of = color.to_array();
+        let mut rect = |from: f32, width: f32, y: f32| {
+            self.fg_quads.push(QuadInstance {
+                pos: [x + from, y],
+                size: [width, t],
+                color: color_of,
+            });
+        };
+        // How long a dot or a dash is. The gaps are as long.
+        let part = match style {
+            Underline::None => return,
+            Underline::Single => return rect(0.0, width, y + m.underline_y_px),
+            Underline::Double => {
+                let top = top(t * 3.0);
+                rect(0.0, width, top);
+                rect(0.0, width, top + t * 2.0);
+                return;
+            }
+            Underline::Curly => {
+                let top = top(curl_height(t as u32) as f32);
+                let wave = self.atlas.get_or_rasterize(&GlyphKey::Curl);
+                if !wave.empty {
+                    let cells = (width / m.width_px) as u32;
+                    self.glyphs.extend(
+                        (0..cells).map(|n| instance(&wave, x + n as f32 * m.width_px, top, color)),
+                    );
+                }
+                return;
+            }
+            Underline::Dotted => t,
+            Underline::Dashed => t * 2.0,
+        };
+        // Counted from the first column of the row, so that the step is the
+        // same over all cells whatever their width.
+        let step = part * 2.0;
+        let mut at = -(f32::from(col) * m.width_px).rem_euclid(step);
+        while at < width {
+            let (from, to) = (at.max(0.0), (at + part).min(width));
+            if from < to {
+                rect(from, to - from, y + m.underline_y_px);
+            }
+            at += step;
         }
     }
 
@@ -752,147 +811,90 @@ fn build_pipeline(
         .map_err(|e| format!("failed to build Metal pipeline {vert_name}: {e}"))
 }
 
-/// Draw Block Elements (`U+2580..=U+259F`) and straight Box Drawing
-/// (`U+2500..=U+254B`, `═`, `║`) as exact pixel-snapped quads so TUI art
-/// (Claude Code's banner, borders, dividers, progress bars) never bands.
-#[allow(clippy::too_many_arguments)]
-fn emit_geometric_glyph(
-    ch: char,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    fg: Rgba,
-    out: &mut Vec<QuadInstance>,
-) -> bool {
-    let c = fg.to_array();
-    let mut rect = |rx: f32, ry: f32, rw: f32, rh: f32, color: [f32; 4]| {
-        out.push(QuadInstance {
-            pos: [x + rx, y + ry],
-            size: [rw, rh],
-            color,
-        });
+fn instance(glyph: &CachedGlyph, x: f32, y: f32, color: Rgba) -> GlyphInstance {
+    GlyphInstance {
+        pos: [x + glyph.offset_x, y + glyph.offset_y],
+        size: [glyph.width_px, glyph.height_px],
+        uv: glyph.uv,
+        color: color.to_array(),
+        is_color: u32::from(glyph.is_color),
+        _pad: [0; 3],
+    }
+}
+
+/// No picture of several cells begins with a character below this one.
+const FIRST_JOINED: char = '\u{203c}';
+const JOINER: char = '\u{200d}';
+/// The longest that Unicode lists has seven parts. Every length is tried, so
+/// there has to be an end to it.
+const MOST_JOINED: usize = 10;
+
+fn is_flag_letter(ch: char) -> bool {
+    matches!(ch, '\u{1f1e6}'..='\u{1f1ff}')
+}
+
+fn is_skin_tone(ch: char) -> bool {
+    matches!(ch, '\u{1f3fb}'..='\u{1f3ff}')
+}
+
+struct Joined {
+    glyph: Option<CachedGlyph>,
+    /// The cell after those that were looked at.
+    end: usize,
+}
+
+/// The picture that begins in the cell `at` and goes on in those beside it: a
+/// flag, an emoji with a skin tone, or several that are joined. The grid has
+/// each part in cells of its own.
+fn joined(cells: &[RenderCell], at: usize, atlas: &mut GlyphAtlas) -> Joined {
+    let after = |at: usize| at + 1 + usize::from(cells.get(at + 1).is_some_and(|c| c.wide_spacer));
+    // The cell beside `cells[at]`, if it belongs to the same picture.
+    let more = |at: usize, flag: bool| {
+        let (cell, next) = (&cells[at], cells.get(after(at))?);
+        let beside = next.row == cell.row && next.col == cell.col + 1 + u16::from(cell.wide);
+        let marks = cell.zerowidth.as_deref().unwrap_or_default();
+        let belongs = if flag {
+            is_flag_letter(next.ch)
+        } else {
+            (marks.last() == Some(&JOINER) && next.ch != ' ')
+                || (is_skin_tone(next.ch) && !is_skin_tone(cell.ch))
+        };
+        (beside && belongs).then_some(after(at))
+    };
+    let mut text = String::new();
+    let mut add = |at: usize| {
+        text.push(cells[at].ch);
+        text.extend(cells[at].zerowidth.iter().flatten());
+        text.len()
     };
 
-    // Block Elements U+2580..=U+259F (full cell coverage, zero gaps).
-    match ch {
-        '▀' => rect(0.0, 0.0, w, (h * 0.5).round(), c),
-        '▁' => {
-            let bh = (h * 0.125).round().max(1.0);
-            rect(0.0, h - bh, w, bh, c);
+    // How long the text is with each further part, and the cell after that.
+    let mut ends = Vec::new();
+    let flag = is_flag_letter(cells[at].ch);
+    let mut last = at;
+    while ends.len() + 1 < if flag { 2 } else { MOST_JOINED }
+        && let Some(part) = more(last, flag)
+    {
+        if last == at {
+            add(at);
         }
-        '▂' => {
-            let bh = (h * 0.25).round().max(1.0);
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▃' => {
-            let bh = (h * 0.375).round().max(1.0);
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▄' => {
-            let bh = (h * 0.5).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▅' => {
-            let bh = (h * 0.625).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▆' => {
-            let bh = (h * 0.75).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▇' => {
-            let bh = (h * 0.875).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '█' => rect(0.0, 0.0, w, h, c),
-        '▉' => rect(0.0, 0.0, (w * 0.875).round(), h, c),
-        '▊' => rect(0.0, 0.0, (w * 0.75).round(), h, c),
-        '▋' => rect(0.0, 0.0, (w * 0.625).round(), h, c),
-        '▌' => rect(0.0, 0.0, (w * 0.5).round(), h, c),
-        '▍' => rect(0.0, 0.0, (w * 0.375).round(), h, c),
-        '▎' => rect(0.0, 0.0, (w * 0.25).round().max(1.0), h, c),
-        '▏' => rect(0.0, 0.0, (w * 0.125).round().max(1.0), h, c),
-        '▐' => {
-            let bw = (w * 0.5).round();
-            rect(w - bw, 0.0, bw, h, c);
-        }
-        '░' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.25]),
-        '▒' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.50]),
-        '▓' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.75]),
-        '▔' => rect(0.0, 0.0, w, (h * 0.125).round().max(1.0), c),
-        '▕' => {
-            let bw = (w * 0.125).round().max(1.0);
-            rect(w - bw, 0.0, bw, h, c);
-        }
-        // Quadrants (heavily used by Claude Code / Codex / figlet logos).
-        '▖' | '▗' | '▘' | '▙' | '▚' | '▛' | '▜' | '▝' | '▞' | '▟' => {
-            let hw = (w * 0.5).round();
-            let hh = (h * 0.5).round();
-            let (tl, tr, bl, br) = match ch {
-                '▖' => (false, false, true, false),
-                '▗' => (false, false, false, true),
-                '▘' => (true, false, false, false),
-                '▙' => (true, false, true, true),
-                '▚' => (true, false, false, true),
-                '▛' => (true, true, true, false),
-                '▜' => (true, true, false, true),
-                '▝' => (false, true, false, false),
-                '▞' => (false, true, true, false),
-                '▟' => (false, true, true, true),
-                _ => return false,
-            };
-            if tl {
-                rect(0.0, 0.0, hw, hh, c);
-            }
-            if tr {
-                rect(hw, 0.0, w - hw, hh, c);
-            }
-            if bl {
-                rect(0.0, hh, hw, h - hh, c);
-            }
-            if br {
-                rect(hw, hh, w - hw, h - hh, c);
-            }
-        }
-        // Common straight Box Drawing lines (crisp zero-gap borders & dividers).
-        '─' | '━' | '│' | '┃' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' =>
-        {
-            let thick = matches!(ch, '━' | '┃');
-            let t = ((if thick { 2.0 } else { 1.0 }) * scale).round().max(1.0);
-            let mx = ((w - t) * 0.5).round();
-            let my = ((h - t) * 0.5).round();
-            let (left, right, up, down) = match ch {
-                '─' | '━' => (true, true, false, false),
-                '│' | '┃' => (false, false, true, true),
-                '┌' => (false, true, false, true),
-                '┐' => (true, false, false, true),
-                '└' => (false, true, true, false),
-                '┘' => (true, false, true, false),
-                '├' => (false, true, true, true),
-                '┤' => (true, false, true, true),
-                '┬' => (true, true, false, true),
-                '┴' => (true, true, true, false),
-                '┼' => (true, true, true, true),
-                _ => return false,
-            };
-            if left {
-                rect(0.0, my, mx + t, t, c);
-            }
-            if right {
-                rect(mx, my, w - mx, t, c);
-            }
-            if up {
-                rect(mx, 0.0, t, my + t, c);
-            }
-            if down {
-                rect(mx, my, t, h - my, c);
-            }
-        }
-        _ => return false,
+        ends.push((add(part), after(part)));
+        last = part;
     }
-    true
+    // What the font has no picture for may begin with something it has.
+    for &(length, end) in ends.iter().rev() {
+        text.truncate(length);
+        let glyph = atlas.get_or_rasterize(&GlyphKey::Joined(text.clone()));
+        if !glyph.empty {
+            let glyph = Some(glyph);
+            return Joined { glyph, end };
+        }
+    }
+    Joined {
+        glyph: None,
+        // Flags are counted in pairs, also where two letters are none.
+        end: if flag { after(last) } else { at + 1 },
+    }
 }
 
 #[cfg(test)]
@@ -900,7 +902,7 @@ fn emit_geometric_glyph(
 mod tests {
     use super::*;
     use crate::theme::{Contrast, TerminalPalette};
-    use crate::vt::{RenderCell, RenderCursor, TerminalEngine};
+    use crate::vt::{RenderCursor, TerminalEngine};
     use objc2_metal::{
         MTLOrigin, MTLRegion, MTLSize, MTLStorageMode, MTLTextureDescriptor, MTLTextureUsage,
     };
@@ -1229,8 +1231,8 @@ mod tests {
             bg,
             bold: false,
             italic: false,
-            underline: false,
-            double_underline: false,
+            underline: Underline::None,
+            underline_color: None,
             strikeout: false,
             wide: false,
             wide_spacer: false,
@@ -1728,7 +1730,7 @@ mod tests {
             ("漢", false, false, true, false),
             ("🚀", false, false, true, true),
         ] {
-            let g = renderer.atlas.get_or_rasterize(&GlyphKey {
+            let g = renderer.atlas.get_or_rasterize(&GlyphKey::Text {
                 text: text.into(),
                 bold,
                 italic,
@@ -1746,12 +1748,605 @@ mod tests {
             2.0,
         )
         .expect("SF Mono MetalRenderer");
-        let sf_g = sf.atlas.get_or_rasterize(&GlyphKey {
+        let sf_g = sf.atlas.get_or_rasterize(&GlyphKey::Text {
             text: "A".into(),
             bold: false,
             italic: false,
             wide: false,
         });
         assert!(!sf_g.empty);
+    }
+
+    /// What is in a cell and in half a cell around it, as the share of the
+    /// text's color in each pixel. The text has to be white on black.
+    struct Seen {
+        rows: Vec<Vec<u8>>,
+        left: usize,
+        top: usize,
+        width: usize,
+        height: usize,
+    }
+
+    impl Seen {
+        /// The pixel of the cell in this column and row.
+        fn at(&self, x: usize, y: usize) -> u8 {
+            self.rows[self.top + y][self.left + x]
+        }
+
+        fn column(&self, x: usize) -> Vec<u8> {
+            (0..self.height).map(|y| self.at(x, y)).collect()
+        }
+
+        fn row(&self, y: usize) -> Vec<u8> {
+            (0..self.width).map(|x| self.at(x, y)).collect()
+        }
+
+        fn stays_in_its_cell(&self) -> bool {
+            let (right, bottom) = (self.left + self.width, self.top + self.height);
+            let mut outside = self.rows.iter().enumerate().flat_map(|(y, row)| {
+                row.iter().enumerate().filter_map(move |(x, &ink)| {
+                    let within = (self.left..right).contains(&x) && (self.top..bottom).contains(&y);
+                    (!within).then_some(ink)
+                })
+            });
+            outside.all(|ink| ink == 0)
+        }
+
+        /// How many pieces the ink is in. Pixels that touch at a corner only
+        /// are in two.
+        fn pieces(&self) -> usize {
+            let mut left: Vec<Vec<bool>> = (0..self.height)
+                .map(|y| self.row(y).iter().map(|&ink| ink > 40).collect())
+                .collect();
+            let mut pieces = 0;
+            for start in 0..self.width * self.height {
+                let mut next = vec![(start % self.width, start / self.width)];
+                pieces += usize::from(left[next[0].1][next[0].0]);
+                while let Some((x, y)) = next.pop() {
+                    if x < self.width && y < self.height && std::mem::take(&mut left[y][x]) {
+                        let before = (x.wrapping_sub(1), y.wrapping_sub(1));
+                        next.extend([(x + 1, y), (before.0, y), (x, y + 1), (x, before.1)]);
+                    }
+                }
+            }
+            pieces
+        }
+    }
+
+    /// Draws each of the characters on its own, far from the others.
+    fn see(r: &mut MetalRenderer, chars: impl IntoIterator<Item = char>) -> Vec<(char, Seen)> {
+        let mut spread = Spread::new(chars);
+        spread.per_row = 16;
+        let mut snap = spread.snapshot(0..spread.glyphs.len());
+        snap.background = Rgba::from_rgb(0, 0, 0);
+        for cell in &mut snap.cells {
+            (cell.wide, cell.bg) = (false, snap.background);
+        }
+        let m = r.metrics();
+        let (w, h) = spread.size(&m);
+        // A row of cells is free below the last one.
+        let h = h + m.height_px as u32;
+        let px = render_offscreen(r, &snap, w, h);
+        let (width, height) = (m.width_px as usize, m.height_px as usize);
+        let pad = |pt: f32| (pt * m.scale).round() as usize;
+        let seen = |cell: &RenderCell| {
+            let x = pad(PAD_X_PT) + usize::from(cell.col) * width;
+            let y = pad(PAD_Y_PT) + usize::from(cell.row) * height;
+            let (x0, y0) = (x.saturating_sub(width / 2), y.saturating_sub(height / 2));
+            let rows = (y0..y + height + height / 2).map(|y| {
+                let of = |x: usize| px[(y * w as usize + x) * 4];
+                (x0..x + width + width / 2).map(of).collect()
+            });
+            Seen {
+                rows: rows.collect(),
+                left: x - x0,
+                top: y - y0,
+                width,
+                height,
+            }
+        };
+        snap.cells
+            .iter()
+            .map(|cell| (cell.ch, seen(cell)))
+            .collect()
+    }
+
+    /// Cells of an odd and of an even width at each scale, in rows as high as
+    /// the text and higher.
+    fn cells_of_many_sizes() -> Option<Vec<(String, MetalRenderer)>> {
+        let mut all = Vec::new();
+        for scale in [1.0, 2.0] {
+            let mut odd = [false; 2];
+            for size_pt in [12.5, 13.5] {
+                for line_height in [1.0, 1.4] {
+                    let mut r = test_renderer(size_pt, scale)?;
+                    let font = FontRequest {
+                        line_height,
+                        ..font(size_pt)
+                    };
+                    r.update_font(&font, scale);
+                    let m = r.metrics();
+                    odd[m.width_px as usize % 2] = true;
+                    let name = format!("{}x{} at {scale}x", m.width_px, m.height_px);
+                    all.push((name, r));
+                }
+            }
+            assert_eq!(odd, [true; 2], "an odd and an even width at {scale}x");
+        }
+        Some(all)
+    }
+
+    /// Every line that leaves a cell is where the straight one of its weight
+    /// is, so that it goes on in the next cell whatever stands there, and what
+    /// meets in a cell hangs together.
+    #[test]
+    fn lines_go_on_from_cell_to_cell_and_meet() {
+        const NONE: usize = 0;
+        const LIGHT: usize = 1;
+        const DOUBLE: usize = 3;
+        let Some(sizes) = cells_of_many_sizes() else {
+            return;
+        };
+        for (size, mut r) in sizes {
+            let seen = see(&mut r, '\u{2500}'..='\u{257f}');
+            let get = |ch: char| &seen.iter().find(|(of, _)| *of == ch).unwrap().1;
+            let blank = vec![0u8; get('─').height];
+            let rows = [
+                blank,
+                get('─').column(0),
+                get('━').column(0),
+                get('═').column(0),
+            ];
+            let blank = vec![0u8; get('─').width];
+            let columns = [blank, get('│').row(0), get('┃').row(0), get('║').row(0)];
+            let band = |line: &[u8]| {
+                let from = line.iter().position(|&ink| ink > 0).unwrap();
+                from..line.len() - line.iter().rev().position(|&ink| ink > 0).unwrap()
+            };
+            let t = r.metrics().scale as usize;
+            for line in [&rows, &columns] {
+                assert!(line.iter().flatten().all(|&ink| ink == 0 || ink == 255));
+                let inked = |n: usize| line[n].iter().filter(|&&ink| ink > 0).count();
+                assert_eq!([inked(1), inked(2), inked(3)], [t, t * 2, t * 2], "{size}");
+                let [light, heavy, double] = [1, 2, 3].map(|n| band(&line[n]));
+                assert_eq!(double, light.start - t..light.end + t, "{size}");
+                assert!(
+                    heavy.start <= light.start && light.end <= heavy.end,
+                    "{size}"
+                );
+            }
+
+            for (ch, seen) in &seen {
+                let what = format!("{ch} in {size}");
+                assert!(seen.stays_in_its_cell(), "{what}");
+                let (right, bottom) = (seen.width - 1, seen.height - 1);
+                let arms = match ch {
+                    '\u{256d}' => [NONE, LIGHT, LIGHT, NONE],
+                    '\u{256e}' => [NONE, NONE, LIGHT, LIGHT],
+                    '\u{256f}' => [LIGHT, NONE, NONE, LIGHT],
+                    '\u{2570}' => [LIGHT, LIGHT, NONE, NONE],
+                    '\u{2571}'..='\u{2573}' => {
+                        // From corner to corner, and nowhere else at the edge.
+                        assert_eq!(seen.pieces(), 1, "{what}");
+                        let middle = seen.row(bottom / 2);
+                        assert!(
+                            middle[right / 2].max(middle[right.div_ceil(2)]) > 120,
+                            "{what}"
+                        );
+                        for (edge, far) in [(seen.row(0), 3), (seen.column(0), 5)] {
+                            let inner = &edge[t * far..edge.len() - t * far];
+                            assert!(inner.iter().all(|&ink| ink == 0), "{what}");
+                        }
+                        continue;
+                    }
+                    _ => match crate::signs::arms_of(*ch) {
+                        Some(arms) => arms.map(usize::from),
+                        None => {
+                            dashes_are_even(seen, *ch, &rows, &columns, &what);
+                            continue;
+                        }
+                    },
+                };
+                let edges = [
+                    seen.row(0),
+                    seen.column(right),
+                    seen.row(bottom),
+                    seen.column(0),
+                ];
+                let [up, right_arm, down, left] = arms;
+                assert_eq!(edges[0], columns[up], "up, {what}");
+                assert_eq!(edges[1], rows[right_arm], "right, {what}");
+                assert_eq!(edges[2], columns[down], "down, {what}");
+                assert_eq!(edges[3], rows[left], "left, {what}");
+
+                let doubles = arms.iter().filter(|&&arm| arm == DOUBLE).count();
+                let lights = arms.iter().filter(|&&arm| arm == LIGHT).count();
+                let passes =
+                    (up == DOUBLE && down == DOUBLE) || (left == DOUBLE && right_arm == DOUBLE);
+                let pieces = match (doubles, lights) {
+                    (0, _) => 1,
+                    (_, 0) => doubles,
+                    (_, 1) if passes => 2,
+                    _ => 1,
+                };
+                assert_eq!(seen.pieces(), pieces, "{what}");
+                if matches!(ch, '\u{256d}'..='\u{2570}') {
+                    continue;
+                }
+
+                // Up to where they meet the lines are straight.
+                let (middle_x, middle_y) = (band(&columns[DOUBLE]), band(&rows[DOUBLE]));
+                for y in 0..seen.height {
+                    if y < middle_y.start {
+                        assert_eq!(seen.row(y), edges[0], "row {y}, {what}");
+                    } else if y >= middle_y.end {
+                        assert_eq!(seen.row(y), edges[2], "row {y}, {what}");
+                    }
+                }
+                for x in 0..seen.width {
+                    if x < middle_x.start {
+                        assert_eq!(seen.column(x), edges[3], "column {x}, {what}");
+                    } else if x >= middle_x.end {
+                        assert_eq!(seen.column(x), edges[1], "column {x}, {what}");
+                    }
+                }
+                if up.max(down) == NONE || left.max(right_arm) == NONE {
+                    continue;
+                }
+                // There a corner is filled, and no line goes on beyond it.
+                let (across, along) = (
+                    band(&columns[up.max(down)]),
+                    band(&rows[left.max(right_arm)]),
+                );
+                for (x, y) in middle_y
+                    .clone()
+                    .flat_map(|y| middle_x.clone().map(move |x| (x, y)))
+                {
+                    let ink = seen.at(x, y) > 0;
+                    if doubles == 0 && across.contains(&x) && along.contains(&y) {
+                        assert!(ink, "a hole at {x}, {y}, {what}");
+                    }
+                    let tail = (up == NONE && y < along.start)
+                        || (down == NONE && y >= along.end)
+                        || (left == NONE && x < across.start)
+                        || (right_arm == NONE && x >= across.end);
+                    assert!(!(ink && tail), "a tail at {x}, {y}, {what}");
+                }
+            }
+        }
+    }
+
+    fn dashes_are_even(seen: &Seen, ch: char, rows: &[Vec<u8>], columns: &[Vec<u8>], what: &str) {
+        let n = ch as usize;
+        // Light and heavy take turns, and two level ones come before two
+        // upright ones.
+        let weight = 1 + n % 2;
+        let upright = n % 4 >= 2;
+        let count = match ch {
+            '\u{2504}'..='\u{2507}' => 3,
+            '\u{2508}'..='\u{250b}' => 4,
+            _ => 2,
+        };
+        let length = if upright { seen.height } else { seen.width };
+        let across = |at: usize| {
+            if upright {
+                seen.row(at)
+            } else {
+                seen.column(at)
+            }
+        };
+        let solid = if upright {
+            &columns[weight]
+        } else {
+            &rows[weight]
+        };
+        let inked: Vec<bool> = (0..length)
+            .map(|at| {
+                let here = across(at);
+                let ink = here.contains(&255);
+                assert!(!ink || here == *solid, "{what}");
+                ink
+            })
+            .collect();
+        // Two cells of it, one behind the other.
+        let twice = [inked.as_slice(), &inked].concat();
+        let runs = twice.chunk_by(|a, b| a == b);
+        let (dashes, gaps): (Vec<&[bool]>, _) = runs.partition(|run| run[0]);
+        let lengths = |runs: &[&[bool]], skip: usize| {
+            let inner = runs.iter().skip(skip).rev().skip(skip);
+            let lengths: Vec<usize> = inner.map(|run| run.len()).collect();
+            *lengths.iter().min().unwrap()..=*lengths.iter().max().unwrap()
+        };
+        if length >= count * 3 {
+            assert_eq!(dashes.len(), count * 2, "{what}");
+            assert!(
+                !inked[0] && !inked[length - 1],
+                "a gap at both ends, {what}"
+            );
+        }
+        let gaps = lengths(&gaps, 1);
+        assert_eq!(gaps.start(), gaps.end(), "one gap like the other, {what}");
+        let dashes = lengths(&dashes, 1);
+        assert!(dashes.end() - dashes.start() <= 1, "{what}");
+    }
+
+    /// Blocks that fill a cell together do so without a seam and without
+    /// covering each other, and the signs of a prompt are there in every font.
+    #[test]
+    fn blocks_and_separators_fill_the_cell() {
+        let Some(sizes) = cells_of_many_sizes() else {
+            return;
+        };
+        for (size, mut r) in sizes {
+            for family in ["", "Menlo"] {
+                let m = r.metrics();
+                let font = FontRequest {
+                    family: family.into(),
+                    line_height: if m.height_pt > 20.0 { 1.4 } else { 1.0 },
+                    ..font(12.5)
+                };
+                r.update_font(&font, m.scale);
+                let signs = ('\u{2580}'..='\u{259f}')
+                    .chain('\u{e0a0}'..='\u{e0a3}')
+                    .chain('\u{e0b0}'..='\u{e0b7}');
+                let seen = see(&mut r, signs);
+                let get = |ch: char| &seen.iter().find(|(of, _)| *of == ch).unwrap().1;
+                let all = |seen: &Seen| {
+                    (0..seen.height)
+                        .flat_map(|y| seen.row(y))
+                        .collect::<Vec<_>>()
+                };
+                for (ch, seen) in &seen {
+                    let what = format!("{ch:?} in {family:?} {size}");
+                    assert!(seen.stays_in_its_cell(), "{what}");
+                    assert!(all(seen).iter().any(|&ink| ink > 60), "{what}");
+                }
+                for (one, other) in ["▀▄", "▌▐", "▘▟", "▝▙", "▖▜", "▗▛", "▚▞"]
+                    .map(|pair| (pair.chars().next().unwrap(), pair.chars().last().unwrap()))
+                {
+                    let both = all(get(one)).into_iter().zip(all(get(other)));
+                    let filled = both.map(|(a, b)| u16::from(a) + u16::from(b));
+                    assert!(filled.min() == Some(255), "{one}{other} {size}");
+                    let both = all(get(one)).into_iter().zip(all(get(other)));
+                    assert!(
+                        both.into_iter().all(|(a, b)| a == 0 || b == 0),
+                        "{one}{other} {size}"
+                    );
+                }
+                for ch in '\u{e0b0}'..='\u{e0b7}' {
+                    let seen = get(ch);
+                    let left = matches!(ch as u32 % 4, 2 | 3);
+                    let towards = |x: usize| if left { seen.width - 1 - x } else { x };
+                    let point = seen.column(towards(seen.width - 1));
+                    assert!(point[seen.height / 2] > 100, "{ch:?} {size}");
+                    if (ch as u32).is_multiple_of(2) {
+                        // The flat side is closed, but for the soft corners.
+                        let flat = seen.column(towards(0));
+                        let inner = &flat[2..seen.height - 2];
+                        assert!(inner.iter().all(|&ink| ink == 255), "{ch:?} {size}");
+                    } else {
+                        assert_eq!(seen.at(towards(0), seen.height / 2), 0, "{ch:?} {size}");
+                    }
+                    let mirror = char::from_u32(ch as u32 ^ 2).unwrap();
+                    let mut other = seen.row(seen.height / 3);
+                    other.reverse();
+                    let near = get(mirror).row(seen.height / 3);
+                    let mut both = near.iter().zip(&other);
+                    assert!(both.all(|(a, b)| a.abs_diff(*b) <= 8), "{ch:?} {size}");
+                }
+            }
+        }
+    }
+
+    /// A page of text as the engine shows it, without its cursor.
+    struct Page {
+        px: Vec<u8>,
+        width: usize,
+        m: CellMetrics,
+    }
+
+    impl Page {
+        fn of(r: &mut MetalRenderer, (cols, rows): (usize, usize), text: &str) -> Self {
+            let mut engine = TerminalEngine::new(cols, rows, 10);
+            engine.feed(b"\x1b[?25l");
+            engine.feed(text.as_bytes());
+            let m = r.metrics();
+            let w = (PAD_X_PT * 2.0 * m.scale + m.width_px * cols as f32) as u32;
+            let h = (PAD_Y_PT * 2.0 * m.scale + m.height_px * rows as f32) as u32;
+            let px = render_offscreen(r, &engine.snapshot(true, true), w, h);
+            let width = w as usize;
+            Self { px, width, m }
+        }
+
+        /// The pixels of some cells beside each other, row by row, as red,
+        /// green and blue.
+        fn cells(&self, cols: std::ops::Range<usize>, row: usize) -> Vec<Vec<[u8; 3]>> {
+            let (w, h) = (self.m.width_px as usize, self.m.height_px as usize);
+            let pad = |pt: f32| (pt * self.m.scale).round() as usize;
+            let (x, y) = (pad(PAD_X_PT) + cols.start * w, pad(PAD_Y_PT) + row * h);
+            let pixel = |x: usize, y: usize| {
+                let at = (y * self.width + x) * 4;
+                [self.px[at + 2], self.px[at + 1], self.px[at]]
+            };
+            (y..y + h)
+                .map(|y| (x..x + cols.len() * w).map(|x| pixel(x, y)).collect())
+                .collect()
+        }
+
+        fn is_blank(&self, cols: std::ops::Range<usize>, row: usize) -> bool {
+            let back = TerminalPalette::default().background.to_rgb8();
+            self.cells(cols, row).iter().flatten().all(|px| *px == back)
+        }
+    }
+
+    /// Each style looks like itself, in the color a program gave it, goes on
+    /// evenly from cell to cell, and stays below the text and in its cells.
+    #[test]
+    fn an_underline_has_its_style_and_its_color() {
+        let Some(sizes) = cells_of_many_sizes() else {
+            return;
+        };
+        let back = TerminalPalette::default().background.to_rgb8();
+        for (size, mut r) in sizes {
+            let m = r.metrics();
+            let (w, h) = (m.width_px as usize, m.height_px as usize);
+            let t = m.underline_thickness_px as usize;
+            let baseline = h - m.descent_px as usize;
+            for style in 1..=5 {
+                let what = format!("style {style}, {size}");
+                let text = format!("\r\n  \x1b[4:{style};58:2::255:0:0m        \x1b[m  ");
+                let page = Page::of(&mut r, (12, 3), &text);
+                for (cols, row) in [(0..12, 0), (0..2, 1), (10..12, 1), (0..12, 2)] {
+                    assert!(page.is_blank(cols, row), "it leaves its cells, {what}");
+                }
+                let line = page.cells(2..10, 1);
+                let inked = |px: &[u8; 3]| *px != back;
+                let rows: Vec<usize> = (0..h).filter(|y| line[*y].iter().any(inked)).collect();
+                assert!(rows[0] >= baseline, "{what}");
+                let high = if matches!(style, 2 | 3) { t * 2 } else { t };
+                assert_eq!(rows.len(), high, "{what}");
+                let column = |x: usize| rows.iter().map(|y| line[*y][x]).collect::<Vec<_>>();
+                if style == 3 {
+                    let strength = |px: &[u8; 3]| usize::from(px[0] - back[0]);
+                    for x in 0..w * 8 {
+                        let ink: usize = column(x).iter().map(strength).sum();
+                        assert!(ink > t * 150, "a gap at {x}, {what}");
+                        assert_eq!(column(x), column(x % w), "{what}");
+                        assert!(column(x).iter().all(|px| px[1] <= back[1]), "{what}");
+                    }
+                    assert!((0..w).any(|x| strength(&column(x)[0]) > 150), "{what}");
+                    assert!((0..w).any(|x| strength(&column(x)[0]) < 100), "{what}");
+                    continue;
+                }
+                let strict = rows.iter().flat_map(|y| &line[*y]);
+                assert!(
+                    strict.clone().all(|px| *px == back || *px == [255, 0, 0]),
+                    "{what}"
+                );
+                let step = match style {
+                    4 => t * 2,
+                    5 => t * 4,
+                    _ => 0,
+                };
+                // The same step from the first column of the row on.
+                for x in 0..w * 8 {
+                    let on = step == 0 || (x + 2 * w) % step < step / 2;
+                    assert_eq!(column(x).iter().all(inked), on, "at {x}, {what}");
+                }
+                if style == 2 {
+                    assert_eq!(rows[t] - rows[t - 1], t + 1, "{what}");
+                }
+            }
+            // One without a color of its own has that of the text.
+            let page = Page::of(&mut r, (4, 1), "\x1b[32;4m  \x1b[4:3m  ");
+            let green = |px: &[u8; 3]| px[1] > 80 && px[1] / 2 > px[0];
+            for cols in [0..2, 2..4] {
+                let inked = page.cells(cols, 0).concat();
+                assert!(inked.iter().any(green), "{size}");
+            }
+            // A wide character has it under both of its cells.
+            let page = Page::of(&mut r, (4, 1), "\x1b[4:3;58:2::255:0:0m漢");
+            let red = |px: &[u8; 3]| px[0] > 200 && px[1] < 60;
+            for cols in [0..1, 1..2] {
+                assert!(page.cells(cols, 0).iter().flatten().any(red), "{size}");
+            }
+        }
+    }
+
+    /// The grid has the parts of one picture in cells of their own. It is drawn
+    /// over the first two, and the others stay empty.
+    #[test]
+    fn what_is_one_picture_is_drawn_as_one() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        for (text, cells) in [
+            ("🇫🇷", 2),
+            ("👍🏽", 4),
+            ("☝🏽", 3),
+            ("👨\u{200d}👩\u{200d}👧", 6),
+            ("👩🏻\u{200d}🤝\u{200d}👨🏿", 10),
+            ("🏳\u{fe0f}\u{200d}🌈", 3),
+        ] {
+            let page = Page::of(&mut r, (16, 1), &format!("{text}|"));
+            assert!(page.is_blank(2..cells, 0), "{text}, the cells of the rest");
+            assert!(!page.is_blank(cells..cells + 1, 0), "{text}, what follows");
+            let picture = page.cells(0..2, 0);
+            let colored = |px: &&[u8; 3]| px[0].abs_diff(px[2]) > 40;
+            assert!(
+                picture.iter().flatten().filter(colored).count() > 50,
+                "{text}"
+            );
+            let first: String = text.chars().take(1).collect();
+            let first = Page::of(&mut r, (16, 1), &first);
+            assert!(
+                picture != first.cells(0..2, 0),
+                "{text} is its first part only"
+            );
+        }
+    }
+
+    /// Where the font has several pictures, each part is in its own cell as if
+    /// it stood there alone.
+    #[test]
+    fn what_is_several_pictures_stays_in_its_cells() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        // What is shown, and the same with blanks between what belongs apart.
+        for (text, apart) in [
+            ("🇽🇽", ["🇽 ", "\x1b[1C🇽"]),
+            ("🇫🇷🇫", ["🇫🇷 ", "\x1b[2C🇫"]),
+            // Counted in pairs, no flag begins at the second letter.
+            ("🇽🇫🇷", ["🇽🇫", "\x1b[2C🇷"]),
+            ("😀🏽", ["😀", "\x1b[2C🏽"]),
+            ("👍🏽\u{200d}🦄", ["👍🏽", "\x1b[4C🦄"]),
+            ("日🏽", ["日", "\x1b[2C🏽"]),
+        ] {
+            let whole = Page::of(&mut r, (12, 1), text);
+            let [first, second] = apart.map(|part| Page::of(&mut r, (12, 1), part));
+            let back = TerminalPalette::default().background.to_rgb8();
+            let drawn = [&whole, &first, &second].map(|page| page.cells(0..12, 0).concat());
+            for ((is, a), b) in drawn[0].iter().zip(&drawn[1]).zip(&drawn[2]) {
+                // Two pictures can overlap a little.
+                assert!(is == a || is == b || (*a != back && *b != back), "{text}");
+            }
+        }
+        // Two rows, or a cell between them, are not side by side.
+        let page = Page::of(&mut r, (4, 2), "\x1b[1;4H🇫🇷");
+        assert!(!page.is_blank(3..4, 0) && !page.is_blank(0..1, 1));
+    }
+
+    /// The letters of flags are in the font of the emoji and have no color
+    /// there.
+    #[test]
+    fn a_sign_without_colors_has_that_of_the_text() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        let green = TerminalPalette::default().ansi[2].to_rgb8();
+        for sign in ["🇫", "🇽🇽", "🀀", "a\u{fe0f}"] {
+            let page = Page::of(&mut r, (6, 1), &format!("\x1b[32m{sign}"));
+            let cells = page.cells(0..4, 0).concat();
+            let close = |px: &&[u8; 3]| px.iter().zip(green).all(|(a, b)| a.abs_diff(b) < 60);
+            assert!(cells.iter().filter(close).count() > 5, "{sign}");
+            let stronger = |px: &[u8; 3]| px.iter().zip(green).any(|(is, most)| *is > most.max(13));
+            assert!(!cells.iter().any(stronger), "{sign}");
+        }
+    }
+
+    /// A program can give a character as many marks as it likes, and some of
+    /// them are pictures that stand beside it.
+    #[test]
+    fn a_picture_with_many_marks_does_not_cover_the_row() {
+        let Some(mut r) = test_renderer(12.5, 2.0) else {
+            return;
+        };
+        for sign in ["🚀", "☎"] {
+            let text = format!("{sign}{}", "\u{20e3}".repeat(300));
+            let page = Page::of(&mut r, (12, 1), &text);
+            assert!(!page.is_blank(0..1, 0), "{sign}");
+            assert!(page.is_blank(3..12, 0), "{sign}");
+        }
     }
 }

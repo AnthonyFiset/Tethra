@@ -50,6 +50,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod renderer;
 #[cfg(target_os = "macos")]
+mod signs;
+#[cfg(target_os = "macos")]
 mod view;
 
 #[cfg(not(target_os = "macos"))]

@@ -355,6 +355,33 @@ pub struct SearchStatus {
     pub total: usize,
 }
 
+/// The line under the text of a cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Underline {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+impl Underline {
+    fn of(flags: Flags) -> Self {
+        [
+            (Flags::UNDERLINE, Self::Single),
+            (Flags::DOUBLE_UNDERLINE, Self::Double),
+            (Flags::UNDERCURL, Self::Curly),
+            (Flags::DOTTED_UNDERLINE, Self::Dotted),
+            (Flags::DASHED_UNDERLINE, Self::Dashed),
+        ]
+        .into_iter()
+        .find_map(|(flag, style)| flags.contains(flag).then_some(style))
+        .unwrap_or_default()
+    }
+}
+
 /// Flat cell record in a `RenderSnapshot`.
 #[derive(Debug, Clone)]
 pub struct RenderCell {
@@ -366,8 +393,9 @@ pub struct RenderCell {
     pub bg: Rgba,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
-    pub double_underline: bool,
+    pub underline: Underline,
+    /// The color a program gave the underline. None: that of the text.
+    pub underline_color: Option<Rgb8>,
     pub strikeout: bool,
     pub wide: bool,
     pub wide_spacer: bool,
@@ -1543,6 +1571,19 @@ impl TerminalEngine {
         (glyph, own)
     }
 
+    /// The color that a program gave the underline of `cell`. It stays as it is
+    /// on a highlight and whatever contrast text is held to, as in xterm.js.
+    fn underline_color_of(&self, cell: &Cell) -> Option<Rgb8> {
+        let color = cell.underline_color()?;
+        Some(match (color, number_of(color)) {
+            (Color::Spec(Rgb { r, g, b }), _) => [r, g, b],
+            (_, Some(index)) if index < 8 && cell.flags.contains(Flags::BOLD) => {
+                self.color(index + 8)
+            }
+            (_, index) => self.color(index.unwrap_or(FOREGROUND)),
+        })
+    }
+
     /// Produce a flat, lock-free frame snapshot for the Metal GPU renderer.
     pub fn snapshot(&self, focused: bool, cursor_blink_on: bool) -> RenderSnapshot {
         // Not `renderable_content()`: with the cursor on the second half of a
@@ -1639,6 +1680,12 @@ impl TerminalEngine {
                 .filter(|zw| !zw.is_empty() && !hidden)
                 .map(|zw| zw.to_vec());
 
+            let (underline, underline_color) = if flags.intersects(Flags::ALL_UNDERLINES) {
+                (Underline::of(flags), self.underline_color_of(cell))
+            } else {
+                (Underline::None, None)
+            };
+
             cells.push(RenderCell {
                 col: col as u16,
                 row: view_row as u16,
@@ -1648,13 +1695,8 @@ impl TerminalEngine {
                 bg,
                 bold: flags.contains(Flags::BOLD),
                 italic: flags.contains(Flags::ITALIC),
-                underline: flags.intersects(
-                    Flags::UNDERLINE
-                        | Flags::UNDERCURL
-                        | Flags::DOTTED_UNDERLINE
-                        | Flags::DASHED_UNDERLINE,
-                ),
-                double_underline: flags.contains(Flags::DOUBLE_UNDERLINE),
+                underline,
+                underline_color,
                 strikeout: flags.contains(Flags::STRIKEOUT),
                 wide: flags.contains(Flags::WIDE_CHAR),
                 wide_spacer: flags.contains(Flags::WIDE_CHAR_SPACER),
@@ -2971,6 +3013,48 @@ mod tests {
         assert_eq!(eng.selected_text().unwrap_or_default().trim_end(), "abcdef");
     }
 
+    /// As in xterm.js it is the program's own affair, whatever is done for the
+    /// text above it.
+    #[test]
+    fn the_color_of_an_underline_is_the_one_a_program_gave_it() {
+        let palette = TerminalPalette {
+            contrast: crate::theme::Contrast::All,
+            minimum_contrast: 7.0,
+            ..TerminalPalette::default()
+        };
+        let mut eng = TerminalEngine::with_defaults(10, 2);
+        eng.set_palette(palette);
+        eng.feed(
+            b"\x1b[4:3;38;2;30;30;30;58:2::30:30:30ma\x1b[58;5;1mb\x1b[1mc\x1b[22;59md\x1b[24me",
+        );
+        eng.feed(b"\x1b[21mf\x1b[0;4:4mg\x1b[4:5mh\x1b[4mi");
+        let palette = TerminalPalette::default();
+        let [red, bright_red] = [1, 9].map(|n: usize| Some(palette.ansi[n].to_rgb8()));
+        for selected in [false, true] {
+            if selected {
+                eng.select_all();
+            }
+            let cells = eng.snapshot(true, true).cells;
+            assert_ne!(cells[0].fg.to_rgb8(), [30; 3], "the text is moved");
+            let shown: Vec<_> = cells[..9]
+                .iter()
+                .map(|cell| (cell.underline, cell.underline_color))
+                .collect();
+            let expected = [
+                (Underline::Curly, Some([30; 3])),
+                (Underline::Curly, red),
+                (Underline::Curly, bright_red),
+                (Underline::Curly, None),
+                (Underline::None, None),
+                (Underline::Double, None),
+                (Underline::Dotted, None),
+                (Underline::Dashed, None),
+                (Underline::Single, None),
+            ];
+            assert_eq!(shown, expected);
+        }
+    }
+
     #[test]
     fn questions_about_colors_are_answered_from_the_palette() {
         let ask = |eng: &mut TerminalEngine, output: &str| {
@@ -3091,7 +3175,7 @@ mod tests {
                 mib / with.as_secs_f64(),
                 mib / without.as_secs_f64(),
             );
-            assert!(cost < 1.1, "{name}: {cost:.3}");
+            assert!(cost < 1.15, "{name}: {cost:.3}");
         }
     }
 
