@@ -195,6 +195,7 @@ struct Reach {
     calls: Mutex<Vec<Handle>>,
     terminals: Mutex<Vec<ServerTerminal>>,
     stand_ins: Mutex<Vec<(String, String)>>,
+    login_shell: std::sync::OnceLock<String>,
     files: Mutex<Option<Listing>>,
 }
 
@@ -365,6 +366,25 @@ impl TestServer {
     pub(crate) async fn stand_in(&self, needle: &str, script: &str) {
         let mut stand_ins = self.reach.stand_ins.lock().await;
         stand_ins.push((needle.to_owned(), script.to_owned()));
+    }
+
+    /// From now on commands are run by `shell`, which reads `start_up`, a file
+    /// in their home that holds `lines`. There is a tmux in that home that does
+    /// `tmux` whatever it is asked.
+    pub(crate) fn log_in_with(&self, shell: &str, start_up: &str, lines: &str, tmux: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let shell = shell.to_owned();
+        self.reach.login_shell.set(shell).expect("one login shell");
+        let home = self._home.path();
+        std::fs::write(home.join(start_up), lines).expect("a start-up file");
+        // Scripts look here too, and here first.
+        let programs = home.join(".local/bin");
+        std::fs::create_dir_all(&programs).expect("a folder");
+        let program = programs.join("tmux");
+        std::fs::write(&program, format!("#!/bin/sh\n{tmux}\n")).expect("a program");
+        let runs = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(program, runs).expect("it can be run");
     }
 
     /// From now on clients can read files: every folder holds what `listing`
@@ -857,15 +877,19 @@ impl Handler for Connection {
         let stand_in = stand_ins
             .iter()
             .rev()
-            .find(|(needle, _)| command.contains(needle));
+            // A script travels in words that end anywhere.
+            .find(|(needle, _)| command.replace("' '", "").contains(needle));
         let command = stand_in.map_or(command.clone(), |(_, script)| script.clone());
         drop(stand_ins);
+        let login_shell = self.reach.login_shell.get().cloned();
+        let login_shell = login_shell.unwrap_or_else(|| "/bin/sh".to_owned());
         tokio::spawn(async move {
             let run = async {
-                let mut command = tokio::process::Command::new("/bin/sh")
+                let mut command = tokio::process::Command::new(login_shell)
                     .arg("-c")
                     .arg(&command)
                     .env("HOME", &home)
+                    .env_remove("ZDOTDIR")
                     .env("TMUX_TMPDIR", &home)
                     .env_remove("TMUX")
                     .stdin(Stdio::piped())

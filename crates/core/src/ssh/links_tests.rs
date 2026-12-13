@@ -34,6 +34,9 @@ const NAME: Option<&str> = Some("tethra-ab12cd34");
 
 /// What a server does with the question whether it has that session.
 const HAS_SESSION: &str = "has-session";
+/// And two answers to it.
+const THERE: &str = "echo 'tethra-session|there'";
+const NO_TMUX: &str = "echo 'tethra-session|bare'";
 
 async fn probe(manager: &SessionManager, pty: &PtyOpenResult) -> ProbeAnswer {
     let answer = manager.probe(&pty.handle.probe()).await;
@@ -978,7 +981,7 @@ async fn a_connection_that_works_passes_the_probe() {
 #[tokio::test]
 async fn the_probe_ends_a_terminal_whose_connection_is_dead() {
     let server = TestServer::start().await;
-    server.stand_in(HAS_SESSION, "exit 0").await;
+    server.stand_in(HAS_SESSION, THERE).await;
     let (manager, host_id) = server.client().await;
     let mut pty = open_named(&manager, host_id, NAME).await;
     server.set_line(0, Line::Silent).await;
@@ -1095,7 +1098,7 @@ async fn a_host_out_of_reach_is_tried_once_for_all_its_terminals() {
 #[tokio::test]
 async fn the_probe_waits_longer_for_a_shell_that_would_be_lost() {
     let server = TestServer::start().await;
-    server.stand_in(HAS_SESSION, "exit 127").await;
+    server.stand_in(HAS_SESSION, NO_TMUX).await;
     let (manager, host_id) = server.client().await;
     let mut plain = open(&manager, host_id).await;
     let mut named = open_named(&manager, host_id, NAME).await;
@@ -1121,7 +1124,7 @@ async fn the_probe_waits_longer_for_a_shell_that_would_be_lost() {
 #[tokio::test]
 async fn the_probe_does_not_take_a_busy_app_for_a_dead_connection() {
     let server = TestServer::start().await;
-    server.stand_in(HAS_SESSION, "exit 0").await;
+    server.stand_in(HAS_SESSION, THERE).await;
     let (manager, host_id) = server.client().await;
     let mut pty = open_named(&manager, host_id, NAME).await;
     let terminal = server.terminal().await;

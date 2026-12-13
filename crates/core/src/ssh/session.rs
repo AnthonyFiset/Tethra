@@ -611,19 +611,10 @@ impl SessionManager {
         name: &str,
         limit: Duration,
     ) -> Result<Option<bool>> {
-        let script = format!(
-            "{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || {{ echo bare; exit 0; }}\n\
-             if tmux -L tethra has-session -t '={name}' 2>/dev/null; then echo there; \
-             else echo none; fi\n"
-        );
-        let command = crate::terminal::stage0_encode(&script);
-        let answer = self.exec_within(host_id, &command, limit).await?;
-        match String::from_utf8_lossy(&answer.stdout).trim() {
-            "there" => Ok(Some(true)),
-            "none" => Ok(Some(false)),
-            "bare" => Ok(None),
-            _ => Err(Error::Other("the host did not say what it has".into())),
-        }
+        let question = session_question(name);
+        let answer = self.exec_within(host_id, &question, limit).await?;
+        session_answer(&answer.stdout)
+            .ok_or_else(|| Error::Other("the host did not say what it has".into()))
     }
 
     async fn open_unlocked(
@@ -1684,8 +1675,37 @@ fn classify_pty_end(seen: &ChannelEnd, connected: bool, mux_alive: Option<bool>)
     }
 }
 
+/// Stands before the answer to [`session_question`].
+const SESSION_ANSWER: &str = "tethra-session|";
+
+/// The command that has a host say whether it has the tmux session `name`.
+fn session_question(name: &str) -> String {
+    // `=`: the whole name. Without it tmux takes the start of one for the rest.
+    crate::terminal::stage0_encode(&format!(
+        "{PATH_PRELUDE}_a=bare\n\
+         if command -v tmux >/dev/null 2>&1; then\n\
+           if tmux -L tethra has-session -t '={name}' 2>/dev/null; then _a=there; else _a=none; fi\n\
+         fi\n\
+         echo \"{SESSION_ANSWER}$_a\"\n"
+    ))
+}
+
+/// What a host said to [`session_question`]: `Some(None)` is a host without
+/// tmux, and `None` is no answer. The start-up files of the login shell may have
+/// printed something before it.
+fn session_answer(stdout: &[u8]) -> Option<Option<bool>> {
+    let said = String::from_utf8_lossy(stdout);
+    let (_greeting, answer) = said.rsplit_once(SESSION_ANSWER)?;
+    match answer.trim_end() {
+        "there" => Some(Some(true)),
+        "none" => Some(Some(false)),
+        "bare" => Some(None),
+        _ => None,
+    }
+}
+
 /// Ask a host whether it still has a tmux session. `None`: it has no tmux, it
-/// takes no channel to ask on, or it may not be asked.
+/// takes no channel to ask on, it gives no answer, or it may not be asked.
 async fn mux_has_session(
     host_id: Uuid,
     gate: &dyn ApprovalGate,
@@ -1693,11 +1713,7 @@ async fn mux_has_session(
     link: &Arc<Link>,
     name: &str,
 ) -> Result<Option<bool>> {
-    // `=`: the whole name. Without it tmux takes the start of one for the rest.
-    let command = format!(
-        "{PATH_PRELUDE}command -v tmux >/dev/null 2>&1 || exit 127\n\
-         exec tmux -L tethra has-session -t '={name}' 2>/dev/null"
-    );
+    let command = session_question(name);
     let action = Action::Exec {
         host_id,
         command: command.clone(),
@@ -1710,13 +1726,7 @@ async fn mux_has_session(
             let place = link.next_place().await?;
             let (open_limit, limit) = (MUX_CHANNEL_LIMIT, MUX_ANSWER_LIMIT);
             match exec_on(Arc::clone(link), place, &command, &[], open_limit, limit).await {
-                Ok(Ok(result)) => {
-                    return Ok(match result.exit_code {
-                        0 => Some(true),
-                        1 => Some(false),
-                        _ => None,
-                    });
-                }
+                Ok(Ok(result)) => return Ok(session_answer(&result.stdout).flatten()),
                 Ok(Err(_)) => return Ok(None),
                 Err(NotStarted::Unreachable(err)) => return Err(err),
                 // A server that allows one channel needs a moment to notice

@@ -190,10 +190,10 @@ async fn a_terminal_the_app_closes_says_so() {
 #[tokio::test]
 async fn a_detached_tmux_session_is_told_from_one_that_ended() {
     for (answer, alive) in [
-        ("exit 0", Some(true)),
-        ("exit 1", Some(false)),
+        ("echo 'tethra-session|there'", Some(true)),
+        ("echo 'tethra-session|none'", Some(false)),
         // No tmux there: nothing to ask, and no reason to say it is gone.
-        ("exit 127", None),
+        ("echo 'tethra-session|bare'", None),
     ] {
         let (server, _manager, mut pty) = one_terminal(Some(NAME)).await;
         server.stand_in("has-session", answer).await;
@@ -204,11 +204,72 @@ async fn a_detached_tmux_session_is_told_from_one_that_ended() {
         // takes the start of one for the rest.
         assert_eq!(server.seen().logins(), 1);
         let asked = server.seen().commands().await.pop().expect("a question");
+        let asked = asked.replace("' '", "");
         assert!(
-            asked.contains("tmux -L tethra has-session -t '=tethra-ab12cd34'"),
+            asked.contains(r"tmux -L tethra has-session -t \047=tethra-ab12cd34\047"),
             "{asked}"
         );
     }
+}
+
+/// Login shells that a host may have, and a file that each reads before it runs
+/// a command.
+const LOGIN_SHELLS: [(&str, &str); 3] = [
+    ("/bin/sh", ".profile"),
+    ("/bin/zsh", ".zshenv"),
+    ("/bin/tcsh", ".tcshrc"),
+];
+
+/// A login shell may understand nothing of what is written for `sh`, and may
+/// have something to say before the answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_is_found_behind_every_login_shell() {
+    for (shell, start_up) in LOGIN_SHELLS {
+        if !std::path::Path::new(shell).exists() {
+            eprintln!("skipped: {shell}");
+            continue;
+        }
+        for greeting in ["", "Welcome to web-1\\n", "no line end"] {
+            for (tmux, there) in [("exit 0", true), ("exit 1", false)] {
+                let server = TestServer::start().await;
+                let (manager, host_id) = server.client().await;
+                let greets = format!("printf '{greeting}'\n");
+                server.log_in_with(shell, start_up, &greets, tmux);
+                let mut pty = open(&manager, host_id, Some(NAME)).await;
+                let seen = format!("{shell}, {greeting:?}, {tmux}");
+
+                let found = manager.has_session(host_id, NAME, LIMIT).await;
+                assert!(
+                    matches!(found, Ok(Some(is)) if is == there),
+                    "{seen}: {found:?}"
+                );
+                server.terminal().await.exit(0).await;
+                let end = exited(Some(0), None, Some(there));
+                assert_eq!(end_of(&mut pty).await, end, "{seen}");
+            }
+        }
+    }
+}
+
+/// A host that has run nothing has not said that the session is gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_login_shell_that_gives_up_leaves_the_question_open() {
+    let (shell, start_up) = LOGIN_SHELLS[1];
+    if !std::path::Path::new(shell).exists() {
+        eprintln!("skipped: {shell}");
+        return;
+    }
+    let server = TestServer::start().await;
+    let (manager, host_id) = server.client().await;
+    server.log_in_with(shell, start_up, "exit 1\n", "exit 0");
+    let mut pty = open(&manager, host_id, Some(NAME)).await;
+
+    let found = manager.has_session(host_id, NAME, LIMIT).await;
+    assert!(found.is_err(), "{found:?}");
+    server.terminal().await.exit(0).await;
+    assert_eq!(end_of(&mut pty).await, exited(Some(0), None, None));
 }
 
 #[tokio::test]
@@ -242,7 +303,8 @@ async fn a_host_that_cannot_be_asked_leaves_the_question_open() {
 #[tokio::test]
 async fn a_host_that_has_no_room_yet_is_asked_again() {
     let (server, _manager, mut pty) = one_terminal(Some(NAME)).await;
-    server.stand_in("has-session", "exit 0").await;
+    let there = "echo 'tethra-session|there'";
+    server.stand_in("has-session", there).await;
     server.refuse_channels();
     server.terminal().await.exit(0).await;
     let make_room = async {
