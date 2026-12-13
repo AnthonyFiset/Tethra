@@ -43,6 +43,9 @@ export type BlockKey =
   | { do: "tools" }
   /** End the choice and go back to the prompt. */
   | { do: "leave" }
+  /** End the choice, and nothing else. A shell takes Esc for the first half of a
+   * key, and would keep the next letter. */
+  | { do: "letGo" }
   /** End the choice. The key is the session's all the same. */
   | { do: "drop" }
   | { do: "scroll"; pages: 1 | -1 }
@@ -120,7 +123,7 @@ export function promptKey(
     return found.to === "next" && away ? { do: "end" } : null;
   }
   const bare = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-  if (event.key === "Escape" && bare) return { do: "drop" };
+  if (event.key === "Escape" && bare) return { do: "letGo" };
   // What is typed goes where it would, and is not about the blocks.
   const types = event.key.length === 1 && !event.metaKey && !event.ctrlKey;
   if (types || (event.key === "Enter" && bare) || event.key === "Backspace") return { do: "drop" };
@@ -287,6 +290,10 @@ export function pressBlockKey(event: KeyboardEvent, place: BlockKeyPlace): void 
       // From the buttons Tab only goes on to the prompt.
       if (at === "list") endChoice(sessionId);
       focusSessionInput(sessionId);
+      return;
+    case "letGo":
+      once();
+      endChoice(sessionId);
       return;
     case "drop":
       endChoice(sessionId);
