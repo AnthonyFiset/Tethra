@@ -26,7 +26,7 @@ use std::net::SocketAddr;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::{Buf, BytesMut};
 use rand::RngCore;
@@ -89,6 +89,24 @@ impl Seen {
     /// Every command a client asked for, terminal or not, in order.
     pub(crate) async fn commands(&self) -> Vec<String> {
         self.commands.lock().await.clone()
+    }
+
+    /// The same once there are `count` of them. A terminal is open for its
+    /// client before the server has read what it is to run.
+    pub(crate) async fn commands_once(&self, count: usize) -> Vec<String> {
+        let asked = Instant::now();
+        loop {
+            let commands = self.commands().await;
+            if commands.len() >= count {
+                return commands;
+            }
+            assert!(
+                asked.elapsed() < Duration::from_secs(10),
+                "the server saw {} commands, not {count}",
+                commands.len()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Everything clients sent to their terminals, in order.

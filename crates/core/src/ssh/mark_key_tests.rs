@@ -343,7 +343,8 @@ async fn a_host_without_hooks_is_sent_no_key() {
         let opened = manager.open_pty_named(host_id, size, name).await;
         assert!(opened.expect("open").secret.is_none(), "{name:?}");
     }
-    let commands = server.seen().commands().await;
+    // The terminal without a name is a plain shell, and no command.
+    let commands = server.seen().commands_once(1).await;
     assert!(commands.iter().all(|one| !one.contains("MARK_KEY")));
 }
 
@@ -361,7 +362,7 @@ async fn a_host_is_asked_for_the_empty_row() {
             opened.expect("open");
         }
         let mut shells = 0;
-        for command in server.seen().commands().await {
+        for command in server.seen().commands_once(2).await {
             // Its quotes are written as numbers, and one for tmux stands in
             // quotes of its own.
             let plain = command.replace("\\047", "").replace(['\'', '\\'], "");
