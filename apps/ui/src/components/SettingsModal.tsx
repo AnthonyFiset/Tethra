@@ -724,7 +724,7 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
         row="terminal.lineHeight"
         title="Line height"
         detail="The height of a row, as a multiple of the font's own."
-        defaultLabel={String(DEFAULTS.lineHeight)}
+        defaultLabel={DEFAULTS.lineHeight.toFixed(2)}
         atDefault={lineHeight === DEFAULTS.lineHeight}
         onReset={() => {
           setTerminalLineHeight(DEFAULTS.lineHeight);
