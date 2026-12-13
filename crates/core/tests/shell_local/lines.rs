@@ -202,6 +202,21 @@ precmd_functions+=(__late)
     assert!(!shown.contains("__tethra"), "{shown}");
 }
 
+/// The paste widget that oh-my-zsh turns on waits for a key after each paste, if
+/// it is let, and until then nobody is told what the line is.
+#[test]
+fn a_paste_is_told_also_through_the_widget_of_others() {
+    const RC: &str = "autoload -Uz bracketed-paste-magic url-quote-magic
+zle -N bracketed-paste bracketed-paste-magic; zle -N self-insert url-quote-magic\n";
+    for place in Place::ALL {
+        let Some(mut lab) = open(Shell::Zsh, place, RC) else {
+            return;
+        };
+        tells(&mut lab, b"\x1b[200~ab\ne\x1b[201~", 4, "ab\ne");
+        tells(&mut lab, b"f", 5, "ab\nef");
+    }
+}
+
 #[test]
 fn the_shell_says_what_escape_does() {
     // What changes it, and the time after which it counts by itself.

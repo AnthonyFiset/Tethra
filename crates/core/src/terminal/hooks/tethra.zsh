@@ -1458,6 +1458,11 @@ __tethra_h_note() {
 
 if [[ -n $__tethra_op_token && -o zle ]]; then
   __tethra_e_open
+  # The paste widget that comes with zsh, which oh-my-zsh turns on, waits for a
+  # key after each paste to show the text inverted until then, and the app would
+  # be told nothing of the line. It does not where colours are set and none for
+  # that. This one is what zsh uses without a setting.
+  [[ -n ${zle_highlight-} ]] || zle_highlight=(region:standout)
   builtin zle -N __tethra_op
   builtin zle -C __tethra_c_put complete-word __tethra_c_only
   builtin zle -C __tethra_c_put_prefix expand-or-complete-prefix __tethra_c_only
