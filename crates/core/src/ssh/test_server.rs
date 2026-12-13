@@ -183,6 +183,10 @@ impl ServerTerminal {
 struct Reach {
     full: AtomicBool,
     runs_nothing: AtomicBool,
+    /// Nobody who logs in gets an answer.
+    keeps_waiting: AtomicBool,
+    /// How many wait for that.
+    waiting: AtomicUsize,
     /// How many of the next clients are turned away.
     unwelcome: AtomicUsize,
     turned_away: AtomicUsize,
@@ -326,6 +330,18 @@ impl TestServer {
     /// How many have been turned away.
     pub(crate) fn turned_away(&self) -> usize {
         self.reach.turned_away.load(Ordering::SeqCst)
+    }
+
+    /// From now on whoever logs in gets no answer, neither yes nor no.
+    pub(crate) fn keep_everybody_waiting(&self) {
+        self.reach.keeps_waiting.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns once somebody waits for that answer.
+    pub(crate) async fn somebody_waits(&self) {
+        while self.reach.waiting.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// From now on every further channel is turned down.
@@ -719,6 +735,10 @@ impl Handler for Connection {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if self.reach.keeps_waiting.load(Ordering::SeqCst) {
+            self.reach.waiting.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
         if password != &*self.password {
             return Ok(Auth::Reject {
                 proceed_with_methods: None,

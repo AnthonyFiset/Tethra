@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::approval::{Action, ApprovalGate};
 use super::fingerprint::presented_from_public_key;
-use super::links::client_config;
+use super::links::{Asking, WireEnd, call, let_in};
 use super::session::{AuthProvider, HostKeyDecision, HostKeyPolicy, HostStore, load_private_key};
 use crate::model::{AuthMaterial, KnownHostKey, TunnelDefinition, TunnelDirection};
 use crate::{Error, Result};
@@ -109,7 +109,8 @@ impl TunnelOpener {
         let bound_port = listener.local_addr()?.port();
 
         let (forward_tx, _forward_rx) = mpsc::unbounded_channel::<Channel<Msg>>();
-        let session = Arc::new(self.connect(host_id, forward_tx).await?);
+        let (session, wire_end) = self.connect(host_id, forward_tx).await?;
+        let session = Arc::new(session);
 
         let target_host = def.target_host.clone();
         let target_port = u32::from(def.target_port);
@@ -142,6 +143,7 @@ impl TunnelOpener {
             drop(listener);
             say_goodbye(session.disconnect(Disconnect::ByApplication, "tunnel stopped", "en"))
                 .await;
+            drop(wire_end);
         });
 
         Ok(TunnelHandle {
@@ -153,7 +155,8 @@ impl TunnelOpener {
 
     async fn start_remote(&self, host_id: Uuid, def: &TunnelDefinition) -> Result<TunnelHandle> {
         let (forward_tx, mut forward_rx) = mpsc::unbounded_channel::<Channel<Msg>>();
-        let session = Arc::new(self.connect(host_id, forward_tx).await?);
+        let (session, wire_end) = self.connect(host_id, forward_tx).await?;
+        let session = Arc::new(session);
 
         let bind_addr = def.bind_addr().to_string();
         let requested_port = u32::from(def.bind_port);
@@ -202,6 +205,7 @@ impl TunnelOpener {
                     .await
             })
             .await;
+            drop(wire_end);
         });
 
         Ok(TunnelHandle {
@@ -211,56 +215,59 @@ impl TunnelOpener {
         })
     }
 
+    /// Connect to a host and log in. The connection ends soon after the
+    /// [`WireEnd`] has gone.
     async fn connect(
         &self,
         host_id: Uuid,
         forward_tx: mpsc::UnboundedSender<Channel<Msg>>,
-    ) -> Result<Handle<TunnelHandler>> {
+    ) -> Result<(Handle<TunnelHandler>, WireEnd)> {
         let host = self.hosts.get(host_id).await?;
         let auth = self.auth.credentials_for(&host).await?;
 
         let accepted = Arc::new(Mutex::new(None));
+        let asking = Asking::default();
         let handler = TunnelHandler {
             host_id,
             known: host.known_host_key.clone(),
             policy: Arc::clone(&self.policy),
+            asking: asking.clone(),
             accepted: Arc::clone(&accepted),
             forward_tx,
         };
 
-        let address = (host.hostname.as_str(), host.port);
-        let mut session = russh::client::connect(client_config(), address, handler).await?;
+        let (mut session, wire_end) = call(&host, &asking, handler).await?;
 
         if let Some(key) = accepted.lock().await.take() {
             self.hosts.set_known_host_key(host_id, key).await?;
         }
 
-        let ok = match &auth {
-            AuthMaterial::Password { password } => session
-                .authenticate_password(host.username.clone(), password.expose())
-                .await?
-                .success(),
-            AuthMaterial::PrivateKey { key, passphrase } => {
-                let key_pair = load_private_key(key, passphrase.as_ref())?;
-                let hash = session.best_supported_rsa_hash().await?.flatten();
-                session
-                    .authenticate_publickey(
-                        host.username.clone(),
-                        PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash),
-                    )
+        let login = async {
+            Ok(match &auth {
+                AuthMaterial::Password { password } => session
+                    .authenticate_password(host.username.clone(), password.expose())
                     .await?
-                    .success()
-            }
-            AuthMaterial::DefaultKeys => {
-                super::session::authenticate_with_default_keys(&mut session, &host.username).await?
-            }
+                    .success(),
+                AuthMaterial::PrivateKey { key, passphrase } => {
+                    let key_pair = load_private_key(key, passphrase.as_ref())?;
+                    let hash = session.best_supported_rsa_hash().await?.flatten();
+                    session
+                        .authenticate_publickey(
+                            host.username.clone(),
+                            PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash),
+                        )
+                        .await?
+                        .success()
+                }
+                AuthMaterial::DefaultKeys => {
+                    let username = &host.username;
+                    super::session::authenticate_with_default_keys(&mut session, username).await?
+                }
+            })
         };
+        let_in(login).await?;
 
-        if !ok {
-            return Err(Error::AuthenticationFailed);
-        }
-
-        Ok(session)
+        Ok((session, wire_end))
     }
 }
 
@@ -268,6 +275,8 @@ struct TunnelHandler {
     host_id: Uuid,
     known: Option<KnownHostKey>,
     policy: Arc<dyn HostKeyPolicy>,
+    /// Held while the policy makes up its mind.
+    asking: Asking,
     accepted: Arc<Mutex<Option<KnownHostKey>>>,
     forward_tx: mpsc::UnboundedSender<Channel<Msg>>,
 }
@@ -293,11 +302,10 @@ impl russh::client::Handler for TunnelHandler {
             });
         }
 
-        match self
+        let decision = self
             .policy
-            .decide(self.host_id, &presented, self.known.as_ref())
-            .await?
-        {
+            .decide(self.host_id, &presented, self.known.as_ref());
+        match self.asking.during(decision).await? {
             HostKeyDecision::AcceptAndRemember => {
                 let known = presented.to_known();
                 *self.accepted.lock().await = Some(known);
@@ -373,8 +381,12 @@ async fn pipe_remote_connection(
 mod tests {
     use std::time::Instant;
 
+    use super::super::links_tests::{says_only, time_passes};
+    use super::super::session_end_tests::SOON;
     use super::super::test_server::{Line, TestServer, listen};
+    use super::super::{AlwaysApprove, InMemoryHostStore, StaticAuthProvider, TofuHostKeyPolicy};
     use super::*;
+    use crate::model::Host;
 
     /// Whoever opens the next terminal on the host waits for this.
     #[tokio::test]
@@ -405,6 +417,39 @@ mod tests {
         TcpListener::bind(("127.0.0.1", free))
             .await
             .expect("the port is free again");
+    }
+
+    /// Nobody else would end the connection that it was making.
+    #[tokio::test]
+    async fn a_tunnel_gives_up_on_a_host_that_does_not_say_who_it_is() {
+        let (port, mut hears) = says_only(b"SSH-2.0-OpenSSH_9.6\r\n").await;
+        let hosts = Arc::new(InMemoryHostStore::new());
+        let host = Host::new("a host", "127.0.0.1", "tester").with_port(port);
+        let host_id = hosts.insert(host).await;
+        let opener = TunnelOpener::new(
+            hosts,
+            Arc::new(StaticAuthProvider::password("any")),
+            Arc::new(TofuHostKeyPolicy),
+            Arc::new(AlwaysApprove),
+        );
+        let starting = tokio::spawn(async move {
+            let def = TunnelDefinition {
+                direction: TunnelDirection::Remote,
+                ..TunnelDefinition::new_local(8080, 80)
+            };
+            opener.start(host_id, &def).await.map(|_| ())
+        });
+        assert_eq!(hears.recv().await, Some("called"));
+
+        time_passes(Duration::from_secs(31)).await;
+        let started = tokio::time::timeout(SOON, starting).await;
+        let started = started.expect("it ends").expect("no panic");
+        let Err(Error::Ssh(message)) = started else {
+            panic!("{started:?}");
+        };
+        assert!(message.contains("timed out"), "{message}");
+        let gone = tokio::time::timeout(SOON, hears.recv()).await;
+        assert_eq!(gone, Ok(Some("gone")));
     }
 
     #[test]

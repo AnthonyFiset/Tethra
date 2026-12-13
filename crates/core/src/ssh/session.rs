@@ -24,7 +24,7 @@ use super::approval::{Action, AlwaysApprove, ApprovalGate};
 use super::fingerprint::PresentedHostKey;
 use super::handler::ClientHandler;
 use super::links::{
-    ANSWER_LIMIT, Door, Link, Links, Tried, UnlockedTime, VaultLock, client_config, dial,
+    ANSWER_LIMIT, Asking, Door, Link, Links, Tried, UnlockedTime, VaultLock, call, let_in,
 };
 use super::mux_client::{ClientInOutput, MuxClient, TELL_CLIENT};
 use super::sftp::SftpSession;
@@ -1117,6 +1117,8 @@ impl SessionManager {
         self.links.vault.unless_set(open).await
     }
 
+    /// Connect to a host and log in. A host that takes too long over either is
+    /// given up.
     pub(super) async fn connect(
         &self,
         host: &Host,
@@ -1127,46 +1129,46 @@ impl SessionManager {
         let mut door = Door::of(host);
         let has_agent = agent.is_some();
         let accepted = Arc::new(Mutex::new(None));
+        let asking = Asking::default();
         let handler = ClientHandler {
             host_id: host.id,
             known: host.known_host_key.clone(),
             policy: Arc::clone(&self.policy),
+            asking: asking.clone(),
             accepted: Arc::clone(&accepted),
             agent,
         };
 
-        let (wire, wire_end) = dial(host).await.map_err(russh::Error::IO)?;
-        let mut session = russh::client::connect_stream(client_config(), wire, handler).await?;
+        let (mut session, wire_end) = call(host, &asking, handler).await?;
 
         if let Some(key) = accepted.lock().await.take() {
             self.hosts.set_known_host_key(host.id, key.clone()).await?;
             door.known_host_key = Some(key);
         }
 
-        let ok = match &auth {
-            AuthMaterial::Password { password } => session
-                .authenticate_password(host.username.clone(), password.expose())
-                .await?
-                .success(),
-            AuthMaterial::PrivateKey { key, passphrase } => {
-                let key_pair = load_private_key(key, passphrase.as_ref())?;
-                let hash = session.best_supported_rsa_hash().await?.flatten();
-                session
-                    .authenticate_publickey(
-                        host.username.clone(),
-                        PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash),
-                    )
+        let login = async {
+            Ok(match &auth {
+                AuthMaterial::Password { password } => session
+                    .authenticate_password(host.username.clone(), password.expose())
                     .await?
-                    .success()
-            }
-            AuthMaterial::DefaultKeys => {
-                authenticate_with_default_keys(&mut session, &host.username).await?
-            }
+                    .success(),
+                AuthMaterial::PrivateKey { key, passphrase } => {
+                    let key_pair = load_private_key(key, passphrase.as_ref())?;
+                    let hash = session.best_supported_rsa_hash().await?.flatten();
+                    session
+                        .authenticate_publickey(
+                            host.username.clone(),
+                            PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash),
+                        )
+                        .await?
+                        .success()
+                }
+                AuthMaterial::DefaultKeys => {
+                    authenticate_with_default_keys(&mut session, &host.username).await?
+                }
+            })
         };
-
-        if !ok {
-            return Err(Error::AuthenticationFailed);
-        }
+        let_in(login).await?;
 
         Ok(Arc::new(Link::new(session, wire_end, door, has_agent)))
     }
