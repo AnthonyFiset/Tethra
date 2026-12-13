@@ -100,13 +100,13 @@ test("the widths that the two give a sign make no other row of it", () => {
 });
 
 test("output that repeats itself is not taken for its own end", () => {
-  // 50 rows, six times. The terminal has the first 60 and the screen, and what
+  // 50 rows, six times. The terminal has the first 80 and the screen, and what
   // was kept begins in the last time of them.
   const old = ["$ ls", "a", "b", "c", "$ cat it it it it it it"];
   const output = Array.from({ length: 300 }, (_, i) => `row ${i % 50}`);
   const truth = [...old, ...output];
-  const rows = [...truth.slice(0, 65), ...truth.slice(-6)];
-  const shown = { rows, gaps: [{ from: 65, to: 65 }], screen: 6, most: 1000, before: { row: 5, gap: 0 } };
+  const rows = [...truth.slice(0, 85), ...truth.slice(-6)];
+  const shown = { rows, gaps: [{ from: 85, to: 85 }], screen: 6, most: 1000, before: { row: 5, gap: 0 } };
   const some = planFill(shown, { rows: truth.slice(-40), whole: false });
   assert.deepEqual([some.fills, some.closed, some.more], [[], [], true]);
   // Where tmux has no more than that, the place stays open.
