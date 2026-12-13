@@ -13,6 +13,8 @@ mod support;
 mod completion;
 #[path = "shell_local/hosts.rs"]
 mod hosts;
+#[path = "shell_local/knows.rs"]
+mod knows;
 #[path = "shell_local/lines.rs"]
 mod lines;
 #[path = "shell_local/marks.rs"]

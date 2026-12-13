@@ -206,12 +206,12 @@ precmd_functions+=(__late)
 fn the_shell_says_what_escape_does() {
     // What changes it, and the time after which it counts by itself.
     let zsh: [(&str, &str); 6] = [
-        ("true", "esc=0;two=0;l=1"),
-        ("bindkey -v", "esc=400;two=0;l=1"),
-        ("KEYTIMEOUT=5", "esc=50;two=0;l=1"),
-        ("bindkey -e; KEYTIMEOUT=40", "esc=0;two=0;l=1"),
-        ("bindkey '^[^[' kill-buffer", "esc=0;two=1;l=1"),
-        ("bindkey '^[' kill-buffer", "esc=400;two=1;l=1"),
+        ("true", "esc=0;two=0;l=1;h=1"),
+        ("bindkey -v", "esc=400;two=0;l=1;h=1"),
+        ("KEYTIMEOUT=5", "esc=50;two=0;l=1;h=1"),
+        ("bindkey -e; KEYTIMEOUT=40", "esc=0;two=0;l=1;h=1"),
+        ("bindkey '^[^[' kill-buffer", "esc=0;two=1;l=1;h=1"),
+        ("bindkey '^[' kill-buffer", "esc=400;two=1;l=1;h=1"),
     ];
     let bash = [
         ("true", "esc=0"),

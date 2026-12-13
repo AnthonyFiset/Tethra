@@ -1723,6 +1723,7 @@ pub fn run() {
             terminal_input,
             shell_line::complete_line,
             shell_line::edit_line,
+            shell_line::ask_history,
             resize_terminal,
             close_terminal,
             native_terminal::native_terminal_available,

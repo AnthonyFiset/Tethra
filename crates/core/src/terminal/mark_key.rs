@@ -128,7 +128,7 @@ pub struct SessionSecret {
 /// What the app can ask the line editor of a shell to do, behind a prompt of
 /// which the shell has said that it can (`hooks/tethra.zsh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineOp {
+pub enum LineOp<'a> {
     /// Do what Tab does, and name the candidates instead of listing them.
     Complete,
     /// Put this candidate of the last answer on the line. The first is 1.
@@ -142,6 +142,28 @@ pub enum LineOp {
         length: u32,
         number: u32,
     },
+    /// Look through the rest of a long history for what goes on from the line.
+    Suggest,
+    /// Name the newest commands of the history that have `text` in them, in an
+    /// answer that carries `number`. Of a `text` that [`LineOp::can_be_typed`]
+    /// refuses, only the characters that can be typed are sent.
+    History { number: u32, text: &'a str },
+}
+
+impl LineOp<'_> {
+    /// What is looked for is typed into the terminal. It has no character that
+    /// ends the request or means something to a terminal, and it is not longer
+    /// than a shell reads.
+    pub fn can_be_typed(&self) -> bool {
+        match self {
+            Self::History { text, .. } => {
+                text.len() <= Self::LONGEST_TEXT && !text.contains(char::is_control)
+            }
+            _ => true,
+        }
+    }
+
+    const LONGEST_TEXT: usize = 400;
 }
 
 impl SessionSecret {
@@ -189,6 +211,12 @@ impl SessionSecret {
                 number,
             } => {
                 typed.extend_from_slice(format!(";e;{start};{end};{length};{number}").as_bytes());
+            }
+            LineOp::Suggest => typed.extend_from_slice(b";s"),
+            LineOp::History { number, text } => {
+                let text: String = text.chars().filter(|one| !one.is_control()).collect();
+                let text = text.replace('\\', r"\\");
+                typed.extend_from_slice(format!(";h;{number};{text}").as_bytes());
             }
         }
         typed.push(0x07);
@@ -405,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_is_one_key_with_the_token_and_numbers() {
+    fn a_request_is_one_key_with_the_token() {
         let (digits, secret) = secret();
         let token = &digits[MarkKey::LEN..];
         let edit = LineOp::Edit {
@@ -418,11 +446,34 @@ mod tests {
             (LineOp::Complete, "m"),
             (LineOp::Choose(7), "p;7"),
             (edit, "e;1;20;300;4000"),
+            (LineOp::Suggest, "s"),
+            (history(9, ""), "h;9;"),
+            (history(9, r"a;b \x1b \u{e9}"), r"h;9;a;b \\x1b \\u{e9}"),
         ];
         for (op, said) in ops {
+            assert!(op.can_be_typed(), "{op:?}");
             let typed = format!("\x1b[7701~{token};{said}\x07");
             assert_eq!(secret.line_op(op).as_slice(), typed.as_bytes());
         }
+    }
+
+    fn history(number: u32, text: &str) -> LineOp<'_> {
+        LineOp::History { number, text }
+    }
+
+    /// Whatever is looked for, the request begins and ends where it should.
+    #[test]
+    fn what_is_looked_for_stays_inside_the_request() {
+        let (_, secret) = secret();
+        for text in ["a\x07ls\r", "\x1b[201~", "two\nlines", "\u{9b}x", "\x7f"] {
+            assert!(!history(1, text).can_be_typed(), "{text:?}");
+            let typed = secret.line_op(history(1, text));
+            let typed = std::str::from_utf8(&typed).expect("UTF-8");
+            let inside = &typed[1..typed.len() - 1];
+            assert!(typed.ends_with('\x07') && !inside.contains(char::is_control));
+        }
+        assert!(!history(1, &"x".repeat(401)).can_be_typed());
+        assert!(history(1, &"x".repeat(400)).can_be_typed());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Asking a shell to complete the line at its prompt, to put one of the
-//! candidates on it, and to change a part of it.
+//! candidates on it, to change a part of it, and for its history.
 //!
 //! The question is typed into the terminal like a key (`hooks/tethra.zsh` in
 //! the core takes it), and it holds a token that only this shell and the app
@@ -39,6 +39,8 @@ struct Reading {
     offers: bool,
     /// And that it says and changes a line of several lines.
     edits: bool,
+    /// And that it has a history to tell of.
+    remembers: bool,
     /// It takes a paste in brackets, and no line end in one enters the line.
     takes_paste: bool,
     /// The prompt is complete, and no command has begun.
@@ -125,6 +127,7 @@ impl ShellLine {
             TerminalEvent::LineReport { body } if body.starts_with("I;") => {
                 state.offers = body.split(';').any(|field| field == "c=1");
                 state.edits = body.split(';').any(|field| field == "l=1");
+                state.remembers = body.split(';').any(|field| field == "h=1");
             }
             TerminalEvent::LineReport { body } if body.starts_with("L;") => {
                 // It is the line editor that says it. After a lost connection
@@ -146,11 +149,12 @@ impl ShellLine {
     }
 
     /// What to type to have the shell do `op`. `None`: it cannot be asked now.
-    fn ask(&self, op: LineOp) -> Option<Vec<u8>> {
+    fn ask(&self, op: LineOp<'_>) -> Option<Vec<u8>> {
         let state = *self.state();
         let can = match op {
             LineOp::Complete | LineOp::Choose(_) => state.offers,
             LineOp::Edit { .. } => state.edits,
+            LineOp::Suggest | LineOp::History { .. } => state.remembers && op.can_be_typed(),
         };
         let reads = state.prompts && !state.entered && !state.broken;
         (can && reads).then(|| self.secret.line_op(op).to_vec())
@@ -196,7 +200,7 @@ pub(crate) fn typed(session: Uuid, data: &[u8]) {
 
 /// What to type into `session` to have its shell do `op`. `None`: the shell
 /// cannot be asked, or not now.
-pub(crate) fn ask(session: Uuid, op: LineOp) -> Option<Vec<u8>> {
+pub(crate) fn ask(session: Uuid, op: LineOp<'_>) -> Option<Vec<u8>> {
     let line = lines().get(&session).cloned();
     line.and_then(|line| line.ask(op))
 }
@@ -247,7 +251,26 @@ pub(crate) async fn edit_line(
     type_op(&state, session, edit).await
 }
 
-async fn type_op(state: &AppState, session: Uuid, op: LineOp) -> Result<bool, String> {
+/// Asks the shell of a session for its history: for the newest commands that
+/// have `text` in them, in an answer with this `number`, or, without one, for
+/// the newest that goes on from its line, also where that takes a while.
+///
+/// False: as for [`complete_line`], or `text` is none that can be asked for.
+#[tauri::command]
+pub(crate) async fn ask_history(
+    state: State<'_, AppState>,
+    session_id: String,
+    number: u32,
+    text: Option<String>,
+) -> Result<bool, String> {
+    let session = parse_uuid(&session_id, "session")?;
+    let op = text
+        .as_deref()
+        .map_or(LineOp::Suggest, |text| LineOp::History { number, text });
+    type_op(&state, session, op).await
+}
+
+async fn type_op(state: &AppState, session: Uuid, op: LineOp<'_>) -> Result<bool, String> {
     if state.manager.is_locked() || state.native_terminal.has_session(session) {
         return Ok(false);
     }
@@ -288,6 +311,7 @@ mod tests {
                 }),
             }),
             "edits" => line.heard(&report("I;v=1;s=zsh;sv=5.9;c=0;esc=0;two=0;l=1")),
+            "remembers" => line.heard(&report("I;v=1;s=zsh;sv=5.9;c=0;esc=0;two=0;l=1;h=1")),
             "one" => line.heard(&report("L;2;0;ls;")),
             "two" => line.heard(&report(r"L;2;0;ls\x0acd;")),
             "B" => line.heard(&block(TerminalBlockPhase::CommandStart)),
@@ -340,7 +364,7 @@ mod tests {
     /// asked again once it has said that it took one for that.
     #[test]
     fn a_line_of_several_lines_can_be_edited() {
-        const EDIT: LineOp = LineOp::Edit {
+        const EDIT: LineOp<'_> = LineOp::Edit {
             start: 0,
             end: 1,
             length: 5,
@@ -374,6 +398,29 @@ mod tests {
                 happens(&line, what);
             }
             assert_eq!(line.ask(EDIT).is_some(), asked, "{events:?}");
+        }
+    }
+
+    /// A shell is asked for its history where it has said that it has one, and
+    /// not while something else may read what is typed.
+    #[test]
+    fn a_history_is_asked_for_at_the_prompt() {
+        let asks = |text| LineOp::History { number: 1, text };
+        for (events, asked) in [
+            ("A remembers B", true),
+            ("A edits B", false),
+            ("A remembers", false),
+            ("A remembers B ls\r", false),
+            ("A remembers B ls\r B C D A edits B", false),
+        ] {
+            let secret = SessionSecret::from_hex(&format!("{KEY}{TOKEN}")).expect("a secret");
+            let line = ShellLine::new(secret);
+            for what in events.split(' ') {
+                happens(&line, what);
+            }
+            assert_eq!(line.ask(asks("git")).is_some(), asked, "{events:?}");
+            assert_eq!(line.ask(LineOp::Suggest).is_some(), asked, "{events:?}");
+            assert!(line.ask(asks("two\nlines")).is_none(), "{events:?}");
         }
     }
 

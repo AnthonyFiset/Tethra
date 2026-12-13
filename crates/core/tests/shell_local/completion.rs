@@ -88,8 +88,16 @@ fn answer(report: &str) -> Option<Answer> {
     })
 }
 
-/// The reports of the line editor in what the tab has sent since `from`.
+/// What the line editor says about itself, its line and its candidates since
+/// `from`. What the shell knows about a line besides is in `knows.rs`.
 pub(super) fn reports(lab: &mut Lab, from: usize) -> Vec<String> {
+    let all = all_reports(lab, from).into_iter();
+    all.filter(|one| !one.starts_with(['U', 'S', 'H']))
+        .collect()
+}
+
+/// The reports of the line editor in what the tab has sent since `from`.
+pub(super) fn all_reports(lab: &mut Lab, from: usize) -> Vec<String> {
     let bytes = lab.terminal().heard_since(0);
     // Read from the first byte, so that the parser knows the session.
     let before = match from {
@@ -254,7 +262,7 @@ fn a_prompt_says_whether_it_can_be_asked() {
             };
             let can = can && is_vouched_for(&version);
             let expected = format!(
-                "I;v=1;s=zsh;sv={version};c={};esc=0;two=0;l=1",
+                "I;v=1;s=zsh;sv={version};c={};esc=0;two=0;l=1;h=1",
                 u8::from(can)
             );
             assert_eq!(reports, [expected.clone(), expected], "{place:?} {rc}");
@@ -382,8 +390,8 @@ fn the_candidates_come_with_what_is_said_about_them() {
     }
 }
 
-/// What zsh lists once is there once, though two functions add it: a name that
-/// is a command and a builtin, or an alias and a function.
+/// What puts the same on the line is there once, though several functions add
+/// it: a name that is a command and a builtin, or an alias and a function.
 #[test]
 fn a_name_is_there_once() {
     for (place, mut lab) in tabs() {
@@ -391,7 +399,7 @@ fn a_name_is_there_once() {
         lab.run_line("_twice() { compadd -- b a; compadd -d '(x y)' -- a b; compadd -Q -- b; compadd -V v -- d c d; compadd -S / -- a }");
         for (line, listed) in [
             ("zz-", &["zz-one", "zz-two"][..]),
-            ("twice ", &["x", "y", "a", "b", "a", "d", "c"]),
+            ("twice ", &["x", "y", "a", "d", "c"]),
         ] {
             type_line(&mut lab, line);
             let answer = ask(&mut lab, "m");
@@ -748,6 +756,88 @@ fn the_word_is_found_on_the_line() {
             let answer = ask(&mut lab, "m");
             let on_line = answer.line.get(answer.word.0..answer.word.1);
             assert_eq!(on_line, Some(word), "{line} {left}: {answer:?}");
+        }
+    }
+}
+
+/// What was run before at this place comes first, and then the kinds in the
+/// order in which the function offers them: git names the commands of every day
+/// before those that other commands are made of, in one group.
+#[test]
+fn what_is_most_likely_meant_comes_first() {
+    const RC: &str = r#"
+autoload -Uz compinit && compinit -u -D
+__say() { print -rn -- "${(qqqq)BUFFER}|$CURSOR" >| ~/.said.new && command mv -f ~/.said.new ~/.said }
+zle -N __say && bindkey '^Xl' __say && bindkey '^Xk' kill-buffer
+tool() { : }
+_tool() {
+  if (( CURRENT == 2 )); then
+    _alternative 'daily:daily:(check-out cherry-pick)' 'inner:inner:(check-attr check-ignore)'
+  else
+    local -a visited=('feature/one:seen')
+    _describe -t visited visited visited
+    _alternative 'branches:branch:(main feature/one feature/two)' 'folders:folder:_files -/'
+  fi
+}
+compdef _tool tool
+"#;
+    for place in Place::ALL {
+        let Some(mut lab) = open(place, RC) else {
+            continue;
+        };
+        fs::create_dir_all(lab.home().join("zoo/deep")).expect("a directory");
+        type_line(&mut lab, "tool ch");
+        let offered = ["check-out", "cherry-pick", "check-attr", "check-ignore"];
+        assert_eq!(names(&ask(&mut lab, "m")), offered, "{place:?}");
+        // One that is there twice is taken, as one that is there once.
+        type_line(&mut lab, "tool x feature/o");
+        let only = ask(&mut lab, "m");
+        assert_eq!((only.total, only.line.as_str()), (1, "tool x feature/one "));
+        lab.type_keys(b"\x18k");
+        lab.run_line("print -s tool check-ignore now; print -s tool x zoo/deep");
+        lab.run_line("tool x main");
+        lab.run_line("tool cherry-pick; tool check-attr");
+        type_line(&mut lab, "true && tool ch");
+        let order = ["cherry-pick", "check-ignore", "check-out", "check-attr"];
+        let answer = ask(&mut lab, "m");
+        assert_eq!(names(&answer), order, "{place:?}");
+        assert_eq!(ask(&mut lab, "p;1").line, "true && tool cherry-pick ");
+        type_line(&mut lab, "tool x ");
+        let answer = ask(&mut lab, "m");
+        let order = ["main", "zoo/", "feature/one", "feature/two"];
+        assert_eq!(names(&answer), order, "{place:?}");
+        assert_eq!(answer.candidates[2].about, "seen");
+    }
+}
+
+/// What a plugin shows behind the line stays what it is while the line does,
+/// and goes when there is more on it.
+#[test]
+fn a_suggestion_of_a_plugin_is_no_part_of_the_line() {
+    const RC: &str = r#"
+autoload -Uz compinit && compinit -u -D
+__say() { print -rn -- "${(qqqq)BUFFER}|$CURSOR" >| ~/.said.new && command mv -f ~/.said.new ~/.said }
+zle -N __say && bindkey '^Xl' __say && bindkey '^Xk' kill-buffer
+__show() { POSTDISPLAY=' more'; region_highlight=("$#BUFFER $(( $#BUFFER + 5 )) fg=8") }
+zle -N __show && bindkey '^Xs' __show
+__behind() { print -r -- "[$POSTDISPLAY] $region_highlight" >| ~/behind }
+zle -N __behind && bindkey '^Xb' __behind
+tool() { : }
+_tool() { compadd check-out check-in cherry }
+compdef _tool tool
+"#;
+    for place in Place::ALL {
+        let Some(mut lab) = open(place, RC) else {
+            continue;
+        };
+        for (line, behind) in [("tool che", "[ more] 8 13 fg=8"), ("tool chec", "[]")] {
+            type_line(&mut lab, line);
+            lab.type_keys(b"\x18s");
+            ask(&mut lab, "m");
+            lab.type_keys(b"\x18b");
+            lab.terminal().listen(Duration::from_millis(200));
+            let said = fs::read_to_string(lab.home().join("behind")).expect("what is behind");
+            assert!(said.starts_with(behind), "{place:?} {line}: {said}");
         }
     }
 }
