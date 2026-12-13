@@ -1118,6 +1118,9 @@ function followPrompt(
   // The shell drew its prompt again further down (a job in the background
   // ended): what is above stays where it was.
   const left = at !== null && at < row && verifyRegion(grid, at, text, true) !== null;
+  // While the shell is asked, tmux draws for a row less and for one more again,
+  // and the cursor is there first: below is the prompt of the drawing before.
+  if (left && isAsked(sessionId)) return lost;
   if (left && !tracker.drawnAgain) measureLast(terminal, tracker, row);
   if (!live.aTaken) live.a.dispose();
   live.a = markerAt(terminal, row);
