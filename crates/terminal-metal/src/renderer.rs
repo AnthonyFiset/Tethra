@@ -3,7 +3,8 @@
 //! Renders a complete `RenderSnapshot` in a single Metal render pass:
 //! 1. Background / selection / search / decoration / geometric block-element &
 //!    box-drawing / cursor / scrollbar quads (instanced).
-//! 2. CoreText grayscale text & Apple Color Emoji atlas quads (instanced).
+//! 2. CoreText grayscale text & Apple Color Emoji atlas quads (instanced), and
+//!    the curves and slants that the engine draws itself.
 
 // This code runs under AppKit callbacks and inside frames, where a panic is a
 // crash in someone's terminal. The lints keep panicking shortcuts out of it;
@@ -29,9 +30,10 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
-use crate::atlas::{CellMetrics, GlyphAtlas, GlyphKey};
+use crate::atlas::{CachedGlyph, CellMetrics, GlyphAtlas, GlyphKey};
 use crate::fonts::FontRequest;
 use crate::geometry::{PAD_X_PT, PAD_Y_PT, grid_for_frame, scrollbar_thumb};
+use crate::signs::Sign;
 use crate::theme::Rgba;
 use crate::vt::{CursorStylePref, RenderSnapshot};
 
@@ -384,44 +386,34 @@ impl MetalRenderer {
                 continue;
             }
 
-            if cell.zerowidth.is_none()
-                && emit_geometric_glyph(
-                    cell.ch,
-                    x,
-                    y,
-                    span_w,
-                    m.height_px,
-                    m.scale,
-                    fg,
-                    &mut self.fg_quads,
-                )
-            {
-                continue;
-            }
-
-            let mut text = String::with_capacity(4);
-            text.push(cell.ch);
-            if let Some(ref zw) = cell.zerowidth {
-                for &c in zw {
-                    text.push(c);
+            let key = match self.atlas.signs.get(cell.ch) {
+                Some(Sign::Rects(rects)) => {
+                    self.fg_quads.extend(rects.iter().map(|rect| QuadInstance {
+                        pos: [x + rect.x, y + rect.y],
+                        size: [rect.width, rect.height],
+                        color: [fg.r, fg.g, fg.b, fg.a * rect.share],
+                    }));
+                    continue;
                 }
-            }
-            let key = GlyphKey {
-                text,
-                bold: cell.bold,
-                italic: cell.italic,
-                wide: cell.wide,
+                Some(Sign::Picture) => GlyphKey::Sign(cell.ch),
+                None => match &cell.zerowidth {
+                    None => GlyphKey::Char {
+                        ch: cell.ch,
+                        bold: cell.bold,
+                        italic: cell.italic,
+                        wide: cell.wide,
+                    },
+                    Some(marks) => GlyphKey::Text {
+                        text: std::iter::once(&cell.ch).chain(marks).collect(),
+                        bold: cell.bold,
+                        italic: cell.italic,
+                        wide: cell.wide,
+                    },
+                },
             };
             let cached = self.atlas.get_or_rasterize(&key);
             if !cached.empty {
-                self.glyphs.push(GlyphInstance {
-                    pos: [x + cached.offset_x, y + cached.offset_y],
-                    size: [cached.width_px, cached.height_px],
-                    uv: cached.uv,
-                    color: fg.to_array(),
-                    is_color: u32::from(cached.is_color),
-                    _pad: [0; 3],
-                });
+                self.glyphs.push(instance(&cached, x, y, fg));
             }
         }
     }
@@ -752,147 +744,15 @@ fn build_pipeline(
         .map_err(|e| format!("failed to build Metal pipeline {vert_name}: {e}"))
 }
 
-/// Draw Block Elements (`U+2580..=U+259F`) and straight Box Drawing
-/// (`U+2500..=U+254B`, `═`, `║`) as exact pixel-snapped quads so TUI art
-/// (Claude Code's banner, borders, dividers, progress bars) never bands.
-#[allow(clippy::too_many_arguments)]
-fn emit_geometric_glyph(
-    ch: char,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    scale: f32,
-    fg: Rgba,
-    out: &mut Vec<QuadInstance>,
-) -> bool {
-    let c = fg.to_array();
-    let mut rect = |rx: f32, ry: f32, rw: f32, rh: f32, color: [f32; 4]| {
-        out.push(QuadInstance {
-            pos: [x + rx, y + ry],
-            size: [rw, rh],
-            color,
-        });
-    };
-
-    // Block Elements U+2580..=U+259F (full cell coverage, zero gaps).
-    match ch {
-        '▀' => rect(0.0, 0.0, w, (h * 0.5).round(), c),
-        '▁' => {
-            let bh = (h * 0.125).round().max(1.0);
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▂' => {
-            let bh = (h * 0.25).round().max(1.0);
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▃' => {
-            let bh = (h * 0.375).round().max(1.0);
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▄' => {
-            let bh = (h * 0.5).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▅' => {
-            let bh = (h * 0.625).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▆' => {
-            let bh = (h * 0.75).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '▇' => {
-            let bh = (h * 0.875).round();
-            rect(0.0, h - bh, w, bh, c);
-        }
-        '█' => rect(0.0, 0.0, w, h, c),
-        '▉' => rect(0.0, 0.0, (w * 0.875).round(), h, c),
-        '▊' => rect(0.0, 0.0, (w * 0.75).round(), h, c),
-        '▋' => rect(0.0, 0.0, (w * 0.625).round(), h, c),
-        '▌' => rect(0.0, 0.0, (w * 0.5).round(), h, c),
-        '▍' => rect(0.0, 0.0, (w * 0.375).round(), h, c),
-        '▎' => rect(0.0, 0.0, (w * 0.25).round().max(1.0), h, c),
-        '▏' => rect(0.0, 0.0, (w * 0.125).round().max(1.0), h, c),
-        '▐' => {
-            let bw = (w * 0.5).round();
-            rect(w - bw, 0.0, bw, h, c);
-        }
-        '░' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.25]),
-        '▒' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.50]),
-        '▓' => rect(0.0, 0.0, w, h, [c[0], c[1], c[2], c[3] * 0.75]),
-        '▔' => rect(0.0, 0.0, w, (h * 0.125).round().max(1.0), c),
-        '▕' => {
-            let bw = (w * 0.125).round().max(1.0);
-            rect(w - bw, 0.0, bw, h, c);
-        }
-        // Quadrants (heavily used by Claude Code / Codex / figlet logos).
-        '▖' | '▗' | '▘' | '▙' | '▚' | '▛' | '▜' | '▝' | '▞' | '▟' => {
-            let hw = (w * 0.5).round();
-            let hh = (h * 0.5).round();
-            let (tl, tr, bl, br) = match ch {
-                '▖' => (false, false, true, false),
-                '▗' => (false, false, false, true),
-                '▘' => (true, false, false, false),
-                '▙' => (true, false, true, true),
-                '▚' => (true, false, false, true),
-                '▛' => (true, true, true, false),
-                '▜' => (true, true, false, true),
-                '▝' => (false, true, false, false),
-                '▞' => (false, true, true, false),
-                '▟' => (false, true, true, true),
-                _ => return false,
-            };
-            if tl {
-                rect(0.0, 0.0, hw, hh, c);
-            }
-            if tr {
-                rect(hw, 0.0, w - hw, hh, c);
-            }
-            if bl {
-                rect(0.0, hh, hw, h - hh, c);
-            }
-            if br {
-                rect(hw, hh, w - hw, h - hh, c);
-            }
-        }
-        // Common straight Box Drawing lines (crisp zero-gap borders & dividers).
-        '─' | '━' | '│' | '┃' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' =>
-        {
-            let thick = matches!(ch, '━' | '┃');
-            let t = ((if thick { 2.0 } else { 1.0 }) * scale).round().max(1.0);
-            let mx = ((w - t) * 0.5).round();
-            let my = ((h - t) * 0.5).round();
-            let (left, right, up, down) = match ch {
-                '─' | '━' => (true, true, false, false),
-                '│' | '┃' => (false, false, true, true),
-                '┌' => (false, true, false, true),
-                '┐' => (true, false, false, true),
-                '└' => (false, true, true, false),
-                '┘' => (true, false, true, false),
-                '├' => (false, true, true, true),
-                '┤' => (true, false, true, true),
-                '┬' => (true, true, false, true),
-                '┴' => (true, true, true, false),
-                '┼' => (true, true, true, true),
-                _ => return false,
-            };
-            if left {
-                rect(0.0, my, mx + t, t, c);
-            }
-            if right {
-                rect(mx, my, w - mx, t, c);
-            }
-            if up {
-                rect(mx, 0.0, t, my + t, c);
-            }
-            if down {
-                rect(mx, my, t, h - my, c);
-            }
-        }
-        _ => return false,
+fn instance(glyph: &CachedGlyph, x: f32, y: f32, color: Rgba) -> GlyphInstance {
+    GlyphInstance {
+        pos: [x + glyph.offset_x, y + glyph.offset_y],
+        size: [glyph.width_px, glyph.height_px],
+        uv: glyph.uv,
+        color: color.to_array(),
+        is_color: u32::from(glyph.is_color),
+        _pad: [0; 3],
     }
-    true
 }
 
 #[cfg(test)]
@@ -1728,7 +1588,7 @@ mod tests {
             ("漢", false, false, true, false),
             ("🚀", false, false, true, true),
         ] {
-            let g = renderer.atlas.get_or_rasterize(&GlyphKey {
+            let g = renderer.atlas.get_or_rasterize(&GlyphKey::Text {
                 text: text.into(),
                 bold,
                 italic,
@@ -1746,12 +1606,393 @@ mod tests {
             2.0,
         )
         .expect("SF Mono MetalRenderer");
-        let sf_g = sf.atlas.get_or_rasterize(&GlyphKey {
+        let sf_g = sf.atlas.get_or_rasterize(&GlyphKey::Text {
             text: "A".into(),
             bold: false,
             italic: false,
             wide: false,
         });
         assert!(!sf_g.empty);
+    }
+
+    /// What is in a cell and in half a cell around it, as the share of the
+    /// text's color in each pixel. The text has to be white on black.
+    struct Seen {
+        rows: Vec<Vec<u8>>,
+        left: usize,
+        top: usize,
+        width: usize,
+        height: usize,
+    }
+
+    impl Seen {
+        /// The pixel of the cell in this column and row.
+        fn at(&self, x: usize, y: usize) -> u8 {
+            self.rows[self.top + y][self.left + x]
+        }
+
+        fn column(&self, x: usize) -> Vec<u8> {
+            (0..self.height).map(|y| self.at(x, y)).collect()
+        }
+
+        fn row(&self, y: usize) -> Vec<u8> {
+            (0..self.width).map(|x| self.at(x, y)).collect()
+        }
+
+        fn stays_in_its_cell(&self) -> bool {
+            let (right, bottom) = (self.left + self.width, self.top + self.height);
+            let mut outside = self.rows.iter().enumerate().flat_map(|(y, row)| {
+                row.iter().enumerate().filter_map(move |(x, &ink)| {
+                    let within = (self.left..right).contains(&x) && (self.top..bottom).contains(&y);
+                    (!within).then_some(ink)
+                })
+            });
+            outside.all(|ink| ink == 0)
+        }
+
+        /// How many pieces the ink is in. Pixels that touch at a corner only
+        /// are in two.
+        fn pieces(&self) -> usize {
+            let mut left: Vec<Vec<bool>> = (0..self.height)
+                .map(|y| self.row(y).iter().map(|&ink| ink > 40).collect())
+                .collect();
+            let mut pieces = 0;
+            for start in 0..self.width * self.height {
+                let mut next = vec![(start % self.width, start / self.width)];
+                pieces += usize::from(left[next[0].1][next[0].0]);
+                while let Some((x, y)) = next.pop() {
+                    if x < self.width && y < self.height && std::mem::take(&mut left[y][x]) {
+                        let before = (x.wrapping_sub(1), y.wrapping_sub(1));
+                        next.extend([(x + 1, y), (before.0, y), (x, y + 1), (x, before.1)]);
+                    }
+                }
+            }
+            pieces
+        }
+    }
+
+    /// Draws each of the characters on its own, far from the others.
+    fn see(r: &mut MetalRenderer, chars: impl IntoIterator<Item = char>) -> Vec<(char, Seen)> {
+        let mut spread = Spread::new(chars);
+        spread.per_row = 16;
+        let mut snap = spread.snapshot(0..spread.glyphs.len());
+        snap.background = Rgba::from_rgb(0, 0, 0);
+        for cell in &mut snap.cells {
+            (cell.wide, cell.bg) = (false, snap.background);
+        }
+        let m = r.metrics();
+        let (w, h) = spread.size(&m);
+        // A row of cells is free below the last one.
+        let h = h + m.height_px as u32;
+        let px = render_offscreen(r, &snap, w, h);
+        let (width, height) = (m.width_px as usize, m.height_px as usize);
+        let pad = |pt: f32| (pt * m.scale).round() as usize;
+        let seen = |cell: &RenderCell| {
+            let x = pad(PAD_X_PT) + usize::from(cell.col) * width;
+            let y = pad(PAD_Y_PT) + usize::from(cell.row) * height;
+            let (x0, y0) = (x.saturating_sub(width / 2), y.saturating_sub(height / 2));
+            let rows = (y0..y + height + height / 2).map(|y| {
+                let of = |x: usize| px[(y * w as usize + x) * 4];
+                (x0..x + width + width / 2).map(of).collect()
+            });
+            Seen {
+                rows: rows.collect(),
+                left: x - x0,
+                top: y - y0,
+                width,
+                height,
+            }
+        };
+        snap.cells
+            .iter()
+            .map(|cell| (cell.ch, seen(cell)))
+            .collect()
+    }
+
+    /// Cells of an odd and of an even width at each scale, in rows as high as
+    /// the text and higher.
+    fn cells_of_many_sizes() -> Option<Vec<(String, MetalRenderer)>> {
+        let mut all = Vec::new();
+        for scale in [1.0, 2.0] {
+            let mut odd = [false; 2];
+            for size_pt in [12.5, 13.5] {
+                for line_height in [1.0, 1.4] {
+                    let mut r = test_renderer(size_pt, scale)?;
+                    let font = FontRequest {
+                        line_height,
+                        ..font(size_pt)
+                    };
+                    r.update_font(&font, scale);
+                    let m = r.metrics();
+                    odd[m.width_px as usize % 2] = true;
+                    let name = format!("{}x{} at {scale}x", m.width_px, m.height_px);
+                    all.push((name, r));
+                }
+            }
+            assert_eq!(odd, [true; 2], "an odd and an even width at {scale}x");
+        }
+        Some(all)
+    }
+
+    /// Every line that leaves a cell is where the straight one of its weight
+    /// is, so that it goes on in the next cell whatever stands there, and what
+    /// meets in a cell hangs together.
+    #[test]
+    fn lines_go_on_from_cell_to_cell_and_meet() {
+        const NONE: usize = 0;
+        const LIGHT: usize = 1;
+        const DOUBLE: usize = 3;
+        let Some(sizes) = cells_of_many_sizes() else {
+            return;
+        };
+        for (size, mut r) in sizes {
+            let seen = see(&mut r, '\u{2500}'..='\u{257f}');
+            let get = |ch: char| &seen.iter().find(|(of, _)| *of == ch).unwrap().1;
+            let blank = vec![0u8; get('─').height];
+            let rows = [
+                blank,
+                get('─').column(0),
+                get('━').column(0),
+                get('═').column(0),
+            ];
+            let blank = vec![0u8; get('─').width];
+            let columns = [blank, get('│').row(0), get('┃').row(0), get('║').row(0)];
+            let band = |line: &[u8]| {
+                let from = line.iter().position(|&ink| ink > 0).unwrap();
+                from..line.len() - line.iter().rev().position(|&ink| ink > 0).unwrap()
+            };
+            let t = r.metrics().scale as usize;
+            for line in [&rows, &columns] {
+                assert!(line.iter().flatten().all(|&ink| ink == 0 || ink == 255));
+                let inked = |n: usize| line[n].iter().filter(|&&ink| ink > 0).count();
+                assert_eq!([inked(1), inked(2), inked(3)], [t, t * 2, t * 2], "{size}");
+                let [light, heavy, double] = [1, 2, 3].map(|n| band(&line[n]));
+                assert_eq!(double, light.start - t..light.end + t, "{size}");
+                assert!(
+                    heavy.start <= light.start && light.end <= heavy.end,
+                    "{size}"
+                );
+            }
+
+            for (ch, seen) in &seen {
+                let what = format!("{ch} in {size}");
+                assert!(seen.stays_in_its_cell(), "{what}");
+                let (right, bottom) = (seen.width - 1, seen.height - 1);
+                let arms = match ch {
+                    '\u{256d}' => [NONE, LIGHT, LIGHT, NONE],
+                    '\u{256e}' => [NONE, NONE, LIGHT, LIGHT],
+                    '\u{256f}' => [LIGHT, NONE, NONE, LIGHT],
+                    '\u{2570}' => [LIGHT, LIGHT, NONE, NONE],
+                    '\u{2571}'..='\u{2573}' => {
+                        // From corner to corner, and nowhere else at the edge.
+                        assert_eq!(seen.pieces(), 1, "{what}");
+                        let middle = seen.row(bottom / 2);
+                        assert!(
+                            middle[right / 2].max(middle[right.div_ceil(2)]) > 120,
+                            "{what}"
+                        );
+                        for (edge, far) in [(seen.row(0), 3), (seen.column(0), 5)] {
+                            let inner = &edge[t * far..edge.len() - t * far];
+                            assert!(inner.iter().all(|&ink| ink == 0), "{what}");
+                        }
+                        continue;
+                    }
+                    _ => match crate::signs::arms_of(*ch) {
+                        Some(arms) => arms.map(usize::from),
+                        None => {
+                            dashes_are_even(seen, *ch, &rows, &columns, &what);
+                            continue;
+                        }
+                    },
+                };
+                let edges = [
+                    seen.row(0),
+                    seen.column(right),
+                    seen.row(bottom),
+                    seen.column(0),
+                ];
+                let [up, right_arm, down, left] = arms;
+                assert_eq!(edges[0], columns[up], "up, {what}");
+                assert_eq!(edges[1], rows[right_arm], "right, {what}");
+                assert_eq!(edges[2], columns[down], "down, {what}");
+                assert_eq!(edges[3], rows[left], "left, {what}");
+
+                let doubles = arms.iter().filter(|&&arm| arm == DOUBLE).count();
+                let lights = arms.iter().filter(|&&arm| arm == LIGHT).count();
+                let passes =
+                    (up == DOUBLE && down == DOUBLE) || (left == DOUBLE && right_arm == DOUBLE);
+                let pieces = match (doubles, lights) {
+                    (0, _) => 1,
+                    (_, 0) => doubles,
+                    (_, 1) if passes => 2,
+                    _ => 1,
+                };
+                assert_eq!(seen.pieces(), pieces, "{what}");
+                if matches!(ch, '\u{256d}'..='\u{2570}') {
+                    continue;
+                }
+
+                // Up to where they meet the lines are straight.
+                let (middle_x, middle_y) = (band(&columns[DOUBLE]), band(&rows[DOUBLE]));
+                for y in 0..seen.height {
+                    if y < middle_y.start {
+                        assert_eq!(seen.row(y), edges[0], "row {y}, {what}");
+                    } else if y >= middle_y.end {
+                        assert_eq!(seen.row(y), edges[2], "row {y}, {what}");
+                    }
+                }
+                for x in 0..seen.width {
+                    if x < middle_x.start {
+                        assert_eq!(seen.column(x), edges[3], "column {x}, {what}");
+                    } else if x >= middle_x.end {
+                        assert_eq!(seen.column(x), edges[1], "column {x}, {what}");
+                    }
+                }
+                if up.max(down) == NONE || left.max(right_arm) == NONE {
+                    continue;
+                }
+                // There a corner is filled, and no line goes on beyond it.
+                let (across, along) = (
+                    band(&columns[up.max(down)]),
+                    band(&rows[left.max(right_arm)]),
+                );
+                for (x, y) in middle_y
+                    .clone()
+                    .flat_map(|y| middle_x.clone().map(move |x| (x, y)))
+                {
+                    let ink = seen.at(x, y) > 0;
+                    if doubles == 0 && across.contains(&x) && along.contains(&y) {
+                        assert!(ink, "a hole at {x}, {y}, {what}");
+                    }
+                    let tail = (up == NONE && y < along.start)
+                        || (down == NONE && y >= along.end)
+                        || (left == NONE && x < across.start)
+                        || (right_arm == NONE && x >= across.end);
+                    assert!(!(ink && tail), "a tail at {x}, {y}, {what}");
+                }
+            }
+        }
+    }
+
+    fn dashes_are_even(seen: &Seen, ch: char, rows: &[Vec<u8>], columns: &[Vec<u8>], what: &str) {
+        let n = ch as usize;
+        // Light and heavy take turns, and two level ones come before two
+        // upright ones.
+        let weight = 1 + n % 2;
+        let upright = n % 4 >= 2;
+        let count = match ch {
+            '\u{2504}'..='\u{2507}' => 3,
+            '\u{2508}'..='\u{250b}' => 4,
+            _ => 2,
+        };
+        let length = if upright { seen.height } else { seen.width };
+        let across = |at: usize| {
+            if upright {
+                seen.row(at)
+            } else {
+                seen.column(at)
+            }
+        };
+        let solid = if upright {
+            &columns[weight]
+        } else {
+            &rows[weight]
+        };
+        let inked: Vec<bool> = (0..length)
+            .map(|at| {
+                let here = across(at);
+                let ink = here.contains(&255);
+                assert!(!ink || here == *solid, "{what}");
+                ink
+            })
+            .collect();
+        // Two cells of it, one behind the other.
+        let twice = [inked.as_slice(), &inked].concat();
+        let runs = twice.chunk_by(|a, b| a == b);
+        let (dashes, gaps): (Vec<&[bool]>, _) = runs.partition(|run| run[0]);
+        let lengths = |runs: &[&[bool]], skip: usize| {
+            let inner = runs.iter().skip(skip).rev().skip(skip);
+            let lengths: Vec<usize> = inner.map(|run| run.len()).collect();
+            *lengths.iter().min().unwrap()..=*lengths.iter().max().unwrap()
+        };
+        if length >= count * 3 {
+            assert_eq!(dashes.len(), count * 2, "{what}");
+            assert!(
+                !inked[0] && !inked[length - 1],
+                "a gap at both ends, {what}"
+            );
+        }
+        let gaps = lengths(&gaps, 1);
+        assert_eq!(gaps.start(), gaps.end(), "one gap like the other, {what}");
+        let dashes = lengths(&dashes, 1);
+        assert!(dashes.end() - dashes.start() <= 1, "{what}");
+    }
+
+    /// Blocks that fill a cell together do so without a seam and without
+    /// covering each other, and the signs of a prompt are there in every font.
+    #[test]
+    fn blocks_and_separators_fill_the_cell() {
+        let Some(sizes) = cells_of_many_sizes() else {
+            return;
+        };
+        for (size, mut r) in sizes {
+            for family in ["", "Menlo"] {
+                let m = r.metrics();
+                let font = FontRequest {
+                    family: family.into(),
+                    line_height: if m.height_pt > 20.0 { 1.4 } else { 1.0 },
+                    ..font(12.5)
+                };
+                r.update_font(&font, m.scale);
+                let signs = ('\u{2580}'..='\u{259f}')
+                    .chain('\u{e0a0}'..='\u{e0a3}')
+                    .chain('\u{e0b0}'..='\u{e0b7}');
+                let seen = see(&mut r, signs);
+                let get = |ch: char| &seen.iter().find(|(of, _)| *of == ch).unwrap().1;
+                let all = |seen: &Seen| {
+                    (0..seen.height)
+                        .flat_map(|y| seen.row(y))
+                        .collect::<Vec<_>>()
+                };
+                for (ch, seen) in &seen {
+                    let what = format!("{ch:?} in {family:?} {size}");
+                    assert!(seen.stays_in_its_cell(), "{what}");
+                    assert!(all(seen).iter().any(|&ink| ink > 60), "{what}");
+                }
+                for (one, other) in ["▀▄", "▌▐", "▘▟", "▝▙", "▖▜", "▗▛", "▚▞"]
+                    .map(|pair| (pair.chars().next().unwrap(), pair.chars().last().unwrap()))
+                {
+                    let both = all(get(one)).into_iter().zip(all(get(other)));
+                    let filled = both.map(|(a, b)| u16::from(a) + u16::from(b));
+                    assert!(filled.min() == Some(255), "{one}{other} {size}");
+                    let both = all(get(one)).into_iter().zip(all(get(other)));
+                    assert!(
+                        both.into_iter().all(|(a, b)| a == 0 || b == 0),
+                        "{one}{other} {size}"
+                    );
+                }
+                for ch in '\u{e0b0}'..='\u{e0b7}' {
+                    let seen = get(ch);
+                    let left = matches!(ch as u32 % 4, 2 | 3);
+                    let towards = |x: usize| if left { seen.width - 1 - x } else { x };
+                    let point = seen.column(towards(seen.width - 1));
+                    assert!(point[seen.height / 2] > 100, "{ch:?} {size}");
+                    if (ch as u32).is_multiple_of(2) {
+                        // The flat side is closed, but for the soft corners.
+                        let flat = seen.column(towards(0));
+                        let inner = &flat[2..seen.height - 2];
+                        assert!(inner.iter().all(|&ink| ink == 255), "{ch:?} {size}");
+                    } else {
+                        assert_eq!(seen.at(towards(0), seen.height / 2), 0, "{ch:?} {size}");
+                    }
+                    let mirror = char::from_u32(ch as u32 ^ 2).unwrap();
+                    let mut other = seen.row(seen.height / 3);
+                    other.reverse();
+                    let near = get(mirror).row(seen.height / 3);
+                    let mut both = near.iter().zip(&other);
+                    assert!(both.all(|(a, b)| a.abs_diff(*b) <= 8), "{ch:?} {size}");
+                }
+            }
+        }
     }
 }

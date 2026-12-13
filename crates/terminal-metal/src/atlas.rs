@@ -1,8 +1,8 @@
 //! CoreText + CoreGraphics Retina glyph rasterizer and Metal texture atlas.
 //!
 //! Renders crisp monospace glyphs with automatic CoreText font-cascade fallback
-//! (Symbols, Powerline, CJK, combining diacritics, and Apple Color Emoji) into
-//! two Metal textures:
+//! (symbols, CJK, combining diacritics, and Apple Color Emoji) into
+//! two Metal textures, beside the curves and slants of [`crate::signs`]:
 //! - `mono` (`R8Unorm`, 2048×2048): grayscale coverage for tinted text
 //! - `color` (`BGRA8Unorm`, 1024×1024): full-color emoji glyphs
 //!
@@ -40,6 +40,7 @@ use objc2_metal::{
 };
 
 use crate::fonts::{BUNDLED, Face, FontRequest, FontSet, FontSource};
+use crate::signs::{self, Signs};
 
 const MONO_ATLAS_SIZE: u32 = 2048;
 const COLOR_ATLAS_SIZE: u32 = 1024;
@@ -47,13 +48,24 @@ const COLOR_ATLAS_SIZE: u32 = 1024;
 /// for a 6K screen of text with no two characters alike.
 const DOUBLINGS: u32 = 2;
 const GLYPH_PAD: u32 = 2;
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct GlyphKey {
-    pub text: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub wide: bool,
+pub enum GlyphKey {
+    /// What is in most cells: a character and no mark over it.
+    Char {
+        ch: char,
+        bold: bool,
+        italic: bool,
+        wide: bool,
+    },
+    /// What is in a cell with more than that.
+    Text {
+        text: String,
+        bold: bool,
+        italic: bool,
+        wide: bool,
+    },
+    /// A character that [`Signs`] has a picture of.
+    Sign(char),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,6 +97,17 @@ pub struct CellMetrics {
     pub underline_thickness_px: f32,
     pub strikeout_y_px: f32,
     pub scale: f32,
+}
+
+impl CellMetrics {
+    fn sign_cell(&self) -> signs::Cell {
+        signs::Cell {
+            width: self.width_px as u32,
+            height: self.height_px as u32,
+            line: self.scale.round().max(1.0) as u32,
+            baseline: (self.height_px - self.descent_px).max(0.0) as u32,
+        }
+    }
 }
 
 struct ShelfPacker {
@@ -197,6 +220,8 @@ pub struct GlyphAtlas {
     frame: u64,
     generation: u64,
     fonts: FontSet,
+    /// What is drawn without a font, for the cell as it is.
+    pub signs: Signs,
     pub metrics: CellMetrics,
     request: FontRequest,
 }
@@ -212,6 +237,7 @@ impl GlyphAtlas {
 
         let scale = scale.max(1.0);
         let fonts = find_fonts(request, scale);
+        let metrics = metrics_of(&fonts, scale);
 
         Ok(Self {
             device,
@@ -220,7 +246,8 @@ impl GlyphAtlas {
             cache: HashMap::with_capacity(512),
             frame: 0,
             generation: 0,
-            metrics: metrics_of(&fonts, scale),
+            signs: Signs::new(metrics.sign_cell()),
+            metrics,
             fonts,
             request: request.clone(),
         })
@@ -235,6 +262,7 @@ impl GlyphAtlas {
         }
         self.fonts = find_fonts(request, scale);
         self.metrics = metrics_of(&self.fonts, scale);
+        self.signs = Signs::new(self.metrics.sign_cell());
         self.request = request.clone();
         self.clear_cache();
         true
@@ -325,20 +353,66 @@ impl GlyphAtlas {
     }
 
     fn rasterize(&mut self, key: &GlyphKey) -> CachedGlyph {
-        if key.text.is_empty() || key.text.chars().all(|c| c == ' ' || c == '\0') {
+        match key {
+            GlyphKey::Char {
+                ch,
+                bold,
+                italic,
+                wide,
+            } => {
+                let mut text = [0; 4];
+                self.rasterize_text(ch.encode_utf8(&mut text), (*bold, *italic), *wide)
+            }
+            GlyphKey::Text {
+                text,
+                bold,
+                italic,
+                wide,
+            } => self.rasterize_text(text, (*bold, *italic), *wide),
+            GlyphKey::Sign(ch) => {
+                let picture = self.signs.picture(*ch);
+                self.place_exactly(self.metrics.height_px as u32, &picture)
+            }
+        }
+    }
+
+    /// A picture as wide as a cell, with nothing around it.
+    fn place_exactly(&mut self, height: u32, picture: &[u8]) -> CachedGlyph {
+        let width = self.metrics.width_px as u32;
+        let Some(uv) = self.place(false, width, height, picture) else {
+            return empty_glyph();
+        };
+        CachedGlyph {
+            uv,
+            width_px: width as f32,
+            height_px: height as f32,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            is_color: false,
+            empty: false,
+        }
+    }
+
+    fn rasterize_text(
+        &mut self,
+        text: &str,
+        (bold, italic): (bool, bool),
+        wide: bool,
+    ) -> CachedGlyph {
+        if text.is_empty() || text.chars().all(|c| c == ' ' || c == '\0') {
             return empty_glyph();
         }
 
-        let face = self.face_for(key.bold, key.italic);
+        let face = self.face_for(bold, italic);
         let smear_px = face.smear_px;
-        let cf_str = CFString::from_str(&key.text);
+        let cf_str = CFString::from_str(text);
         let Some(attr_str) = make_attributed_string(&cf_str, &face.font) else {
             return empty_glyph();
         };
         let line = unsafe { CTLine::with_attributed_string(&attr_str) };
-        let is_color = line_has_color_glyphs(&line) || looks_like_color_emoji(&key.text);
+        let is_color = line_has_color_glyphs(&line) || looks_like_color_emoji(text);
 
-        let cell_w = self.metrics.width_px * if key.wide { 2.0 } else { 1.0 };
+        let cell_w = self.metrics.width_px * if wide { 2.0 } else { 1.0 };
         let cell_h = self.metrics.height_px;
         // Generous horizontal padding so italic overhangs & wide symbols never clip.
         let pad_x = (self.metrics.width_px * 0.35).ceil();
@@ -660,7 +734,7 @@ mod tests {
     use objc2_metal::MTLCreateSystemDefaultDevice;
 
     fn key(c: char) -> GlyphKey {
-        GlyphKey {
+        GlyphKey::Text {
             text: c.into(),
             bold: false,
             italic: false,
