@@ -3024,7 +3024,13 @@ tethra-pane|end
     fn the_host_says_who_else_looks_at_the_session_and_how_large_their_window_is() {
         let Some(lab) = Lab::start() else { return };
         let Some(sh) = installed("sh") else { return };
-        lab.session("s1", &sh, &lab.home());
+        // The pane is bash. `session` passes bash's flags, and on Linux `sh`
+        // is dash, which exits on them. The session is then already gone, and
+        // the first capture fails. The report itself is still read by sh.
+        let Some(bash) = installed("bash") else {
+            return;
+        };
+        lab.session("s1", &bash, &lab.home());
         let count = |wanted: usize| {
             let started = Instant::now();
             loop {

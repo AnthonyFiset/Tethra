@@ -12,17 +12,23 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
 
 ## Before the merge, in this order
 
-1. CI on the pull request. It is the first time the branch is built on Linux. **It has no Windows job:** Windows is
-   first built by `release.yml`, when a tag is pushed. Build it on a Windows machine before that.
+1. CI on the pull request. Linux runs the full gate. **Windows is built in CI** (`windows-build` in `ci.yml`): the Tauri
+   app for `x86_64-pc-windows-msvc`, then `cargo test` of the crates that compile there. No signing, no installer, no
+   `latest.json`. Use the app on a Windows machine before release; the job only compiles and tests.
 2. A person works in it for a day on a Mac, with their own prompt, plugins and hosts, and goes through "What only a
    person can check" in `QA.md`, section 3 (half an hour).
-3. Choose the version number; the app still says 0.5.1.
+3. The version in the tree stays 0.5.1. The release of this branch will be **v0.6.0**. Nothing here bumps it.
 4. Merge, and **release within days.** The branch fixes security faults of 0.5.1, and the open pull request shows them.
 
 ## What was checked, by running it
 
 - `scripts/ci-check.sh` on 92de666: 22 steps passed, with 2,666 frontend tests, all Rust tests, and 47 recorded sessions
-  in WebKit and Chrome (94 of 94). Only documents have changed since.
+  in WebKit and Chrome (94 of 94).
+- Linux after that, on bash 5.2 and zsh 5.9 (Rust 1.100). Clippy's `chunks_exact` lint is fixed with `as_chunks`. A bash
+  5 shell with `set -u` and a string `PROMPT_COMMAND` reaches its prompt. Closing a local terminal whose program is not
+  reading no longer sticks on Linux. A pane-state test was starting dash with bash's flags; the pane is bash and the
+  report is still read by `sh`. The shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1`. Tests that need a Unix
+  shell are not part of the Windows job.
 - The real Mac app in an isolated copy: `scripts/app-qa.mjs`, 16 of 16, and more than 20 drivers that are not in the
   repository (blocks, typing, splits, tabs, pagers, lost connections, the lock, transfers, slow hosts).
 - Random sessions in the real app: short and long output, bursts, `less`, vi, Ctrl+L, zoom, lost connections and locks in
@@ -35,8 +41,9 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
 
 ## Never checked
 
-Linux and Windows; `scripts/qa-terminal.sh` (needs Docker; `scripts/qa-rig.sh` passes instead); bash 4 and 5, fish, zsh
-before 5.9; a real input method, VoiceOver, the trackpad, real sleep, a real coding agent for an hour, real prompt plugins.
+The Windows app in use (CI builds and tests it, and does not sign or publish); `scripts/qa-terminal.sh` (needs Docker;
+`scripts/qa-rig.sh` passes instead); bash 4, fish, zsh before 5.9; a real input method, VoiceOver, the trackpad, real
+sleep, a real coding agent for an hour, real prompt plugins. Bash 5.2 and zsh 5.9 were run on Linux.
 
 ## Against Warp
 

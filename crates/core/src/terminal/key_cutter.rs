@@ -60,7 +60,9 @@ impl KeyCutter {
         digits.copy_from_slice(key.expose().as_bytes());
 
         let mut steps = Zeroizing::new([HALF as u8; 256]);
-        for half in digits.chunks_exact(HALF) {
+        // A constant length, so each half is an array. The key is exactly two.
+        let (halves, _) = digits.as_chunks::<HALF>();
+        for half in halves {
             for (at, &digit) in half[..HALF - 1].iter().enumerate() {
                 let step = &mut steps[usize::from(digit)];
                 *step = (*step).min((HALF - 1 - at) as u8);

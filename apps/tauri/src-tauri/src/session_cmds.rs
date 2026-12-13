@@ -76,7 +76,7 @@ impl ActivityClock {
         let stamp = millis(now).saturating_add(1);
         let interval = millis(self.interval);
         self.passed_on
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
                 (last == 0 || stamp.saturating_sub(last) >= interval).then_some(stamp)
             })
             .is_ok()

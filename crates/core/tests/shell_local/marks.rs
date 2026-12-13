@@ -504,15 +504,16 @@ fn a_long_line_is_cut_and_says_so() {
         let Some(mut lab) = Lab::open(keyed(Setup::new(shell, Place::Direct))) else {
             continue;
         };
-        // From a file: a line this long is not typed safely everywhere.
+        // Pasted, in pieces: typing each character repaints every row of a
+        // line this long, and the prompt does not come back in time.
         let long = format!("true {}é", "é".repeat(8995));
         fs::write(lab.home().join("long"), &long).expect("a long line");
         lab.run_line("history -s dummy 2>/dev/null; HISTFILE=/dev/null");
+        lab.type_keys(b"\x1b[200~");
         for piece in long.as_bytes().chunks(512) {
             lab.type_keys(piece);
-            lab.terminal().listen(std::time::Duration::from_millis(60));
         }
-        let from = lab.type_keys(b"\r");
+        let from = lab.type_keys(b"\x1b[201~\r");
         lab.prompt_after(from);
         let marks = heard(&mut lab, SECRET);
         let last = commands(&marks).pop().expect("the long command");
@@ -1110,7 +1111,9 @@ fn a_shell_inside_the_shell_is_left_alone() {
     lab.terminal().listen(std::time::Duration::from_millis(500));
     let inner = lab.terminal().heard_since(after).to_vec();
     let text = String::from_utf8_lossy(&inner).into_owned();
-    assert!(text.contains("\ninner\r\n"), "{text:?}");
+    // bash 5 turns bracketed paste off with a carriage return before it runs
+    // the line, so the output need not be preceded by a line feed.
+    assert!(text.contains("inner\r\n"), "{text:?}");
     assert!(
         !text.contains("133;") && !text.contains("__tethra"),
         "{text:?}"

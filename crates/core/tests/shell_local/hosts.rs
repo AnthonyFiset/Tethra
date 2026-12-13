@@ -42,6 +42,10 @@ impl Host {
         for dir in [&root.join("home"), &root.join("sockets"), &tmp] {
             fs::create_dir(dir).expect("a directory of the host");
         }
+        fs::write(root.join("home/.hushlogin"), "").expect("hushlogin");
+        // Ubuntu loads zsh/newuser when the account has no start-up file, and
+        // that menu takes the first line. An empty file keeps it out.
+        fs::write(root.join("home/.zshenv"), "").expect("zshenv");
         Host {
             _dir: dir,
             shell: shell.into(),
@@ -90,6 +94,7 @@ impl Host {
             ("SHELL_SESSIONS_DISABLE", "1".to_owned()),
             ("BASH_SILENCE_DEPRECATION_WARNING", "1".to_owned()),
             ("skip_global_compinit", "1".to_owned()),
+            ("DEBIAN_PREVENT_KEYBOARD_CHANGES", "1".to_owned()),
         ];
         let command = vec![self.shell.display().to_string(), "-c".to_owned(), line];
         Terminal::open(&env, command, &self.home())

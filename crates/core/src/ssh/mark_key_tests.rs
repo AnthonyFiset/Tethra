@@ -364,8 +364,13 @@ async fn a_host_is_asked_for_the_empty_row() {
         let mut shells = 0;
         for command in server.seen().commands_once(2).await {
             // Its quotes are written as numbers, and one for tmux stands in
-            // quotes of its own.
-            let plain = command.replace("\\047", "").replace(['\'', '\\'], "");
+            // quotes of its own. The line is several quoted words: a word
+            // may end between a quote and the row, and the shell joins them
+            // with an empty IFS.
+            let plain = command
+                .replace("' '", "")
+                .replace("\\047", "")
+                .replace(['\'', '\\'], "");
             let pieces = plain.split("TETHRA_PROMPT_ROW=").skip(1);
             // The hook has one of its own, for a shell in its place.
             for piece in pieces.filter(|piece| !piece.starts_with('2')) {

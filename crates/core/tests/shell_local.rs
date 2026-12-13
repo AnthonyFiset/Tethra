@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ssh_client_core::terminal::{
     BlockEvent, HookShell, Osc133Parser, TMUX_INTEGRATION_VERSION, local_shell_plan,
@@ -1392,7 +1392,9 @@ fn full_width_line_keeps_its_last_cell_in_bash() {
         install_programs(&lab);
         let turn = lab.run_line(&format!("fullrow {COLS}"));
         let written = turn.after_output(full_row.as_bytes());
-        // Unless a line end comes behind it, which is as good as the wrap.
+        // bash 5 enables bracketed paste after the hook's row. Unless a line
+        // end comes behind the cursor restore, which is as good as the wrap.
+        let written = written.strip_suffix(b"\x1b[?2004h").unwrap_or(written);
         let without_row = written.strip_suffix(b"\x1b8\r\n").unwrap_or(written);
         assert!(
             !without_row.windows(2).any(|bytes| bytes == b"\x1b8"),
@@ -1594,8 +1596,20 @@ PS1='$(lab_tag)zp%% '
 
 /// What a command typed as `keys` prints, in a local tab.
 fn printed_by(lab: &mut Lab, keys: &str) -> String {
-    let from = lab.type_keys(keys.as_bytes());
-    let turn = lab.prompt_after(from);
+    let started = Instant::now();
+    let mut from = lab.type_keys(keys.as_bytes());
+    // Readline reprints PS1, marks and all, when Tab shows candidates. That
+    // prompt is not the one after the command.
+    let turn = loop {
+        let turn = lab.prompt_after(from);
+        if turn.mark("133;C").is_some() {
+            break turn;
+        }
+        if started.elapsed() > PATIENCE {
+            panic!("output mark in {}", show(&turn.bytes));
+        }
+        from += turn.bytes.len();
+    };
     let output = turn.mark("133;C").expect("output mark").end;
     let end = turn.mark("133;D").expect("end mark").start;
     String::from_utf8_lossy(&turn.bytes[output..end]).into_owned()

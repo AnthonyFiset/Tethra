@@ -447,10 +447,12 @@ impl Turn {
     pub fn after_last_line(&self) -> &[u8] {
         let prompt = self.prompt_mark();
         let before = &self.bytes[..prompt.start];
-        // The line end of the empty row is none of the command's.
-        let line_end = before
+        // bash 5 writes bracketed-paste on after the empty row. The line end
+        // of that row is none of the command's.
+        let searching = before.strip_suffix(BASH_PASTE_ON).unwrap_or(before);
+        let line_end = searching
             .strip_suffix(b"\r\n")
-            .unwrap_or(before)
+            .unwrap_or(searching)
             .iter()
             .rposition(|&byte| byte == b'\n')
             .map_or(0, |at| at + 1);
@@ -644,6 +646,9 @@ impl Lab {
         let bin = root.join("bin");
         fs::create_dir_all(&home).expect("lab home");
         fs::create_dir_all(&bin).expect("lab bin");
+        // Ubuntu's /etc/bash.bashrc prints a sudo hint when this file is
+        // missing and the account can use sudo. A lab has no use for it.
+        fs::write(home.join(".hushlogin"), "").expect("hushlogin");
 
         let mut path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display());
         if let Some(dir) = tmux.as_deref().and_then(Path::parent) {
@@ -661,6 +666,9 @@ impl Lab {
             ("SHELL_SESSIONS_DISABLE", "1".to_owned()),
             ("BASH_SILENCE_DEPRECATION_WARNING", "1".to_owned()),
             ("skip_global_compinit", "1".to_owned()),
+            // Ubuntu's /etc/zsh/zshrc otherwise writes keypad sequences to
+            // stdout, including into a file a command's output was sent to.
+            ("DEBIAN_PREVENT_KEYBOARD_CHANGES", "1".to_owned()),
             // The hooks may ask git for the branch: keep it away from the
             // machine's configuration and from a repository above the lab.
             ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
@@ -1608,6 +1616,10 @@ impl ResetRules {
     };
 }
 
+/// What bash 5's readline writes after `PROMPT_COMMAND` and before `PS1`:
+/// bracketed paste on. The hook has already ended its row.
+const BASH_PASTE_ON: &[u8] = b"\x1b[?2004h";
+
 /// Check that the bytes a hook wrote before a prompt cannot move the cursor
 /// or erase anything: outside OSC and DCS strings they may only reset modes.
 ///
@@ -1628,7 +1640,10 @@ pub fn check_prompt_reset(shell: Shell, bytes: &[u8], rules: ResetRules) -> Resu
     ];
     let bytes = match shell {
         Shell::Zsh => skip_zsh_end_of_line_mark(bytes),
-        Shell::Bash | Shell::Dash => bytes,
+        // bash 5 turns bracketed paste on after PROMPT_COMMAND returns and
+        // before it draws PS1. The hook has already written the empty row.
+        Shell::Bash => bytes.strip_suffix(BASH_PASTE_ON).unwrap_or(bytes),
+        Shell::Dash => bytes,
     };
     let fail = |what: &str| Err(format!("{what} in {}", show(bytes)));
     let bytes = match bytes.strip_suffix(b"\r\n") {

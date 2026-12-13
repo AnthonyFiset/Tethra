@@ -664,16 +664,20 @@ __tethra_theirs() {
 __tethra_order() {
   local nl=$'\n' parts
   if [ "${BASH_VERSINFO[0]}" -gt 5 ] || { [ "${BASH_VERSINFO[0]}" = 5 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; then
-    # An array since 5.1, every element a part.
-    local count=${#PROMPT_COMMAND[@]} part
+    # An array since 5.1, but only when something made it one. A shell that
+    # never set it, and one that still holds a string (what this function
+    # writes, and what most start-up files write), must not be asked for
+    # ${#PROMPT_COMMAND[@]}. `set -u` calls that unbound and the shell exits
+    # before the first prompt.
+    local part
     local -a kept
     kept=()
-    if [ "$count" -ge 2 ] && [ "${PROMPT_COMMAND[0]}" = "$__tethra_first" ] &&
-      [ "${PROMPT_COMMAND[count - 1]}" = "$__tethra_last" ]; then
-      return 0
-    fi
-    __tethra_locked PROMPT_COMMAND && return 0
     case $(declare -p PROMPT_COMMAND 2>/dev/null) in 'declare -a'*)
+      if [ "${#PROMPT_COMMAND[@]}" -ge 2 ] && [ "${PROMPT_COMMAND[0]}" = "$__tethra_first" ] &&
+        [ "${PROMPT_COMMAND[${#PROMPT_COMMAND[@]} - 1]}" = "$__tethra_last" ]; then
+        return 0
+      fi
+      __tethra_locked PROMPT_COMMAND && return 0
       for part in "${PROMPT_COMMAND[@]}"; do
         __tethra_theirs "$part"
         [ -z "$__tethra_r" ] || kept+=("$__tethra_r")

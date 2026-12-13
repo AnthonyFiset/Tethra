@@ -6,7 +6,7 @@ mod fingerprint;
 mod handler;
 mod kept_history;
 mod links;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod links_tests;
 #[cfg(all(test, unix))]
 mod mark_key_tests;
@@ -14,10 +14,10 @@ mod mux_client;
 #[cfg(all(test, unix))]
 mod real_server_tests;
 mod session;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod session_end_tests;
 mod sftp;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod test_server;
 mod tunnel;
 

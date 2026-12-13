@@ -478,7 +478,9 @@ impl GlyphAtlas {
         // are text.
         let is_color = found.has_color
             && pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|px| px.iter().any(|channel| *channel != px[0]));
         if joined && !is_color {
             return empty_glyph();
@@ -487,7 +489,9 @@ impl GlyphAtlas {
             // Crisp coverage for the R8Unorm texture: white on transparent
             // black, so the largest channel has the full smoothed coverage.
             pixels = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|px| px.iter().copied().max().unwrap_or(0))
                 .collect();
             if pixels.iter().all(|&covered| covered == 0) {

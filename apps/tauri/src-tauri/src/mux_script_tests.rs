@@ -204,6 +204,7 @@ fn a_host_that_has_run_nothing_has_said_nothing() {
 
 /// The directories that a login adds to the `PATH` count, whatever the login
 /// shell is and whatever else is in the files that add them.
+#[cfg(unix)]
 #[test]
 fn the_tools_of_a_login_are_found_behind_every_login_shell() {
     let Some(lab) = Lab::start() else { return };

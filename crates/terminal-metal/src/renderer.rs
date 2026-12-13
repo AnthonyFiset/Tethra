@@ -1351,7 +1351,7 @@ mod tests {
                 let both = self.places(px, m).zip(self.places(&right, m));
                 for (is, should_be) in both.skip(from).take(part.len()) {
                     let ink = |rows: &[&[u8]]| {
-                        let mut pixels = rows.iter().flat_map(|row| row.chunks_exact(4));
+                        let mut pixels = rows.iter().flat_map(|row| row.as_chunks::<4>().0);
                         pixels.any(|px| px[..3] != [0x0d; 3])
                     };
                     assert!(ink(&should_be), "the reference has no picture of a glyph");

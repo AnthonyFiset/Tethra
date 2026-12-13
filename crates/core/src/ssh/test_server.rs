@@ -379,8 +379,6 @@ impl TestServer {
     /// in their home that holds `lines`. There is a tmux in that home that does
     /// `tmux` whatever it is asked.
     pub(crate) fn log_in_with(&self, shell: &str, start_up: &str, lines: &str, tmux: &str) {
-        use std::os::unix::fs::PermissionsExt;
-
         let shell = shell.to_owned();
         self.reach.login_shell.set(shell).expect("one login shell");
         let home = self._home.path();
@@ -390,8 +388,12 @@ impl TestServer {
         std::fs::create_dir_all(&programs).expect("a folder");
         let program = programs.join("tmux");
         std::fs::write(&program, format!("#!/bin/sh\n{tmux}\n")).expect("a program");
-        let runs = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(program, runs).expect("it can be run");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(program, runs).expect("it can be run");
+        }
     }
 
     /// From now on clients can read files: every folder holds what `listing`

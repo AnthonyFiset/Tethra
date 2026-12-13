@@ -129,6 +129,53 @@ jobs:
 
       - run: scripts/ci-check.sh --step rig-qa
 
+  # The desktop app and the crates that build on Windows. A release is still
+  # made by release.yml: this job does not sign, bundle or write latest.json.
+  windows-build:
+    name: windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/ui
+
+      - name: Build the desktop app for x86_64-pc-windows-msvc
+        run: cargo build -p tethra --target x86_64-pc-windows-msvc --locked
+
+      - name: Test core
+        run: cargo test -p core --lib --bins --features sync-http --target x86_64-pc-windows-msvc --locked
+
+      - name: Test platform
+        run: cargo test -p platform --target x86_64-pc-windows-msvc --locked
+
+      - name: Test platform-desktop
+        run: cargo test -p platform-desktop --target x86_64-pc-windows-msvc --locked
+
+      - name: Test platform-ios
+        run: cargo test -p platform-ios --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the sync server
+        run: cargo test -p tethra-sync-server --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the terminal engine stub
+        run: cargo test -p terminal-metal --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the desktop crate
+        run: cargo test -p tethra --target x86_64-pc-windows-msvc --locked
+
   ios-portability:
     name: ios-core-check
     runs-on: macos-latest

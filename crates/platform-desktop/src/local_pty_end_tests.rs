@@ -125,13 +125,17 @@ fn the_signal_that_ended_a_program_is_reported() {
 }
 
 /// The numbers differ between systems, so the system is asked.
+///
+/// bash is asked, not `/bin/sh`. On Debian and Ubuntu that is dash, and its
+/// `kill -l` has no name for SIGSTKFLT: signal 16 comes back as `16`. bash
+/// names it STKFLT, which is the name the kernel and SSH use.
 #[test]
 fn signals_have_the_names_the_system_gives_them() {
     for number in 1..32 {
-        let told = Command::new("/bin/sh")
+        let told = Command::new("bash")
             .args(["-c", &format!("kill -l {number}")])
             .output()
-            .expect("ask the shell");
+            .expect("ask bash");
         let name = String::from_utf8_lossy(&told.stdout).trim().to_owned();
         // Two names for one signal.
         let name = name.replace("POLL", "IO");
@@ -246,10 +250,9 @@ impl Owner {
         let child = pair.slave.spawn_command(command).expect("spawn");
         drop(pair.slave);
         let output = pair.master.try_clone_reader().expect("a reader");
-        let writer = pair.master.take_writer().expect("a writer");
         let (commands, received) = std_mpsc::channel();
         let (ended, end) = oneshot::channel();
-        super::spawn_worker(received, pair.master, writer, child, ended).expect("a thread");
+        super::spawn_worker(received, pair.master, child, ended).expect("a thread");
         Self {
             commands,
             output: BufReader::new(output),
@@ -259,8 +262,19 @@ impl Owner {
 
     fn line(&mut self) -> String {
         let mut line = String::new();
-        self.output.read_line(&mut line).expect("output");
-        line.trim().to_owned()
+        let asked = Instant::now();
+        loop {
+            match self.output.read_line(&mut line) {
+                Ok(0) => panic!("the program printed nothing"),
+                Ok(_) => return line.trim().to_owned(),
+                // Linux reads are non-blocking, so the line may not be here yet.
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(asked.elapsed() < LIMIT, "the program printed nothing");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("output: {error}"),
+            }
+        }
     }
 
     /// Ask for something, and give back where the answer comes.

@@ -713,6 +713,20 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     assert.ok(job.lines.some((line) => /^\s+run: npm ci --prefix apps\/ui$/.test(line)));
   });
 
+  test("the windows-build job builds the desktop app and tests the crates that build on Windows", () => {
+    const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("windows-build");
+    assert.ok(job, "ci.yml has a job windows-build");
+    assert.ok(job.lines.some((line) => /^\s+runs-on:\s+windows-latest\s*$/.test(line)));
+    const text = job.lines.join("\n");
+    assert.match(text, /cargo build -p tethra --target x86_64-pc-windows-msvc --locked/);
+    for (const crate of ["core", "platform", "platform-desktop", "platform-ios", "tethra-sync-server", "terminal-metal", "tethra"]) {
+      assert.match(text, new RegExp(`cargo test -p ${crate} .*--target x86_64-pc-windows-msvc --locked`));
+    }
+    // A build, not a release: no installer, no signature, no update manifest.
+    assert.doesNotMatch(text, /tauri-action|signtool|latest\.json|Authenticode/);
+    assert.equal(job.steps.length, 0);
+  });
+
   test("the terminal-qa job runs the Docker gate with the script a person runs", () => {
     const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("terminal-qa");
     assert.ok(job, "ci.yml has a job terminal-qa");

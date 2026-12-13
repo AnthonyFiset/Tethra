@@ -40,7 +40,9 @@ impl MarkKey {
             .try_fill_bytes(raw.as_mut())
             .map_err(|e| Error::Crypto(format!("failed to generate a mark key: {e}")))?;
         let mut digits = [0u8; Self::LEN];
-        for (pair, byte) in digits.chunks_exact_mut(2).zip(raw.iter()) {
+        // A constant length, so each pair is an array. Every byte becomes two digits.
+        let (pairs, _) = digits.as_chunks_mut::<2>();
+        for (pair, byte) in pairs.iter_mut().zip(raw.iter()) {
             pair[0] = HEX_DIGITS[usize::from(byte >> 4)];
             pair[1] = HEX_DIGITS[usize::from(byte & 0x0f)];
         }

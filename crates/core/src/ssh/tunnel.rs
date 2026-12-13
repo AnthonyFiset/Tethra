@@ -405,7 +405,8 @@ async fn pipe_remote_connection(
     Ok(())
 }
 
-#[cfg(test)]
+// Tunnels here are opened through a Unix login shell.
+#[cfg(all(test, unix))]
 mod tests {
     use std::time::Instant;
 

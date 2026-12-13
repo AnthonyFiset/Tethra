@@ -1849,7 +1849,8 @@ pub fn private_key_appears_encrypted(key_bytes: &[u8]) -> bool {
     upper.contains("ENCRYPTED") || upper.contains("PROC-TYPE: 4,ENCRYPTED")
 }
 
-#[cfg(test)]
+// A login shell and `/bin/sh`. Windows runs the same checks in CI on Linux.
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::AlwaysApprove;
     use super::super::test_server::TestServer;

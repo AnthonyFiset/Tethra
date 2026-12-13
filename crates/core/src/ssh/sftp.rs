@@ -774,7 +774,8 @@ fn paths_would_nest(remote: &Path, local: &Path) -> bool {
     remote == local
 }
 
-#[cfg(test)]
+// The file browser is exercised against a Unix login shell.
+#[cfg(all(test, unix))]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;

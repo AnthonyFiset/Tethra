@@ -2,7 +2,9 @@
 
 use std::convert::Infallible;
 use std::future::poll_fn;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(not(target_os = "linux"))]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
@@ -22,6 +24,13 @@ use tokio::sync::{mpsc, oneshot};
 
 const OUTPUT_CAPACITY: usize = 128;
 const READ_CHUNK: usize = 64 * 1024;
+/// How long a non-blocking read waits for the next byte. The pump already
+/// holds output for a few milliseconds, so this stays inside that.
+#[cfg(target_os = "linux")]
+const READ_PAUSE: Duration = Duration::from_millis(5);
+/// How long a full terminal waits before a close is noticed.
+#[cfg(target_os = "linux")]
+const WRITE_PAUSE: Duration = Duration::from_millis(20);
 
 /// How often it is looked whether a program has ended.
 const LOOK_INTERVAL: Duration = Duration::from_millis(100);
@@ -94,7 +103,6 @@ impl LocalPty for DesktopLocalPty {
 
         let place = shell_place(child.as_ref(), pair.master.as_ref());
         let reader = pair.master.try_clone_reader().map_err(local_error)?;
-        let writer = pair.master.take_writer().map_err(local_error)?;
         let master = pair.master;
 
         let (output_tx, output_rx) = mpsc::channel(OUTPUT_CAPACITY);
@@ -106,7 +114,7 @@ impl LocalPty for DesktopLocalPty {
 
         let (commands, command_rx) = std_mpsc::channel();
         let (end_tx, end_rx) = oneshot::channel();
-        let worker = spawn_worker(command_rx, master, writer, child, end_tx)?;
+        let worker = spawn_worker(command_rx, master, child, end_tx)?;
 
         Ok((
             Box::new(DesktopLocalPtySession {
@@ -148,7 +156,18 @@ fn forward_output(
     let mut buffer = vec![0u8; READ_CHUNK];
     loop {
         let count = match terminal.read(&mut buffer) {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return,
+            // Linux reads are non-blocking. The crate allows no `unsafe`, so
+            // this waits a moment instead of polling the descriptor.
+            #[cfg(target_os = "linux")]
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if output_is_closing(&mut closing) {
+                    break;
+                }
+                std::thread::sleep(READ_PAUSE);
+                continue;
+            }
+            Err(_) => return,
             Ok(count) => count,
         };
         let data = Bytes::copy_from_slice(&buffer[..count]);
@@ -213,9 +232,18 @@ type Input = (Vec<u8>, std_mpsc::Sender<Result<()>>);
 /// has to be after the program has ended: it enters a line when it goes, which
 /// would run whatever is typed at the prompt.
 fn spawn_writer(
-    mut writer: Box<dyn Write + Send>,
+    master: &dyn MasterPty,
     closing: Arc<AtomicBool>,
 ) -> Result<std_mpsc::Sender<Input>> {
+    // A full Linux terminal does not wake a blocked write when its program
+    // is killed, so a close would wait for ever. Writes return as soon as
+    // the buffer is full. The flag belongs to the master, so the reader
+    // sees it too. Letting the library's writer go still enters a line, and
+    // with this flag that cannot block.
+    #[cfg(target_os = "linux")]
+    set_nonblocking(master.as_raw_fd())?;
+    let mut terminal = master.take_writer().map_err(local_error)?;
+
     let (input, waiting) = std_mpsc::channel::<Input>();
     std::thread::Builder::new()
         .name("tethra-local-pty-writer".into())
@@ -224,7 +252,10 @@ fn spawn_writer(
                 if closing.load(Ordering::SeqCst) {
                     continue;
                 }
-                let written = writer.write_all(&data).and_then(|_| writer.flush());
+                #[cfg(target_os = "linux")]
+                let written = write_without_blocking(&mut terminal, &data, &closing);
+                #[cfg(not(target_os = "linux"))]
+                let written = terminal.write_all(&data).and_then(|_| terminal.flush());
                 let _ = reply.send(written.map_err(local_error));
             }
         })
@@ -232,16 +263,72 @@ fn spawn_writer(
     Ok(input)
 }
 
+#[cfg(target_os = "linux")]
+fn set_nonblocking(fd: Option<std::os::fd::RawFd>) -> Result<()> {
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+
+    let fd = fd.ok_or_else(|| PlatformError::LocalPty("the terminal has no descriptor".into()))?;
+    let flags = fcntl(fd, FcntlArg::F_GETFL).map_err(local_error)?;
+    let mut flags = OFlag::from_bits_truncate(flags);
+    if flags.contains(OFlag::O_NONBLOCK) {
+        return Ok(());
+    }
+    flags.insert(OFlag::O_NONBLOCK);
+    fcntl(fd, FcntlArg::F_SETFL(flags)).map_err(local_error)?;
+    Ok(())
+}
+
+/// A full buffer waits until the program reads, or until the session closes.
+#[cfg(target_os = "linux")]
+fn write_without_blocking(
+    terminal: &mut Box<dyn std::io::Write + Send>,
+    data: &[u8],
+    closing: &AtomicBool,
+) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let mut rest = data;
+    while !rest.is_empty() {
+        if closing.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                ErrorKind::BrokenPipe,
+                "local terminal closed",
+            ));
+        }
+        match terminal.write(rest) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    ErrorKind::WriteZero,
+                    "local terminal closed",
+                ));
+            }
+            Ok(count) => rest = &rest[count..],
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(WRITE_PAUSE);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn output_is_closing(closing: &mut mpsc::Receiver<Infallible>) -> bool {
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    matches!(closing.try_recv(), Err(TryRecvError::Disconnected))
+}
+
 /// The thread that owns the program. `ended` hears how it ended.
 fn spawn_worker(
     commands: std_mpsc::Receiver<Command>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     ended: oneshot::Sender<PtyEnd>,
 ) -> Result<JoinHandle<()>> {
     let closing = Arc::new(AtomicBool::new(false));
-    let input = spawn_writer(writer, Arc::clone(&closing))?;
+    let input = spawn_writer(master.as_ref(), Arc::clone(&closing))?;
     std::thread::Builder::new()
         .name("tethra-local-pty-control".into())
         .spawn(move || {
@@ -272,8 +359,14 @@ fn spawn_worker(
                         break PtyEnd::Closed;
                     }
                     Err(std_mpsc::RecvTimeoutError::Timeout) => match child.try_wait() {
-                        Ok(Some(status)) => break exited(child.as_mut(), &status),
+                        Ok(Some(status)) => {
+                            // A write into a full terminal is still waiting.
+                            // The program has gone, so it will not read.
+                            closing.store(true, Ordering::SeqCst);
+                            break exited(child.as_mut(), &status);
+                        }
                         Err(_) => {
+                            closing.store(true, Ordering::SeqCst);
                             break PtyEnd::Exited {
                                 status: None,
                                 signal: None,

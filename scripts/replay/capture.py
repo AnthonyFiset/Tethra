@@ -90,9 +90,6 @@ def exchange(fd, data, wait):
             timeout = min(silence - (now - last), rest)
         ready, free, _ = select.select([fd], [fd] if left else [], [], timeout / 1000.0)
         try:
-            if free:
-                left = left[os.write(fd, left):]
-                last = max(last, now_ms())
             if ready:
                 chunk = os.read(fd, 65536)
                 ended = not chunk
@@ -100,6 +97,11 @@ def exchange(fd, data, wait):
                 last = max(last, now_ms())
                 if not matched and pattern.search(buf):
                     matched = True
+            # Read the end first. A Linux pty still accepts a write after the
+            # program has gone, and that byte would look as if the shell took it.
+            if free and not ended:
+                left = left[os.write(fd, left):]
+                last = max(last, now_ms())
         except BlockingIOError:
             continue
         except OSError as error:
@@ -199,6 +201,8 @@ def prepare_rig(job):
         shutil.copytree(fixture_home, home, symlinks=True)
     else:
         os.makedirs(home)
+    # Ubuntu's /etc/bash.bashrc prints a sudo hint when this file is missing.
+    write_file(os.path.join(home, ".hushlogin"), "", 0o600)
     setup = os.path.join(job["fixtureDir"], "setup.sh")
     if os.path.isfile(setup):
         env = {
@@ -464,6 +468,8 @@ def record(job):
         "TZ": "UTC",
         "TMPDIR": tmp,
         "PATH": STD_PATH,
+        # Ubuntu's /etc/zsh/zshrc otherwise prints keypad sequences on stdout.
+        "DEBIAN_PREVENT_KEYBOARD_CHANGES": "1",
     }
     if job.get("markKeyEnv"):
         env["TETHRA_MARK_KEY"] = job["markKeyEnv"]
