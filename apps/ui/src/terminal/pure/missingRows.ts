@@ -37,12 +37,19 @@ export interface Shown {
   /** Row `row` of the terminal came no earlier than row `place` of what was
    * kept: what is further up there is none of the rows from it on. */
   since?: { row: number; place: number };
+  /** The rows above `row` were there before the output began that gap `gap`
+   * and those below it are in. */
+  before?: { row: number; gap: number };
 }
 
 export interface Kept {
   rows: readonly string[];
   /** There was nothing above the first one. */
   whole: boolean;
+  /** The terminal has no room for what is above the first one. */
+  enough?: boolean;
+  /** tmux has dropped what was above the first one. */
+  dropped?: boolean;
 }
 
 /** Rows of what was kept that belong into a gap: they take the place of those
@@ -67,7 +74,9 @@ export interface Plan {
 }
 
 /** So many different texts have to agree, where the same rows could stand
- * further up than what was kept goes, or where the two differ further up. */
+ * further up than what was kept goes, or where the two differ further up. That
+ * is enough only of rows that the output has not printed itself: a program that
+ * prints the same 1,000 rows six times has all of them at six places. */
 const PROOF = 4;
 
 /** Whether there are enough of them in `rows`. */
@@ -123,14 +132,17 @@ function agreeAbove(part: Int32Array, all: Int32Array): Int32Array {
  * top of the terminal, and it can be that the two have nothing in common from
  * some row on: the terminal was cleared, or tmux was, or a program has drawn
  * there. `seen`: there are such rows, but not at one place only. `starts`: what
- * was kept has to begin within them.
+ * was kept has to begin within them. `old`: so many of the rows were there
+ * before the output that the gap is in.
  */
 function placeOfFirst(
   part: Int32Array,
   kept: Int32Array,
   whole: boolean,
+  enough: boolean,
   fits: (place: number) => boolean,
-  starts = false,
+  starts: boolean,
+  old: number,
 ): { top: number | null; seen: boolean } {
   const { length } = part;
   if (length === 0) return { top: null, seen: false };
@@ -152,13 +164,14 @@ function placeOfFirst(
     [best, top] = [agree[place], place];
   }
   const seen = proves(part.subarray(length - best));
-  if (top === null || places > 1) return { top: null, seen };
-  if (best === length) return { top: whole || seen ? top : null, seen };
-  if (best === top) {
-    // It ends there for no other reason only where nothing was left out.
-    const proven = whole || seen;
-    return { top: cutOff === 1 && proven ? top : null, seen };
-  }
+  const agreed = length - best;
+  // What ends where the kept rows begin fills the terminal with them.
+  const fillsIt = enough && (best === top || (best === length && seen && old > 0));
+  const certain = whole || fillsIt || proves(part.subarray(agreed, Math.max(agreed, old)));
+  if (top === null || places > 1 || !certain) return { top: null, seen };
+  if (best === length) return { top, seen };
+  // It ends there for no other reason only where nothing was left out.
+  if (best === top) return { top: cutOff === 1 ? top : null, seen };
   return { top: seen && cutOff === 0 ? top : null, seen };
 }
 
@@ -218,6 +231,11 @@ export function planFill(shown: Shown, kept: Kept): Plan {
 
   /** Whether what was kept goes as far up as this row. */
   const isBelow = (row: number): boolean => shown.since !== undefined && row >= shown.since.row;
+  /** How many of the first rows of piece `i` are older than the output. */
+  const older = (i: number): number => {
+    const { before } = shown;
+    return before && i >= before.gap ? Math.min(before.row, pieces[i].to) - pieces[i].from : 0;
+  };
 
   // The lowest place of every piece, from the last one up. That one ends where
   // what is kept ends.
@@ -240,7 +258,10 @@ export function planFill(shown: Shown, kept: Kept): Plan {
       if (place <= earliest(to - 1)) return false;
       return place <= below - room(i) && begins(i, place);
     };
-    return placeOfFirst(x.subarray(from, to), h, kept.whole || isBelow(from), fits, starts);
+    // As below: what is above piece 0 stays open in any case.
+    const old = i > 0 && kept.dropped ? to - from : older(i);
+    const { whole, enough = false } = kept;
+    return placeOfFirst(x.subarray(from, to), h, whole || isBelow(from), enough, fits, starts, old);
   };
   /** The piece at the top, or the one that what was kept begins in. */
   let first = low.findIndex((at) => at !== null) - 1;
@@ -264,7 +285,12 @@ export function planFill(shown: Shown, kept: Kept): Plan {
     const last = low[i];
     if (last === null) continue;
     // It could be further up than what was kept goes.
-    if (!anchored && !isBelow(pieces[i].from) && !proves(x.subarray(pieces[i].from, pieces[i].to))) continue;
+    if (!anchored && !isBelow(pieces[i].from)) {
+      // More of it is asked for first. Where tmux has no more, there is nothing
+      // else to go by: the places above it stay open, and say so.
+      if (!kept.whole && !kept.dropped && !kept.enough) continue;
+      if (!proves(x.subarray(pieces[i].from, pieces[i].to))) continue;
+    }
     anchored = true;
     for (let at = Math.max(above + free, earliest(pieces[i].from)); at <= last; at++) {
       if (!stands(i, at)) continue;

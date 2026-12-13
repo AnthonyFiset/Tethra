@@ -99,6 +99,32 @@ test("the widths that the two give a sign make no other row of it", () => {
   assert.notEqual(plainRow("a  b"), plainRow("a b"));
 });
 
+test("output that repeats itself is not taken for its own end", () => {
+  // 50 rows, six times. The terminal has the first 60 and the screen, and what
+  // was kept begins in the last time of them.
+  const old = ["$ ls", "a", "b", "c", "$ cat it it it it it it"];
+  const output = Array.from({ length: 300 }, (_, i) => `row ${i % 50}`);
+  const truth = [...old, ...output];
+  const rows = [...truth.slice(0, 65), ...truth.slice(-6)];
+  const shown = { rows, gaps: [{ from: 65, to: 65 }], screen: 6, most: 1000, before: { row: 5, gap: 0 } };
+  const some = planFill(shown, { rows: truth.slice(-40), whole: false });
+  assert.deepEqual([some.fills, some.closed, some.more], [[], [], true]);
+  // Where tmux has no more than that, the place stays open.
+  const last = planFill(shown, { rows: truth.slice(-40), whole: false, dropped: true });
+  assert.deepEqual([last.fills, last.closed], [[], []]);
+  for (const kept of [
+    { rows: truth, whole: true },
+    // The rows that were there before are among them.
+    { rows: ["x", ...truth], whole: false },
+  ]) {
+    const plan = planFill(shown, kept);
+    assert.deepEqual(filled(rows, shown.gaps, kept, plan), truth);
+  }
+  // There is no room for more than was kept.
+  const full = planFill({ ...shown, most: 40 }, { rows: truth.slice(-40), whole: false, enough: true });
+  assert.deepEqual(full.closed, [0]);
+});
+
 test("whatever is left out, only what stood there is put in", () => {
   // A small generator of its own, so that a failure comes again.
   let state = 20_260;
@@ -115,7 +141,13 @@ test("whatever is left out, only what stood there is put in", () => {
     // Few texts: the same rows stand at many places. Many: hardly any.
     const texts = [1, 2, 3, 8, 1000][random(5)];
     const word = (): string => (random(6) === 0 ? "" : `t${random(texts)} and more`);
-    const truth = Array.from({ length: 30 + random(120) }, word);
+    let truth = Array.from({ length: 30 + random(120) }, word);
+    // Output that prints the same rows over and over, behind rows of before.
+    const old = random(4) === 0 ? 5 + random(10) : 0;
+    if (old > 0) {
+      const again = truth.slice(0, 10 + random(40));
+      truth = [...named("old ", 1, old), ...Array.from({ length: 2 + random(4) }, () => again).flat()];
+    }
     const rows: string[] = [];
     /** The row of the truth that each row of the terminal is. */
     const is: number[] = [];
@@ -149,19 +181,30 @@ test("whatever is left out, only what stood there is put in", () => {
     }
     if (rows.length < screen || gaps.length === 0) continue;
     const dropped = random(3) === 0 ? random(truth.length - screen) : 0;
-    const kept: Kept = { rows: truth.slice(dropped), whole: dropped === 0 };
     const most = random(3) === 0 ? rows.length + random(30) : 1000;
+    const kept: Kept = { rows: truth.slice(dropped), whole: dropped === 0, enough: truth.length - dropped >= most };
+    const before = old > 0 ? { row: is.filter((at) => at < old).length, gap: 0 } : undefined;
     // Some row is known to have come after some other.
     const row = random(rows.length);
     const place = Math.max(0, is[row] - random(40)) - dropped;
     const since = random(2) === 0 && place >= 0 ? { row, place } : undefined;
-    const plan = planFill({ rows, gaps, screen, most, since }, kept);
+    const plan = planFill({ rows, gaps, screen, most, since, before }, kept);
     const label = `run ${run}`;
     assert.equal(plan.moved, false, label);
 
     const over = plan.fills.find((fill) => fill.over);
     /** How many rows leave at the top. What was in them is of no interest. */
     const leaving = filled(rows, gaps, kept, plan).length - most;
+    // Nothing is open and the terminal is full: what it shows are the last rows
+    // of the truth. Whether a row is that one, or the same one of an earlier
+    // time, nobody can see.
+    if (leaving >= 0 && plan.closed.length === gaps.length) {
+      const all = filled(rows, gaps, kept, plan);
+      assert.deepEqual(all.slice(leaving), truth.slice(-most), label);
+      filledGaps += gaps.length;
+      complete += 1;
+      continue;
+    }
     const added = (before: number): number =>
       plan.fills.reduce((sum, { gap, from, to }) => {
         return gap < before ? sum + to - from - (gaps[gap].to - gaps[gap].from) : sum;
@@ -171,6 +214,9 @@ test("whatever is left out, only what stood there is put in", () => {
       const { to } = gaps[over.gap];
       assert.deepEqual(kept.rows.slice(over.from, over.to), truth.slice(is[to] - (over.to - over.from), is[to]), label);
     }
+    // The same rows go on further up than anybody will see: those that are put
+    // in below an open place can be of another time, and that place says so.
+    if (old > 0 && kept.enough && !plan.closed.includes(0)) continue;
     // Closed places one after the other: from the piece above the first of them
     // to the piece below the last one the text is the truth.
     for (let gap = start + (over ? 1 : 0); gap < gaps.length; gap++) {

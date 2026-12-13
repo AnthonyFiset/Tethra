@@ -148,6 +148,28 @@ test("rows that tmux threw away come back, also where the new screen begins in c
   assert.equal(rowsMissing(session.id, 0, Infinity), false);
 });
 
+test("output that prints the same rows again and again is not taken for shorter than it was", async (t) => {
+  const once = Array.from({ length: 1100 }, (_, i) => `row ${i}`);
+  const all = ["$ cat it it it", ...once, ...once, ...once];
+  const session = open(t, "rig");
+  const asked = mockKeptRows((_id, rows) => {
+    const history = all.length - 12;
+    const above = Math.min(rows, history);
+    const text = all.slice(history - above).join("\r\n");
+    return { cols: 40, rows: 12, above, history, whole: above === history, fullScreen: false, text };
+  });
+  // The first rows, and after a whole screen of line feeds the last ones.
+  const screen = all.slice(-12).map((row) => `${row}\x1b[K`);
+  const start = all.slice(1, 900).join("\r\n");
+  await play(session, ["$ cat it it it", `\r\n${start}\r\n\x1b[12;1H${"\n".repeat(30)}\x1b[H${screen.join("\r\n")}`]);
+  await rowsSettled(session.id);
+  const rows = textOf(session.terminal);
+  assert.equal(rowsMissing(session.id, 0, Infinity), rows.length !== all.length);
+  assert.deepEqual(rows.length, all.length);
+  assert.deepEqual(rows, all);
+  assert.deepEqual(asked.map(({ rows }) => rows), [1000, 5000]);
+});
+
 test("a terminal without tmux asks nothing, and is written to as before", async (t) => {
   const asked = mockKeptRows(() => RECORDINGS["short rows"].kept);
   const session = open(t, null);

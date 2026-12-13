@@ -147,6 +147,9 @@ export function installMissingRows(host: FillHost): Filler {
   let rest = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let notBefore = 0;
+  /** Where the output began that the oldest open place is in: the cursor was
+   * there when the output had been calm for the last time. */
+  let begun: { row: IMarker; typed: boolean } | null = null;
   let asking = false;
   /** When the host was asked last. */
   let askedAt = 0;
@@ -373,6 +376,10 @@ export function installMissingRows(host: FillHost): Filler {
         most: most + rows.length - normalNow().length,
         tied: new Set(tied.map((row) => there(row))),
         since: since ? { row: there(since.row), place: since.place } : undefined,
+        before:
+          begun && !begun.row.isDisposed
+            ? { row: there(begun.row.line) + (begun.typed ? 1 : 0), gap: places.findIndex(isOpen) }
+            : undefined,
       },
       kept,
     );
@@ -412,9 +419,13 @@ export function installMissingRows(host: FillHost): Filler {
     const gaps: Gap[] = before.map(({ from, to, cut }) => ({ from: at(from), to: to.line, cut }));
     const tied = rowsOfBlocks(sessionId);
     const since = sinceKnown(answer, keptRows);
-    const plan =
-      planOver(gaps, tied, since, { rows: keptRows, whole: answer.whole }, cleared) ??
-      planOver(gaps, tied, since, { rows: keptRows, whole: answer.whole }, []);
+    const told: Kept = {
+      rows: keptRows,
+      whole: answer.whole,
+      enough: answer.above >= (terminal.options.scrollback ?? 0),
+      dropped: answer.above === answer.history,
+    };
+    const plan = planOver(gaps, tied, since, told, cleared) ?? planOver(gaps, tied, since, told, []);
     if (!plan) return false;
     if (plan.moved) return inVain();
     if (plan.fills.length > 0) {
@@ -529,6 +540,14 @@ export function installMissingRows(host: FillHost): Filler {
         return;
       }
       const now = Date.now();
+      if (now - lastOutput >= CALM_MS) {
+        flow.after(() => {
+          if (disposed || hasOpen() || terminal.buffer.active.type !== "normal") return;
+          begun?.row.dispose();
+          // The command is on that row, and it is older than what it prints.
+          begun = { row: terminal.registerMarker(0), typed: normalNow().cursorX > 0 };
+        });
+      }
       flood = now - lastOutput < CALM_MS ? flood + output.length : output.length;
       lastOutput = now;
       mayRedraw ||= flood > FLOOD;
@@ -620,6 +639,7 @@ export function installMissingRows(host: FillHost): Filler {
       clearTimeout(timer);
       release();
       drop(new Set(places));
+      begun?.row.dispose();
       for (const hook of hooks) hook.dispose();
       if (fillers.get(sessionId) === filler) fillers.delete(sessionId);
     },
