@@ -1296,9 +1296,10 @@ __tethra_l_signs() {
   [[ $BUFFER == *[^$'\n\t'\ -~]* ]] || return
   # Where characters are bytes, the ones below are none.
   local text=$'\xc3\xa9'
-  # A joiner, the emoji selector, the letters of flags and the skin tones.
+  # A joiner, the emoji selector, the letters of flags, the skin tones, and the
+  # ones that make the flags of England, Scotland and Wales.
   (( ${#text} == 1 )) &&
-    [[ $BUFFER == *[$'\xe2\x80\x8d\xef\xb8\x8f\xf0\x9f\x87\xa6'-$'\xf0\x9f\x87\xbf\xf0\x9f\x8f\xbb'-$'\xf0\x9f\x8f\xbf']* ]]
+    [[ $BUFFER == *[$'\xe2\x80\x8d\xef\xb8\x8f\xf0\x9f\x87\xa6'-$'\xf0\x9f\x87\xbf\xf0\x9f\x8f\xbb'-$'\xf0\x9f\x8f\xbf\xf3\xa0\x80\xa0'-$'\xf3\xa0\x81\xbf']* ]]
 }
 __tethra_l_report() {
   [[ ${CONTEXT-start} == (start|cont) ]] || return 0

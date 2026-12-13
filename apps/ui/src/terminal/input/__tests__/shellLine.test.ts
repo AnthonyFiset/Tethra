@@ -29,8 +29,13 @@ test("what a line editor can do is what it says, and no more", () => {
   assert.deepEqual(parseCan("I;v=1;s=bash;c=0;esc=-1;two=;l=10;x=l=1"), { ...none, redraws: true });
 });
 
+/** A black flag, and letters without a shape that say which one. */
+const tagged = (letters: string): string =>
+  `\u{1f3f4}${[...letters].map((letter) => String.fromCodePoint(0xe0000 + letter.charCodeAt(0))).join("")}\u{e007f}`;
+const ENGLAND = tagged("gbeng");
+
 test("a line is told that the terminal cannot show", () => {
-  for (const text of ["a\nb", "\tls", "a 👍🏽", "🇨🇦", "👩\u200d👧 b", "❤\ufe0f", "1\ufe0f\u20e3"]) {
+  for (const text of ["a\nb", "\tls", "a 👍🏽", "🇨🇦", "👩\u200d👧 b", "❤\ufe0f", "1\ufe0f\u20e3", ENGLAND]) {
     assert.equal(isTold(text), true, JSON.stringify(text));
   }
   for (const text of ["", "ls", "a 👍", "漢字", "e\u0301", "❤"]) assert.equal(isTold(text), false, text);
@@ -53,6 +58,13 @@ test("what cannot be read is no line, and what nobody could see is not shown", (
   assert.equal(parseLine("L;-"), "unshown");
   // Two people in one picture, and the same in what is suggested.
   assert.notEqual(parseLine("L;0;0;👩‍👧;;0"), "unshown");
+  // The flags that there are, and nothing else that can be said with such letters.
+  for (const flag of [ENGLAND, tagged("gbsct"), tagged("gbwls")]) {
+    assert.notEqual(parseLine(`L;0;0;a ${flag}${flag};;0`), "unshown");
+  }
+  for (const text of [tagged("rm-rf"), `${ENGLAND.slice(0, -2)}`, `a${ENGLAND.slice(2)}`, `${ENGLAND}\u{e0061}`]) {
+    assert.equal(parseLine(`L;0;0;${text};;0`), "unshown", JSON.stringify(text));
+  }
   const line = parseLine("L;1;0;a;b\\x1b;0");
   assert.ok(line && line !== "unshown" && line.suggestion === "");
 });

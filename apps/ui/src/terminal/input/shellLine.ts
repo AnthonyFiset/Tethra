@@ -41,7 +41,7 @@ export interface ShellCan {
  * where anything is that stands behind it.
  */
 export const hasSign = (text: string): boolean =>
-  /[\u200d\ufe0f\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}]/u.test(text);
+  /[\u200d\ufe0f\u{1f1e6}-\u{1f1ff}\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]/u.test(text);
 
 /**
  * The terminal does not show what this line is: it has a line end, a tab, which
@@ -95,6 +95,10 @@ export function parseCan(body: string): ShellCan {
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
 /** Characters without a shape, but for those that make one of two others. */
 const UNSEEN = /(?![\u200c\u200d])[\p{Cf}\u2028\u2029]/u;
+/** England, Scotland and Wales: a flag that such characters make another one of. */
+const FLAGS =
+  /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/gu;
+const isHidden = (text: string): boolean => CONTROL.test(text) || UNSEEN.test(text.replace(FLAGS, ""));
 
 /**
  * Reads the body of a report `L;…`. "unshown": the shell does not send this
@@ -112,11 +116,11 @@ export function parseLine(body: string): ToldLine | "unshown" | null {
   // The shell counts characters, and a string has its units.
   const characters = [...text];
   if (Number(stands) > characters.length) return null;
-  if (CONTROL.test(text) || UNSEEN.test(text)) return "unshown";
+  if (isHidden(text)) return "unshown";
   return {
     text,
     caret: characters.slice(0, Number(stands)).join("").length,
-    suggestion: CONTROL.test(suggestion) || UNSEEN.test(suggestion) ? "" : suggestion,
+    suggestion: isHidden(suggestion) ? "" : suggestion,
     obeys: vi === "1",
     number: Number(number),
   };
