@@ -391,6 +391,34 @@ async fn a_person_may_take_their_time_over_a_new_host() {
     assert!(opened.expect("no panic").expect("a terminal"));
 }
 
+/// A shell without a terminal prints its prompt and takes no keys. sshd starts
+/// one all the same when it has no terminal left or may not give one.
+#[tokio::test]
+async fn a_host_that_gives_no_terminal_is_not_taken_for_one_that_does() {
+    let server = TestServer::start().await;
+    server.stand_in("", "echo '$ '; cat").await;
+    let (manager, host_id, hosts) = server.client_and_hosts().await;
+    let size = PtySize::new(80, 24);
+    for agent in [false, true] {
+        let mut host = hosts.get(host_id).await.expect("the host");
+        host.forward_agent = agent;
+        hosts.insert(host).await;
+
+        server.has_terminals(false);
+        for name in [None, NAME] {
+            let opened = manager.open_pty_named(host_id, size, name).await;
+            let refused = opened.map(|_| ()).expect_err("there is none");
+            assert!(matches!(refused, Error::NoTerminal), "{refused}");
+        }
+        server.has_terminals(true);
+        let mut pty = open(&manager, host_id).await;
+        still_echoes(&mut pty, "here").await;
+        pty.handle.close().await.expect("close");
+    }
+    // The connection was good for the next attempt.
+    assert!(server.seen().logins() <= 2, "{}", server.seen().logins());
+}
+
 /// Servers allow ten channels on a connection unless told otherwise, and a
 /// terminal may come to need one.
 #[tokio::test]

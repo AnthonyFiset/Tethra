@@ -701,20 +701,21 @@ impl SessionManager {
         &self,
         host_id: Uuid,
         link: Arc<Link>,
-        channel: Channel<russh::client::Msg>,
+        mut channel: Channel<russh::client::Msg>,
         size: PtySize,
         integrate: bool,
         want_agent: bool,
         agent_status: AgentForwardStatus,
         opens: Opens<'_>,
     ) -> Result<PtyOpenResult> {
-        if want_agent && let Err(err) = channel.agent_forward(true).await {
+        // No answer is asked for: the first one is that about the terminal.
+        if want_agent && let Err(err) = channel.agent_forward(false).await {
             tracing::warn!(%err, "auth-agent-req@openssh.com failed");
         }
 
         channel
             .request_pty(
-                false,
+                true,
                 "xterm-256color",
                 size.cols,
                 size.rows,
@@ -770,6 +771,18 @@ impl SessionManager {
                 channel.exec(true, cmd.as_str()).await?;
             }
             Opens::Shell { .. } => channel.request_shell(true).await?,
+        }
+        // The command is on its way already, so that nobody waits for this
+        // answer any longer than for what the command prints.
+        if !gives_a_terminal(&mut channel).await {
+            tracing::info!(%host_id, "the host gives no terminal");
+            let _ = channel.close().await;
+            if self.links.keep(host_id, &link) {
+                let (rest, _) = channel.split();
+                let is_over = is_really_over(ChannelEnd::default(), rest, Arc::clone(&link));
+                self.links.check(host_id, &link, is_over);
+            }
+            return Err(Error::NoTerminal);
         }
         let mux_session = opens.mux_session();
 
@@ -1439,6 +1452,24 @@ impl ChannelEnd {
     fn is_over(&self) -> bool {
         self.closed || self.status.is_some() || self.signal.is_some()
     }
+}
+
+/// Whether the host gives the terminal that it was asked for before anything
+/// else. Without one it runs the command all the same: a shell prints its prompt
+/// then, and takes no keys. A host that does not answer has not refused.
+async fn gives_a_terminal(channel: &mut Channel<russh::client::Msg>) -> bool {
+    let answer = async {
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) | None => return true,
+                Some(ChannelMsg::Failure | ChannelMsg::Close) => return false,
+                Some(_) => {}
+            }
+        }
+    };
+    tokio::time::timeout(ANSWER_LIMIT, answer)
+        .await
+        .unwrap_or(true)
 }
 
 /// Carry input and output between the app and a terminal's channel until

@@ -183,6 +183,7 @@ impl ServerTerminal {
 struct Reach {
     full: AtomicBool,
     runs_nothing: AtomicBool,
+    has_no_terminal: AtomicBool,
     /// Nobody who logs in gets an answer.
     keeps_waiting: AtomicBool,
     /// How many wait for that.
@@ -359,6 +360,12 @@ impl TestServer {
     /// carries files.
     pub(crate) fn refuse_commands(&self) {
         self.reach.runs_nothing.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether there is a terminal for whoever asks for one from now on. A
+    /// command runs without it, as it does with OpenSSH.
+    pub(crate) fn has_terminals(&self, yes: bool) {
+        self.reach.has_no_terminal.store(!yes, Ordering::SeqCst);
     }
 
     /// From now on a plain command that contains `needle` runs `script` in its
@@ -827,6 +834,9 @@ impl Handler for Connection {
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.reach.has_no_terminal.load(Ordering::SeqCst) {
+            return session.channel_failure(channel);
+        }
         self.channels.insert(channel, Kind::Terminal);
         self.reach.terminals.lock().await.push(ServerTerminal {
             connection: session.handle(),

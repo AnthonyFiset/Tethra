@@ -414,9 +414,14 @@ mod tests {
                 begun.elapsed()
             );
         }
-        TcpListener::bind(("127.0.0.1", free))
-            .await
-            .expect("the port is free again");
+        // Another test may take it for a moment.
+        let free_again = async {
+            while TcpListener::bind(("127.0.0.1", free)).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let free_again = tokio::time::timeout(Duration::from_secs(30), free_again).await;
+        assert!(free_again.is_ok(), "somebody still listens there");
     }
 
     /// Nobody else would end the connection that it was making.
