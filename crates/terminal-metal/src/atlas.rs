@@ -49,8 +49,9 @@ const COLOR_ATLAS_SIZE: u32 = 1024;
 /// for a 6K screen of text with no two characters alike.
 const DOUBLINGS: u32 = 2;
 const GLYPH_PAD: u32 = 2;
-/// How many keys are kept that there is nothing to draw for. They take no room
-/// in a texture, and so nothing else would ever throw them out.
+/// How many keys are kept that there is nothing to draw for, beside those on
+/// the screen. They take no room in a texture, and so nothing else would ever
+/// throw them out.
 const MOST_EMPTY: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -294,8 +295,12 @@ impl GlyphAtlas {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
         if self.empty > MOST_EMPTY {
-            self.cache.retain(|_, kept| !kept.glyph.empty);
-            self.empty = 0;
+            // Those of the last frame stay. A screen can have more of them, and
+            // would ask the font about each again in every frame.
+            let last = self.frame - 1;
+            self.cache
+                .retain(|_, kept| !kept.glyph.empty || kept.frame == last);
+            self.empty = self.cache.values().filter(|k| k.glyph.empty).count();
         }
         for sheet in [&mut self.mono, &mut self.color] {
             sheet.used_before = std::mem::take(&mut sheet.used);
@@ -819,5 +824,27 @@ mod tests {
         atlas.begin_frame();
         atlas.get_or_rasterize(&text[0]);
         assert_eq!((atlas.mono.used, atlas.mono.used_before), (1, text.len()));
+    }
+
+    /// A screen can be full of emoji that a program joined at random. The font
+    /// is asked about each of them once, and not again in every frame.
+    #[test]
+    fn what_has_no_picture_is_kept_while_it_is_on_the_screen() {
+        let Some(device) = MTLCreateSystemDefaultDevice() else {
+            eprintln!("skipped: no Metal device");
+            return;
+        };
+        let mut atlas = GlyphAtlas::new(device, &FontRequest::default(), 2.0).unwrap();
+        let blank = |n: usize| GlyphKey::Joined(" ".repeat(n));
+        let mut kept = Vec::new();
+        for lengths in [1..MOST_EMPTY + 10, 1..MOST_EMPTY + 10, 1..2, 1..2] {
+            atlas.begin_frame();
+            kept.push((atlas.cache.len(), atlas.empty));
+            for n in lengths {
+                assert!(atlas.get_or_rasterize(&blank(n)).empty);
+            }
+        }
+        let all = MOST_EMPTY + 9;
+        assert_eq!(kept, [(0, 0), (all, all), (all, all), (1, 1)]);
     }
 }
