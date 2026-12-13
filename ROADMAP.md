@@ -1,6 +1,6 @@
 # Tethra roadmap
 
-_Revision 12 — 2026-12-12 (the terminal overhaul is built on a branch; v0.5.1 released: native Metal terminal + terminal fixes;
+_Revision 13 — 2026-12-13 (the terminal overhaul is built on a branch; v0.5.1 released: native Metal terminal + terminal fixes;
 v0.5.0 shipped 2026-08-31; Nov 14 sync-server fix; Azure resources provisioned for
 Phase 2 but not yet wired into code). Current plan. Filename stays `ROADMAP.md`;
 bump the revision line, not the name._
@@ -132,8 +132,8 @@ Branch `claude/terminal-warp-parity`, after a comparison with Warp: the shell te
 only it can make, so that headers, Copy and Re-run no longer guess from the screen; a real editor at the prompt with
 suggestions, a list of completions and the session's commands; command blocks with dividers, a header that stays and
 keyboard selection; themes with light ones, fonts and contrast; links; host tabs that survive lost connections, sleep
-and the lock; safe paste and clipboard rules; transfers that go on where they stopped. `CHANGELOG.md` has the list. Its
-version is not decided.
+and the lock; safe paste and clipboard rules; transfers that go on where they stopped. `CHANGELOG.md` has the list,
+`docs/TERMINAL-STATUS.md` what is left before the merge. Its version is not decided.
 
 ### Azure resources for Phase 2 — provisioned 2026-12-07, not yet wired into code
 

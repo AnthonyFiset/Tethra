@@ -1,0 +1,92 @@
+# The terminal overhaul: where it stands
+
+**As of 2026-12-13.** Branch `claude/terminal-warp-parity`, with a draft PR into `main`. Not merged, not released.
+Read this before you work on the terminal. The other documents answer other questions:
+
+- What changed for a user: [`CHANGELOG.md`](../CHANGELOG.md), "Unreleased".
+- How it works, and the traps: [`HANDOFF.md`](../HANDOFF.md), "The terminal after v0.5.1" and "Known landmines".
+- How it is tested: [`QA.md`](QA.md). What comes next: [`NEXT.md`](../NEXT.md).
+
+Size against v0.5.1: about 1,230 commits, 92,000 new lines of app code and 80,000 of tests. Nobody can read that line by
+line, so the merge rests on the checks below, CI and a person who has worked in it.
+
+## Before the merge, in this order
+
+1. CI on the pull request. **The branch had never been built on Linux or Windows before it.**
+2. A person works in it for a day on a Mac, with their own prompt, plugins and hosts, and goes through "What only a
+   person can check" in `QA.md`, section 3 (half an hour).
+3. Choose the version number; the app still says 0.5.1.
+4. Merge, and **release within days.** The branch fixes security faults of 0.5.1, and the open pull request shows them.
+
+## What was checked, by running it
+
+- `scripts/ci-check.sh` on 92de666: 22 steps passed, with 2,666 frontend tests, all Rust tests, and 47 recorded sessions
+  in WebKit and Chrome (94 of 94). Only documents have changed since.
+- The real Mac app in an isolated copy: `scripts/app-qa.mjs`, 16 of 16, and more than 20 drivers that are not in the
+  repository (blocks, typing, splits, tabs, pagers, lost connections, the lock, transfers, slow hosts).
+- Random sessions in the real app: short and long output, bursts, `less`, vi, Ctrl+L, zoom, lost connections and locks in
+  a random order in one tab, and after each step every printed row compared with what the tab has. This found five faults
+  that every reviewer had missed. After a change of `missingRows.ts`, `takenScreen.ts`, `givenBack.ts` or `resync.ts`, do
+  that again: build it on `scripts/dev-app.mjs` and `scripts/app-drive.mjs`.
+- Two review rounds with 63 findings: 61 fixed, one not seen again, one left (two-line commands in bash 3.2, below). **The
+  last fixes (40f46c2, feeb009) have tests, but no reviewer has read them.**
+- The vault format and the stamp on tmux sessions (4) are those of 0.5.1. One can go back, and its sessions live on.
+
+## Never checked
+
+Linux and Windows; `scripts/qa-terminal.sh` (needs Docker; `scripts/qa-rig.sh` passes instead); bash 4 and 5, fish, zsh
+before 5.9; a real input method, VoiceOver, the trackpad, real sleep, a real coding agent for an hour, real prompt plugins.
+
+## Against Warp
+
+Three judges used it and scored it on 2026-12-12. 100: a daily Warp user would notice no downgrade. 75: only enthusiasts
+notice. 50: a tier below, but comfortable. The scores are from before the last rounds of fixes; the final state has none.
+
+| Area | v0.5.1 | Branch |
+|---|---|---|
+| Looks | 50 | 73 |
+| Works | 49 | 65 |
+| Commands as blocks | 32 | 68 |
+| Prompt box, looks | 34 | 70 |
+| Typing and editing | 41 | 57 |
+| Colour and themes | 45 | 68 |
+| Sessions and SSH | 51 | 66 |
+
+Still missing:
+
+- Blocks, the prompt box and input methods on the native Metal engine (`NEXT.md`, task f).
+- The completion list, and suggestions from the shell's own history, outside zsh 5.9 and later.
+- Jump hosts, and login with a key from ssh-agent.
+- Output filters, bookmarks, changeable shortcuts, scrolling by pixels, pictures in the terminal.
+
+## Known faults
+
+Those that come from tmux are under task (d) in `NEXT.md`. Besides them:
+
+- A folder listing over SFTP that never ends grows in memory until its tab is closed. Recursive downloads have limits.
+- Clear while a program prints very fast (a line every 2 to 10 ms) can leave one row made of two lines, 3 to 5 times in 60.
+- bash 3.2 on a Mac: a command of two lines becomes two entries.
+- Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer stand in wrong columns in tabs that run in tmux.
+- `997;1n` was typed once into a new host tab, as if the answer about light and dark had come too late. Not seen again.
+- The prompt box says tmux on a host that has none (`shell_integration.rs`).
+- Six protections have no test of their own.
+
+## Defaults the owner has not confirmed
+
+They were chosen while building and can be turned round.
+
+- **Keys:** Shift+Cmd+T reopens a closed tab, so New Local Tab is Shift+Cmd+N. Cmd+Up chooses the last command, Cmd+R
+  lists commands, Shift+Cmd+O opens links. Option is Meta, except for characters such as `@` that a layout has only
+  there. Held keys repeat.
+- **Commands:** an empty row between them. Suggestions and the completion list are on. Exit status 130 is grey. Ctrl+L
+  keeps the rows above in the scrollback; Clear empties tmux's copy too.
+- **Tabs:** a shell that ends closes its tab, whatever its status. Closing a tab with a running program asks. A lost
+  connection is tried again after 1, 2, 5, 10, 20 and 30 seconds. An idle host session ends 10 seconds after its tab was
+  closed. New tabs and splits take the directory of the tab they come from. The last tabs open again at the start.
+- **Lock:** it ends connections and pauses transfers, refuses every command and hides the clipboard. Local shells live on.
+- **Safety:** programs may write the clipboard, not read it. A connection is given up after two questions without an
+  answer, 30 seconds apart. A login has 30 seconds until the greeting and 60 after it. A folder download stops at 128
+  levels or a million entries and skips names that lead out of the folder.
+- **Contrast** is raised for the named colours only.
+
+Already decided by the owner: blocks are on by default, and the Metal engine runs only with blocks off.

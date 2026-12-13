@@ -2,12 +2,13 @@
 
 _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT.md`](PROJECT.md) if needed._
 
-**As of:** 2026-12-12  
+**As of:** 2026-12-13  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
 **Branch / commit:** `main` (v0.5.1: native Metal terminal + terminal fixes, PR #5)  
 **Latest tag:** `v0.5.1` (2026-12-08)  
 **Latest release:** v0.5.1 (2026-12-08)  
-**In work:** branch `claude/terminal-warp-parity`, the terminal overhaul. Not merged, not released.  
+**In work:** branch `claude/terminal-warp-parity`, the terminal overhaul, with a draft PR. Not merged, not released.  
+**Its state, open faults and unconfirmed defaults:** [`docs/TERMINAL-STATUS.md`](docs/TERMINAL-STATUS.md)  
 **Current task:** [`NEXT.md`](NEXT.md) — look at that branch on a Mac, then merge it  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
 

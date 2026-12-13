@@ -15,7 +15,8 @@
 
 `claude/terminal-warp-parity` holds the terminal overhaul (what changed: `CHANGELOG.md`, "Unreleased"; how it works:
 `HANDOFF.md`). It is checked by machine only. Before it is merged somebody works in it on a Mac for a day, with their own
-shell prompt and hosts, and goes through "What only a person can check" in `docs/QA.md` (section 3).
+shell prompt and hosts, and goes through "What only a person can check" in `docs/QA.md` (section 3). The steps up to the
+release, what was and was not checked, known faults and defaults to confirm: `docs/TERMINAL-STATUS.md`.
 
 ## Candidate next tasks (PR-sized, in priority order)
 
@@ -113,6 +114,15 @@ screenshots; Windows/Linux drivers in v1 (macOS first — that's where
 WKWebView bites).
 
 ---
+
+### (f) Command blocks on the native Metal engine
+
+The biggest difference left from Warp. **Design first, and ask the owner:** "Metal only with blocks off" is their
+decision of 2026-12-08. Compare drawing headers and dividers in the native renderer (`crates/terminal-metal/src/`) with
+drawing them in the page over the native view: how rows are reserved, how headers keep their place while scrolling and
+at a resize, where the prompt box goes, input methods (the engine has none), tmux tabs, the cost per frame. Then small
+slices: headers of finished commands in a local tab, the header that stays and the block menu, the prompt box, host tabs.
+Done when the recorded sessions give the same blocks in both engines and `scripts/app-qa.mjs` passes on the native one.
 
 ## Not on this list
 
