@@ -269,6 +269,85 @@ test("what comes from the host while the answer is on its way stays below the ro
   assert.deepEqual(textOf(session.terminal), await keptRows(session.id, { ...kept, text: next }));
 });
 
+test("a place is not given up because output comes faster than the answers", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  const session = open(t, "rig");
+  let now = kept;
+  let ticks = 0;
+  const asked = mockKeptRows(() => {
+    const answer = now;
+    // A program goes on while the answer is on its way.
+    if (++ticks <= 5) {
+      writeTerminal(session.id, bytes(`tick ${ticks}\r\n`));
+      now = { ...now, above: now.above + 1, history: now.history + 1, text: `${now.text}tick ${ticks}\r\n` };
+    }
+    return answer;
+  });
+  await play(session, steps);
+  for (let i = 0; i < 5; i++) await rowsSettled(session.id, 60);
+  assert.ok(rowsMissing(session.id, 0, Infinity));
+  assert.deepEqual(getNotices(session.id), []);
+  await rowsSettled(session.id);
+  assert.equal(asked.length, 6);
+  assert.deepEqual(textOf(session.terminal), await keptRows(session.id, now));
+  assert.equal(rowsMissing(session.id, 0, Infinity), false);
+});
+
+test("the pauses get longer while the answers come too late", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const { steps, kept } = RECORDINGS["short rows"];
+  const session = open(t, "rig");
+  const asked: number[] = [];
+  const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  mockKeptRows(() => {
+    asked.push(Date.now());
+    writeTerminal(session.id, bytes(`tick ${asked.length}\r\n`));
+    return kept;
+  });
+  for (const step of steps) writeTerminal(session.id, bytes(step as string));
+  for (let i = 0; i < 8000; i++) {
+    t.mock.timers.tick(10);
+    await turn();
+  }
+  const pauses = asked.slice(1).map((at, i) => at - asked[i]);
+  assert.ok(pauses.length >= 3, `${pauses}`);
+  for (let i = 1; i < 3; i++) assert.ok(pauses[i] > 1.5 * pauses[i - 1], `${pauses}`);
+});
+
+test("where nobody answered, the host is asked once more with later output", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const session = open(t, "rig");
+  await play(session, steps);
+  t.mock.timers.tick(1000);
+  const refused = mockKeptRows(() => {
+    throw new Error("the vault is locked");
+  });
+  for (let i = 0; i < 5; i++) await rowsSettled(session.id, 60);
+  assert.equal(refused.length, 3);
+  assert.equal(getNotices(session.id).filter(({ key }) => key === "rowsMissing").length, 1);
+  const asked = mockKeptRows(() => kept);
+  await rowsSettled(session.id, 60);
+  assert.equal(asked.length, 0, "not at once");
+  t.mock.timers.tick(5000);
+  await rowsSettled(session.id);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(textOf(session.terminal), await keptRows(session.id, kept));
+});
+
+test("no terminal is made of a size that only the host says", async (t) => {
+  const { steps, kept } = RECORDINGS["short rows"];
+  const session = open(t, "rig");
+  mockKeptRows(() => ({ ...kept, cols: 200_000 }));
+  await play(session, steps);
+  const before = process.memoryUsage().arrayBuffers;
+  let most = 0;
+  const look = setInterval(() => (most = Math.max(most, process.memoryUsage().arrayBuffers - before)), 1);
+  await rowsSettled(session.id, 200);
+  clearInterval(look);
+  assert.ok(most < 100e6, `${Math.round(most / 1e6)} MB`);
+});
+
 test("the text of the host does nothing but stand there", async (t) => {
   const { steps, kept } = RECORDINGS["short rows"];
   // The backend lets none of it through. If it did:

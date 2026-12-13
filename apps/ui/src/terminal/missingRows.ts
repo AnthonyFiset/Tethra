@@ -35,6 +35,14 @@ const PAUSE_MS = 1000;
 const FLOOD = 1024;
 /** A place is given up after so many answers that did not settle it. */
 const TRIES = 3;
+/** Output that came while the host was asked makes its answer useless, but that
+ * says nothing about the place. The pause is twice as long each time, so many
+ * times. */
+const BUSY_MAX = 4;
+/** Where the host has not told, it is asked once more with output that comes
+ * this much later, and twice as late each time after that. */
+const AGAIN_MS = 5000;
+const AGAIN_MAX_MS = 300_000;
 /** More than the rows the terminal has since the first place are asked for:
  * so many times more, and so many at least. */
 const TIMES = 8;
@@ -83,6 +91,10 @@ interface Place {
   covered: boolean;
   /** What is above it and what is below it never stood together in tmux. */
   cut: boolean;
+  /** tmux has told all it has, and the place is still open. */
+  settled: boolean;
+  /** The user has heard of it. */
+  told: boolean;
 }
 
 /** Rows that were on the screen when a program cleared it. tmux has put them
@@ -122,6 +134,12 @@ export function installMissingRows(host: FillHost): Filler {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let notBefore = 0;
   let asking = false;
+  /** When the host was asked last. */
+  let askedAt = 0;
+  /** So many answers in a row were too late. */
+  let busy = 0;
+  let again = 0;
+  let againIn = AGAIN_MS;
   let lastOutput = 0;
   /** Output since it was calm. tmux throws some away where much of it waits
    * for its client, and draws the whole screen after that. */
@@ -166,7 +184,27 @@ export function installMissingRows(host: FillHost): Filler {
   };
   /** There is nothing more to learn from tmux about those that are left. */
   const giveUp = (): void => {
-    for (const place of places.filter(isOpen)) place.tries = TRIES;
+    for (const place of places.filter(isOpen)) {
+      place.tries = TRIES;
+      place.settled = true;
+    }
+  };
+  /** The answer, or that there is none, was of no use. */
+  const inVain = (): false => {
+    if (lastOutput >= askedAt) busy += 1;
+    else for (const place of places.filter(isOpen)) place.tries += 1;
+    return false;
+  };
+  /** Those that were given up although the host has never told: it did not
+   * answer, for instance, while the vault was locked. */
+  const takeUpAgain = (): void => {
+    if (again === 0 || Date.now() < again) return;
+    again = 0;
+    for (const place of places) {
+      if (place.state !== "missing" || place.settled) continue;
+      place.state = "open";
+      place.tries = TRIES - 1;
+    }
   };
   const drop = (some: ReadonlySet<Place>): void => {
     for (const place of some) {
@@ -190,6 +228,7 @@ export function installMissingRows(host: FillHost): Filler {
       if (!cut) {
         last.state = "open";
         last.tries = 0;
+        last.settled = false;
       }
       if (last.to.line === baseY) return;
       last.to.dispose();
@@ -204,6 +243,8 @@ export function installMissingRows(host: FillHost): Filler {
       state: cut ? "seen" : "open",
       covered: false,
       cut,
+      settled: false,
+      told: false,
     });
   };
 
@@ -343,16 +384,12 @@ export function installMissingRows(host: FillHost): Filler {
   /** Puts in what is certain. Returns whether more rows could tell more. */
   const settle = (answer: KeptRowsDto, kept: Terminal, rows: number): boolean => {
     tidy();
-    const stuck = (): false => {
-      for (const place of places.filter(isOpen)) place.tries += 1;
-      return false;
-    };
     if (terminal.buffer.active.type !== "normal" || host.hasScreen()) return false;
-    if (answer.cols !== terminal.cols || answer.rows !== terminal.rows) return stuck();
+    if (answer.cols !== terminal.cols || answer.rows !== terminal.rows) return inVain();
     const all = kept.buffer.normal;
     // A line too many or too few, and no row is where it seems to be.
     const count = all.baseY + all.cursorY + 1;
-    if (count !== answer.above + answer.rows) return stuck();
+    if (count !== answer.above + answer.rows) return inVain();
     const keptRows: string[] = [];
     for (let row = 0; row < count; row++) keptRows.push(all.getLine(row)?.translateToString(true) ?? "");
 
@@ -365,7 +402,7 @@ export function installMissingRows(host: FillHost): Filler {
       planOver(gaps, tied, since, { rows: keptRows, whole: answer.whole }, cleared) ??
       planOver(gaps, tied, since, { rows: keptRows, whole: answer.whole }, []);
     if (!plan) return false;
-    if (plan.moved) return stuck();
+    if (plan.moved) return inVain();
     if (plan.fills.length > 0) {
       const puts = plan.fills.map(({ gap, from, to, over }) => ({
         gap: gaps[gap],
@@ -383,6 +420,8 @@ export function installMissingRows(host: FillHost): Filler {
       above: keptRows.slice(Math.max(0, answer.above - ABOVE), answer.above),
     };
     tidy();
+    busy = 0;
+    againIn = AGAIN_MS;
     if (plan.fills.length > 0) host.onFilled();
     if (plan.more && answer.above === rows && hasOpen()) return true;
     giveUp();
@@ -399,10 +438,10 @@ export function installMissingRows(host: FillHost): Filler {
     if (disposed) return false;
     covered = answer?.fullScreen ?? false;
     if (covered) for (const place of places) place.covered = true;
-    if (!answer || covered) {
-      if (!answer) for (const place of places.filter(isOpen)) place.tries += 1;
-      return false;
-    }
+    if (!answer) return inVain();
+    if (covered) return false;
+    // Before there is a terminal of that size: the host can say any.
+    if (answer.cols !== terminal.cols || answer.rows !== terminal.rows) return inVain();
     // It is never on the page and nobody listens to it: whatever the text is,
     // nothing is answered, opened or copied.
     const kept = new Terminal({
@@ -428,7 +467,7 @@ export function installMissingRows(host: FillHost): Filler {
     if (disposed || asking || mux === null || !hasOpen()) return;
     if (terminal.buffer.active.type !== "normal" || host.hasScreen()) return;
     asking = true;
-    const begun = Date.now();
+    const begun = (askedAt = Date.now());
     const name = mux;
     const limit = Math.min(terminal.options.scrollback ?? 0, ROWS_MAX);
     const first = places.find(isOpen);
@@ -443,7 +482,8 @@ export function installMissingRows(host: FillHost): Filler {
       for (const place of places.filter(isOpen)) place.tries += 1;
     } finally {
       asking = false;
-      notBefore = Date.now() + Math.max(PAUSE_MS, 10 * (Date.now() - begun));
+      const pause = Math.max(PAUSE_MS, 10 * (Date.now() - begun));
+      notBefore = Date.now() + pause * 2 ** Math.min(busy, BUSY_MAX);
     }
     if (disposed) return;
     if (thrownAway && !covered && lastOutput < begun) {
@@ -453,9 +493,14 @@ export function installMissingRows(host: FillHost): Filler {
     }
     const given = places.filter((place) => isOpen(place) && place.tries >= TRIES);
     for (const place of given) place.state = "missing";
-    if (given.some((place) => !place.covered)) host.onMissing();
+    if (given.some((place) => !place.settled)) {
+      again = Date.now() + againIn;
+      againIn = Math.min(2 * againIn, AGAIN_MAX_MS);
+    }
+    if (given.some((place) => !place.covered && !place.told)) host.onMissing();
+    for (const place of given) place.told = true;
     if (!hasOpen()) release();
-    else if (!covered && Date.now() - lastOutput >= CALM_MS) schedule();
+    else if (!covered) schedule(Math.max(0, CALM_MS - (Date.now() - lastOutput)));
   };
 
   const filler: Filler = {
@@ -481,6 +526,7 @@ export function installMissingRows(host: FillHost): Filler {
       }
       flow.write(output.subarray(done), received, () => {
         onParsed?.();
+        takeUpAgain();
         if (hasOpen()) schedule();
       });
     },
@@ -509,6 +555,7 @@ export function installMissingRows(host: FillHost): Filler {
         const late = setTimeout(resolve, limit);
         flow.after(() => {
           tidy();
+          takeUpAgain();
           waiting.push(() => {
             clearTimeout(late);
             resolve();
