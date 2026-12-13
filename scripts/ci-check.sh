@@ -142,7 +142,7 @@ find_sheets() {
 }
 
 step_tailwind() {
-  local sheets
+  local sheets class
   find_sheets
   # A missing @tailwindcss/oxide binary, or a stale compiled vite.config.js
   # shadowing vite.config.ts, both yield a stylesheet with zero utility
@@ -151,6 +151,14 @@ step_tailwind() {
     echo "FAIL: built CSS has no Tailwind utilities; check the Tailwind plugin"
     return 1
   fi
+  # A width with a name that the theme does not have yields no rule, and no
+  # error either: the sidebar was as wide as the longest title in it.
+  while IFS= read -r class; do
+    if ! grep -qE "\.${class}[{,]" "${sheets[@]}"; then
+      echo "FAIL: a component has the class ${class}, and the built CSS has no rule for it; see the theme in apps/ui/src/styles.css"
+      return 1
+    fi
+  done < <(grep -rhoE "[\"' \`]w-[a-z][a-z-]*" apps/ui/src --include='*.tsx' --exclude-dir=__tests__ | tr -d "\"' \`" | sort -u)
 }
 
 step_css_no_tests() {
