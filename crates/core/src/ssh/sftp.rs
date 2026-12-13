@@ -672,7 +672,8 @@ impl SftpSession {
         Ok(PathBuf::from(resolved))
     }
 
-    pub async fn close(self) -> Result<()> {
+    /// Ends the connection. What still waits for the host gets an error.
+    pub async fn close(&self) -> Result<()> {
         let _ = self.sftp.close().await;
         let _ = self
             .link
@@ -752,9 +753,11 @@ fn paths_would_nest(remote: &Path, local: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::Duration;
 
-    use super::super::test_server::{FILE, TestServer};
+    use super::super::links_tests::time_passes;
+    use super::super::test_server::{ENDLESS, FILE, TestServer};
     use super::{SftpSession, TransferControl, goes_on_at};
     use crate::Error;
 
@@ -892,6 +895,25 @@ mod tests {
         let saved = saved.expect("it goes on after it was given up");
         assert!(matches!(saved, Err(Error::TransferCancelled)), "{saved:?}");
         assert_eq!(all_in(home.path()), []);
+    }
+
+    /// Its tab is closed, or the app is locked, and the host still lists.
+    #[tokio::test]
+    async fn a_file_browser_can_be_closed_at_any_time() {
+        let (_server, files) = browser(|_| nine_folders()).await;
+        let files = Arc::new(files);
+        let asks = Arc::clone(&files);
+        let listing = tokio::spawn(async move { asks.list(ENDLESS).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!listing.is_finished(), "{listing:?}");
+
+        files.close().await.expect("it closes");
+
+        // What was asked last is never answered, and is waited for a while.
+        time_passes(Duration::from_secs(11)).await;
+        let listed = tokio::time::timeout(Duration::from_secs(5), listing).await;
+        let listed = listed.expect("it goes on after that").expect("no panic");
+        assert!(matches!(listed, Err(Error::Sftp(_))), "{listed:?}");
     }
 
     #[test]

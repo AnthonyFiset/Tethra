@@ -644,6 +644,9 @@ impl Visitor {
 /// What every file holds that the server lets clients read.
 pub(crate) const FILE: &[u8] = b"from the host";
 
+/// A folder that has always more in it.
+pub(crate) const ENDLESS: &str = "endless";
+
 /// The server's end of a client's file browser.
 struct Files {
     listing: Listing,
@@ -679,7 +682,7 @@ impl russh_sftp::server::Handler for Files {
 
     async fn readdir(&mut self, id: u32, handle: String) -> Result<sftp::Name, Self::Error> {
         let files = (self.listing)(&handle);
-        if !self.told.insert(handle) {
+        if handle != ENDLESS && !self.told.insert(handle) {
             return Err(sftp::StatusCode::Eof);
         }
         let file = |(name, is_folder)| sftp::File::new(name, Self::attributes(is_folder));
