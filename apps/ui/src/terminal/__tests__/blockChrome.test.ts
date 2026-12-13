@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { createBlockLayer, measureRows, wordAt, type BlockLayer } from "../blockChrome";
 import { requestBlockMenu, setBlockMenuListener, type BlockMenuRequest } from "../blockMenuBridge";
 import { formatBlockTime } from "../blockModel";
-import { getBlockChromeSnapshot, sessionFullScreen, setBlockSessionContext } from "../blocks";
+import { chosenBlocks, getBlockChromeSnapshot, sessionFullScreen, setBlockSessionContext } from "../blocks";
 import { getNotices } from "../notices";
 import { cursorRow, replacedRows, rowText, statusRails } from "./blockInspect";
 import { FakeElement, Page, rowsAt, sameElement } from "./blockPage";
@@ -36,6 +36,8 @@ interface Open {
   /** Output came: what the overlay module does with it. */
   changed(): void;
   seen: { shown: boolean };
+  /** What a click in the rows could be meant for instead. */
+  other: { link: boolean; program: boolean };
 }
 
 async function open(
@@ -52,6 +54,7 @@ async function open(
   let asks = 0;
   const seen = { shown: true };
   const prefs = { sticky: true };
+  const other = { link: false, program: false };
   const layer = createBlockLayer({
     root: page.host,
     terminal: element
@@ -64,6 +67,8 @@ async function open(
     },
     shown: () => seen.shown,
     sticky: () => prefs.sticky,
+    linkAtPointer: () => other.link,
+    programDraws: () => other.program,
     measure: () => rowsAt(replay.terminal.rows, ROW, TOP),
   });
   t.after(() => {
@@ -81,6 +86,7 @@ async function open(
       layer.draw();
     },
     seen,
+    other,
   };
 }
 
@@ -732,6 +738,28 @@ test("the wheel over a header, a rail or a button is the terminal's", async (t) 
   assert.equal(page.fire(page.all(".tethra-block-rail")[0], "wheel", { deltaY: -40 }).prevented, false);
 });
 
+test("a press on a header begins a selection, but is none for a program that has the mouse", async (t) => {
+  class Press {
+    constructor(readonly type: string) {}
+  }
+  Object.defineProperty(globalThis, "MouseEvent", { value: Press, configurable: true });
+  t.after(() => Reflect.deleteProperty(globalThis, "MouseEvent"));
+  const pressed: string[] = [];
+  const screen = { style: {}, dispatchEvent: ({ type }: Press) => void pressed.push(type) };
+  const { page, replay, changed } = await open(t, "z24_failed_then_ok", undefined, {
+    querySelector: (selector: string) => (selector === ".xterm-screen" ? screen : null),
+  });
+  giveSelection(replay.terminal);
+  await replay.play();
+  changed();
+  const press = () => page.fire(page.all(".tethra-block-chrome-group")[0], "mousedown", { detail: 1 });
+  press();
+  assert.deepEqual(pressed, ["mousedown"]);
+  await replay.feed("\u001b[?1000h\u001b[?1006h");
+  press();
+  assert.deepEqual(pressed, ["mousedown"]);
+});
+
 test("an agent's session always offers its menu on its newest command, and says when the agent waits", async (t) => {
   const { page, replay, changed } = await open(t);
   const asked: string[] = [];
@@ -1027,4 +1055,94 @@ test("a word is what the terminal takes for one", () => {
     return text.slice(from, to);
   };
   assert.deepEqual([0, 4, 8, 15, 18, 20].map(word), ["cat", "(", "src/a.ts", "next", "next", "line"]);
+});
+
+/** A shell with three commands, whose rows can be clicked and selected. */
+async function openRows(t: TestContext) {
+  const opened = await open(t);
+  const { page, replay, changed } = opened;
+  const { terminal, sessionId } = replay;
+  giveSelection(terminal);
+  await replay.play();
+  for (const one of ["alpha beta", "gamma"]) await replay.feed(run(`echo ${one}`, `${one}\r\n`) + prompt(0));
+  changed();
+  const screen = new FakeElement(page, "div");
+  screen.setAttribute("class", "xterm-screen");
+  page.surface.appendChild(screen);
+  const rowOf = (text: string): number => {
+    const { active } = terminal.buffer;
+    for (let row = 0; row < terminal.rows; row++) if (rowText(terminal, active.viewportY + row) === text) return row;
+    throw new Error(`no row reads ${text}`);
+  };
+  const click = (text: string, how: Record<string, unknown> = {}, moved = 0): void => {
+    const clientY = 100 + TOP + (rowOf(text) + 0.5) * ROW;
+    page.fire(screen, "pointerdown", { clientX: 60, clientY });
+    page.fire(screen, "click", { clientX: 60 + moved, clientY, detail: 1, ...how });
+    changed();
+  };
+  const commands = () =>
+    (chosenBlocks(sessionId)?.ids ?? []).map(
+      (id) => getBlockChromeSnapshot(sessionId)!.blocks.find((block) => block.id === id)!.commandText,
+    );
+  return { ...opened, click, commands };
+}
+
+test("a click on the output of a command chooses it, and a second one lets it go", async (t) => {
+  const { click, commands } = await openRows(t);
+  click("alpha beta");
+  assert.deepEqual(commands(), ["echo alpha beta"]);
+  click("gamma");
+  assert.deepEqual(commands(), ["echo gamma"]);
+  click("gamma");
+  assert.deepEqual(commands(), []);
+});
+
+test("a click in the rows that is meant for something else chooses nothing", async (t) => {
+  const { click, commands, other, replay, changed } = await openRows(t);
+  click("gamma", { detail: 2 });
+  click("gamma", { metaKey: true });
+  click("gamma", {}, 12);
+  other.link = true;
+  click("gamma");
+  assert.deepEqual(commands(), []);
+  other.link = false;
+  other.program = true;
+  click("gamma");
+  assert.deepEqual(commands(), []);
+  other.program = false;
+  selectTo(replay.terminal, [0, 1], [3, 1]);
+  click("gamma");
+  replay.terminal.clearSelection();
+  assert.deepEqual(commands(), []);
+  // What a command that runs shows, and the rows above it while it has the mouse.
+  await replay.feed(`${run("cat")}typed\r\n`);
+  changed();
+  click("typed");
+  assert.deepEqual(commands(), []);
+  await replay.feed("\u001b[?1000h");
+  click("gamma");
+  assert.deepEqual(commands(), []);
+  await replay.feed("\u001b[?1000l");
+  changed();
+  click("gamma");
+  assert.deepEqual(commands(), ["echo gamma"]);
+});
+
+test("a double click in a header selects the word there, and beside the command nothing", async (t) => {
+  const { page, replay } = await openRows(t);
+  const { terminal } = replay;
+  const header = page.all(".tethra-block-chrome-group").find((el) => el.textContent.includes("alpha"))!;
+  const top = rowsOf(header)[0];
+  const press = (col: number, detail: number) => {
+    // `rowsAt` has rows of 1000 pixels that begin 14 to the right.
+    const clientX = 14 + ((col + 0.5) * 1000) / terminal.cols;
+    page.fire(header, "mousedown", { clientX, clientY: 100 + TOP + (top + 0.5) * ROW, detail });
+    const at = terminal.getSelectionPosition();
+    terminal.clearSelection();
+    return at && [at.start.x, at.end.x];
+  };
+  // "echo alpha beta" begins in the third column.
+  assert.deepEqual(press(9, 2), [7, 12]);
+  assert.deepEqual(press(9, 3), [2, 17]);
+  assert.equal(press(40, 2), undefined);
 });

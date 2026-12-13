@@ -278,6 +278,20 @@ test("what the user types, pastes or inserts is reported before it is sent", asy
   assert.deepEqual(seen[3], [sessionId, 3]);
 });
 
+test("Ctrl+L is told from everything else that is typed", async (t) => {
+  const { lane, finishForced } = rig(t);
+  const clears: boolean[] = [];
+  bindUserInputListener((_, clear) => clears.push(clear));
+  t.after(() => bindUserInputListener(() => undefined));
+  lane.user("\f");
+  lane.user("l");
+  lane.userBytes(new Uint8Array([0x0c]));
+  const boxed = lane.typed(new Uint8Array([0x0c]));
+  finishForced();
+  await boxed;
+  assert.deepEqual([clears.slice(0, 3), clears.at(-1)], [[true, false, true], true]);
+});
+
 test("what the terminal says by itself is sent but is not reported as typing", (t) => {
   const { lane, writes } = rig(t);
   let reported = 0;

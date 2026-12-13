@@ -152,6 +152,9 @@ interface Place {
    * once the start of its line has left the scrollback. null: the line starts
    * on that row. */
   own: { row: RowAnchor; col: number; cols: number } | null;
+  /** Nothing ended here: the rows below were erased, and this is as far as it
+   * is there still. */
+  cut?: boolean;
 }
 
 interface Block {
@@ -1070,6 +1073,25 @@ function readsAt(grid: GridReader, block: Block, row: number | null): number | n
  * nothing was drawn again. What tmux draws may show commands that ran before
  * this terminal was there.
  */
+/**
+ * Whether the first rows of a command have left the scrollback, and the rest is
+ * there. It has no row to be found by when tmux draws the screen anew: it ends
+ * where the next one starts (`below`), and where that is not known with the
+ * rows above the screen, which tmux does not draw.
+ */
+function endsWithoutStart(terminal: Terminal, block: Block, below: number | null): boolean {
+  if (block.kind !== "command" || block.rest || lineOf(block.a) !== null || lineOf(block.out) !== null) return false;
+  if (!block.above || lineOf(block.above) !== null || !scrollbackFull(terminal)) return false;
+  const end = whereIs(terminal, block.d);
+  if (!end) return false;
+  const { baseY } = terminal.buffer.normal;
+  const row = below ?? Math.min(end.row, baseY);
+  if (row === end.row) return true;
+  disposePlace(block.d);
+  block.d = { ...placeAt(terminal, { row, col: 0 }), cut: below === null };
+  return true;
+}
+
 function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
   if (terminal.buffer.active.type !== "normal") return;
   const grid = gridOf(terminal);
@@ -1081,6 +1103,11 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
   let seen = true;
   for (let i = tracker.blocks.length - 1; i >= tracker.cold; i--) {
     const block = tracker.blocks[i];
+    if (endsWithoutStart(terminal, block, below)) {
+      below = null;
+      seen = false;
+      continue;
+    }
     const at = block.rest ? null : lineOf(block.a);
     const known: Distance | undefined = block.below?.a;
     let want: number | null = below !== null && known ? rowAbove(grid, below, known) : null;
@@ -1118,6 +1145,11 @@ function align(terminal: Terminal, tracker: BlockTracker, next: number): void {
     if (row === null || end === null) {
       const rest = tracker.redrawn && below !== null ? restOnScreen(grid, block, baseY, below) : null;
       const had = hasRows(block);
+      // Taken off here it would say that what is older has left the scrollback.
+      if (lineOf(block.above) !== null) {
+        block.above?.dispose();
+        block.above = null;
+      }
       disposeBlock(block);
       block.rest = rest;
       if (rest) {
@@ -2020,21 +2052,44 @@ function isDrawn(tracker: BlockTracker, terminal: Terminal | undefined, index: n
 }
 
 /**
- * The screen is about to be erased from row `row` on, and what is above it stays.
- * The end of the output above is marked at the start of that row: the mark goes
- * with what is erased, and is set anew.
+ * The screen is about to be erased from row `top` on, to its end. What a
+ * command that has ended has above that row stays its own: the mark of its end
+ * goes with what is erased, and is set anew where the rows that are left end.
+ *
+ * Where tmux draws the screen the rows come back after it was erased, and their
+ * commands are found again (see `align` and `findEndAgain`). That needs the rows
+ * a command was typed on. While another command runs, one that has lost those to
+ * the scrollback is not found again.
  */
-export function keepEndAbove(sessionId: string, terminal: Terminal, row: number): void {
-  const ending = trackers.get(sessionId)?.blocks.filter(({ d }) => whereIs(terminal, d)?.row === row) ?? [];
-  if (row === 0 || ending.length === 0) return;
-  const above = markerAt(terminal, row - 1);
+export function keepEndAbove(sessionId: string, terminal: Terminal, top: number): void {
+  const tracker = trackers.get(sessionId);
+  if (!tracker || top === 0) return;
+  const ending = tracker.blocks.filter((block) => {
+    const end = block.kind === "command" ? whereIs(terminal, block.d)?.row ?? -1 : -1;
+    if (end <= top) return end === top;
+    const first = lineOf(block.a) ?? lineOf(block.out);
+    return tracker.redrawn ? first === null && tracker.state === "running" : (first ?? 0) < top;
+  });
+  if (ending.length === 0) return;
+  const above = markerAt(terminal, top - 1);
+  for (const block of ending) {
+    if (tracker.redrawn && lineOf(block.a) !== null) continue;
+    // Until then it ends where the last row that stays does: a command none of
+    // whose rows is known is forgotten with the bytes that erase it.
+    const cut = block.d?.cut || whereIs(terminal, block.d)!.row > top;
+    disposePlace(block.d);
+    block.d = { line: markerAt(terminal, top - 1), cells: terminal.cols, own: null, cut };
+  }
   queueMicrotask(() => {
     const last = lineOf(above);
     above.dispose();
     for (const block of ending) {
-      if (last === null || whereIs(terminal, block.d)) continue;
+      if (last === null || !tracker.blocks.includes(block)) continue;
+      const at = whereIs(terminal, block.d)?.row ?? last + 1;
+      if (at !== last + 1) continue;
+      const cut = block.d?.cut;
       disposePlace(block.d);
-      block.d = placeAt(terminal, { row: last + 1, col: 0 });
+      block.d = { ...placeAt(terminal, { row: at, col: 0 }), cut };
     }
   });
 }
@@ -2357,7 +2412,7 @@ function outputNow(
   // With both ends gone nothing tells what is left of it from what is older.
   if (!end && a === null && out === null) return null;
   const until = end ?? startBelow(tracker, index);
-  return until && { from, endRow: until.row, endCol: until.col, startGone, endGone: !end };
+  return until && { from, endRow: until.row, endCol: until.col, startGone, endGone: !end || block.d?.cut === true };
 }
 
 /** The first row below what stands above a block; null when it is not known
@@ -2388,9 +2443,10 @@ function startBelow(tracker: BlockTracker, index: number): { row: number; col: n
   return live && row !== null ? { row, col: live.aCol } : null;
 }
 
-/** The terminal drops its oldest row for every new one. */
+/** Whether the scrollback has dropped rows at its top. A terminal that has got
+ * higher since has room for a few more again, and is not longer for that. */
 function scrollbackFull(terminal: Terminal): boolean {
-  return terminal.buffer.normal.length >= terminal.rows + (terminal.options.scrollback ?? 0);
+  return terminal.buffer.normal.length > (terminal.options.scrollback ?? 0);
 }
 
 /** Rows at the end of an output that are searched for text when it ends. */
@@ -3418,7 +3474,7 @@ function settle(
 function findEndAgain(terminal: Terminal, tracker: BlockTracker, prompt: number | null): void {
   const index = tracker.blocks.length - 1;
   const last = tracker.blocks[index];
-  if (last?.kind !== "command" || !prompt || hasRows(last)) return;
+  if (last?.kind !== "command" || !prompt || (hasRows(last) && !last.d?.cut)) return;
   if (!scrollbackFull(terminal) || !last.above || lineOf(last.above) !== null) return;
   if (endAbove(terminal, tracker, index) !== 0) return;
   disposePlace(last.d);

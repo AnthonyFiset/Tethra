@@ -77,9 +77,15 @@ function* placesOf(text: string, what: string): Generator<number> {
 
 /** The row that has the character at a string index of the whole line. */
 function rowAt<R extends { from: number }>(rows: readonly R[], at: number): R {
-  let found = rows[0];
-  for (const row of rows) if (row.from <= at) found = row;
-  return found;
+  let low = 0;
+  let high = rows.length;
+  // A file without a line break is one line of thousands of rows.
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (rows[middle].from <= at) low = middle;
+    else high = middle;
+  }
+  return rows[low];
 }
 
 /** All matches on rows `rows.from` to `rows.to`, top to bottom. */
@@ -181,7 +187,8 @@ export function createFind(source: FindSource): TerminalFind {
   let foot: { marker: IMarker; row: number } | null = null;
   /** Where what is typed is looked for from. */
   let start: IMarker | null = null;
-  let marks: IDecoration[] = [];
+  /** The marks in the rows, by the match they are of. */
+  const marks = new Map<number, IDecoration[]>();
   /** The rows that have their marks, as of `matches`. */
   let marked: Rows | null = null;
   let timer: number | undefined;
@@ -197,16 +204,56 @@ export function createFind(source: FindSource): TerminalFind {
   const endOfScreen = (): number => terminal.buffer.active.viewportY + terminal.rows - 1;
 
   function unmark(): void {
-    for (const mark of marks) mark.dispose();
-    marks = [];
+    for (const own of marks.values()) for (const mark of own) mark.dispose();
+    marks.clear();
     marked = null;
   }
 
-  /** Marks the matches around what is on screen. A header marks its own. */
+  /** Marks one match. A header marks its own. */
+  function markOne(i: number, moved: number, colours: SearchDecorations): void {
+    const match = matches[i];
+    if (!match || match.covered) return;
+    const { cols } = terminal;
+    const active = i === at;
+    const border = active ? colours.activeMatchBorder : colours.matchBorder;
+    const own: IDecoration[] = [];
+    let { row, col, cells } = match;
+    for (; cells > 0; row += 1, col = 0) {
+      const width = Math.min(cols - col, cells);
+      cells -= width;
+      const marker = markerAt(row - moved);
+      const decoration =
+        marker &&
+        terminal.registerDecoration({
+          marker,
+          x: col,
+          width,
+          backgroundColor: active ? colours.activeMatchBackground : colours.matchBackground,
+        });
+      if (!marker || !decoration) continue;
+      decoration.onDispose(() => marker.dispose());
+      decoration.onRender((element) => {
+        element.classList.add("tethra-find-match");
+        element.style.outline = `1px solid ${border}`;
+      });
+      own.push(decoration);
+    }
+    marks.set(i, own);
+  }
+
+  /** Marks a match anew that is, or was, the one it is at. */
+  function remark(i: number): void {
+    const moved = gone();
+    if (moved === null || !marks.has(i)) return;
+    for (const mark of marks.get(i) ?? []) mark.dispose();
+    markOne(i, moved, source.colours());
+  }
+
+  /** Marks the matches around what is on screen. */
   function mark(): void {
     const moved = gone();
     if (matches.length === 0 || moved === null) return;
-    const { rows, cols } = terminal;
+    const { rows } = terminal;
     const top = terminal.buffer.active.viewportY + moved;
     const near = { from: top - rows, to: top + 2 * rows };
     if (marked && marked.from <= Math.max(0, near.from) && near.to <= marked.to) return;
@@ -214,32 +261,8 @@ export function createFind(source: FindSource): TerminalFind {
     marked = { from: Math.max(0, top - MARKED_SCREENS * rows), to: top + (MARKED_SCREENS + 1) * rows };
     const colours = source.colours();
     for (let i = Math.max(0, lastUpTo(matches, marked.from - 1)); i < matches.length; i++) {
-      const match = matches[i];
-      if (match.row > marked.to) break;
-      if (match.covered) continue;
-      const active = i === at;
-      const border = active ? colours.activeMatchBorder : colours.matchBorder;
-      let { row, col, cells } = match;
-      for (; cells > 0; row += 1, col = 0) {
-        const width = Math.min(cols - col, cells);
-        cells -= width;
-        const marker = markerAt(row - moved);
-        const decoration =
-          marker &&
-          terminal.registerDecoration({
-            marker,
-            x: col,
-            width,
-            backgroundColor: active ? colours.activeMatchBackground : colours.matchBackground,
-          });
-        if (!marker || !decoration) continue;
-        decoration.onDispose(() => marker.dispose());
-        decoration.onRender((element) => {
-          element.classList.add("tethra-find-match");
-          element.style.outline = `1px solid ${border}`;
-        });
-        marks.push(decoration);
-      }
+      if (matches[i].row > marked.to) break;
+      markOne(i, moved, colours);
     }
   }
 
@@ -258,8 +281,11 @@ export function createFind(source: FindSource): TerminalFind {
   }
 
   function go(to: number, scroll = true): boolean {
+    const before = at;
     at = to;
-    marked = null;
+    // After `read` there are no marks, and all of them are made below.
+    remark(before);
+    remark(to);
     const match = matches[to];
     if (match) {
       const row = match.row - (gone() ?? 0);
