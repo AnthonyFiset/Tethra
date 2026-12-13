@@ -61,11 +61,12 @@ import {
 } from "./lineModel";
 import { LinePlace, type SeenLine } from "./linePlace";
 import { asTyped, edited, type LineEdit } from "./lineText";
+import { KNOWS_NOTHING, unknownAt, type ShellKnows } from "./shellKnows";
 import { charactersIn, isTold, type ShellCan, type ToldLine } from "./shellLine";
 import { localStep, matchLocal, type LocalCommand } from "./localCommands";
 import { outcomeOfKey, PromptLine, type KeySense } from "./promptLine";
 import { looksLikeSearch, readSearch, type SearchState } from "./searchState";
-import { hasRoom, restOf, suggest, takenBy } from "./suggest";
+import { hasRoom, isShown, restOf, suggest, takenBy } from "./suggest";
 
 const BACKSPACE = "\x7f";
 const TO_START = "\x15";
@@ -117,6 +118,10 @@ const TWICE_MS = 500;
 const LEAVES_MS = 1000;
 /** What was typed before a prompt came up has been read this long after. */
 const AHEAD_MS = 500;
+/** Nobody has typed for this long: the name at the end of the line is whole, as it seems. */
+const RESTS_MS = 700;
+/** And this long is enough to have a long history looked through. */
+const PAUSES_MS = 250;
 /** Time between two looks at the terminal while something is waited for. */
 const LOOK_MS = 40;
 
@@ -160,6 +165,12 @@ export interface LineHost {
   complete(choice?: number): Promise<boolean>;
   /** What the shell's line editor can do. Null when it does not say. */
   can(): ShellCan | null;
+  /**
+   * Asks the shell for the commands of its history that have `text` in them, or,
+   * without one, to look for one that goes on from the line in all of it. False
+   * when it cannot be asked now: then it got nothing.
+   */
+  recall(number: number, text?: string): Promise<boolean>;
   /**
    * Has the shell delete from `start` up to `end` and put the cursor there, if
    * its line has `length` characters. False when it cannot be asked now: then
@@ -210,6 +221,8 @@ export interface LineView extends LineAt {
   search: SearchState | null;
   /** What was entered is not a whole command, and this is the next line of it. */
   goesOn: boolean;
+  /** Where in the text the commands begin that the shell does not know. */
+  unknown: readonly number[];
 }
 
 /** A change that waits for its turn, or is being made. */
@@ -361,6 +374,12 @@ export class SessionLine {
   private unwanted: string | null = null;
   /** What the app suggests behind `line`. */
   private offered: { line: string; rest: string } | null = null;
+  /** What the shell knows about the line and the terminal does not show. */
+  private knows: ShellKnows = KNOWS_NOTHING;
+  /** The line as it was shown last, and since when it is that. */
+  private steady = { text: "", since: 0 };
+  /** A part of it came at once, and the shell has said nothing since then. */
+  private unheard = false;
   /** Takes the last command out of what may be suggested. */
   private takeBack: () => void = () => undefined;
   /** The app types one of its own commands. */
@@ -396,6 +415,7 @@ export class SessionLine {
         command: false,
         search: null,
         goesOn: false,
+        unknown: [],
       };
     }
     const { at } = this.ahead;
@@ -405,7 +425,9 @@ export class SessionLine {
     const below = tall && this.place?.nothingBelow() === false;
     const search = this.waiting.length > 0 || line.waiting ? null : this.search;
     const command = !search && !line.searches && !line.goesOn;
-    return { ...at, suggestion, below, command, search, goesOn: line.goesOn };
+    const rests = this.steady.text === at.text && this.now() - this.steady.since >= RESTS_MS;
+    const unknown = command ? unknownAt(at.text, this.knows.unknown, rests) : [];
+    return { ...at, suggestion, below, command, search, goesOn: line.goesOn, unknown };
   }
 
   /** What was typed of one of the app's own commands. */
@@ -652,6 +674,28 @@ export class SessionLine {
     if (at >= 0) this.waiting.splice(at + 1, 0, questionFor(null));
   }
 
+  /** The shell has said something of what it knows. Null when its prompt is gone. */
+  learns(knows: ShellKnows | null): void {
+    this.unheard = false;
+    this.knows = knows ?? KNOWS_NOTHING;
+    this.show();
+  }
+
+  /**
+   * Asks the shell for the commands of its history that have `text` in them.
+   * False when it cannot be asked now.
+   */
+  async recall(number: number, text: string): Promise<boolean> {
+    if (!this.host.suggests() || !this.remembers()) return false;
+    return this.host.recall(number, text).catch(() => false);
+  }
+
+  /** The shell has a history to tell of, and nothing but its line editor has the keys. */
+  private remembers(): boolean {
+    const free = this.waiting.length === 0 && this.asked === null;
+    return this.host.can()?.remembers === true && free && this.linesUp();
+  }
+
   /**
    * The shell has said what its line is. Null when that is gone: it shows a new
    * prompt, or runs a command.
@@ -688,6 +732,12 @@ export class SessionLine {
   /** Tells the box to show the line, and looks for something to suggest behind it. */
   private show(): void {
     this.offered = this.offer();
+    const { text } = this.ahead.at;
+    if (text !== this.steady.text) {
+      this.unheard = /\S\s+\S/.test(text) && text.length > this.steady.text.length + 2;
+      this.steady = { text, since: this.now() };
+    }
+    this.wake();
     this.host.changed();
   }
 
@@ -707,12 +757,32 @@ export class SessionLine {
     const { at, certain } = this.ahead;
     if (at.text !== this.unwanted) this.unwanted = null;
     if (this.unwanted !== null) return null;
-    const rest = certain ? suggest(at.text, history.commands) : "";
+    let rest = certain ? suggest(at.text, history.commands) : "";
+    if (certain && rest === "") {
+      const { command } = this.knows;
+      rest = (isShown(command) && at.text.length > 1 && restOf(command, at.text)) || "";
+    }
     // It is taken over as typed text, and none with a line end can be.
     if (asTyped(rest) === null) return null;
     if (!hasRoom(at.text, rest, terminal.cols)) return null;
     // What stands below the line is a menu, and the keys go through that.
     return rest !== "" && place.nothingBelow() ? { line: at.text, rest } : null;
+  }
+
+  /**
+   * In a pause the shell gets a key that does nothing to the line. It looks
+   * through the rest of a long history for how the line goes on, which takes
+   * longer than any other key may. And where a paste ended it waits for a key
+   * before it looks at the line at all, as the widget of oh-my-zsh does.
+   */
+  private wake(): void {
+    const further = this.knows.further && this.offered === null && this.host.suggests();
+    if (!further && !this.unheard) return;
+    if (this.now() - this.steady.since < PAUSES_MS || this.steady.text === "") return;
+    if (!this.line.certain || !this.ahead.certain || !this.remembers()) return;
+    this.knows = { ...this.knows, further: false };
+    this.unheard = false;
+    this.host.recall(0).catch(() => false);
   }
 
   /** The app's suggestion, if the line is still the one it was made for. */
@@ -969,6 +1039,9 @@ export class SessionLine {
   /** Tab. `again`: how often it was pressed since. */
   private tab(again = 0): void {
     const { asked } = this;
+    // On a line with nothing in it the key would put a tab there, or list every
+    // command there is. Nobody presses it for that.
+    if (this.blank) return;
     if (!asked || this.waiting.length > 0) {
       const question = questionFor(null);
       this.waiting.push(question);
@@ -980,6 +1053,14 @@ export class SessionLine {
     } else {
       this.carryOut({ kind: "send", bytes: TAB });
     }
+  }
+
+  /** There is nothing on the line but blanks, for certain, and no command that it goes on from. */
+  private get blank(): boolean {
+    const { line, waiting } = this;
+    if (this.asked || waiting.length > 0 || line.goesOn || line.searches || this.search) return false;
+    const quiet = this.atPrompt && line.certain && !this.picker && !this.isUncovered;
+    return quiet && line.shown.text.trim() === "" && !line.shown.text.includes("\n");
   }
 
   /**

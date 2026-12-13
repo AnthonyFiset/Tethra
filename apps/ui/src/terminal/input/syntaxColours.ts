@@ -17,6 +17,7 @@ const ANSI = {
   "--tin-string": 3,
   "--tin-path": 2,
   "--tin-variable": 5,
+  "--tin-unknown": 1,
 } as const;
 
 export type SyntaxColours = Readonly<Record<keyof typeof ANSI, string>>;

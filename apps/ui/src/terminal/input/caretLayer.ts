@@ -18,6 +18,8 @@ export interface LayerText {
   command?: boolean;
   /** The part of it that the shell's search has found. */
   found?: readonly [number, number] | null;
+  /** Where in it the commands begin that the shell does not know. */
+  unknown?: readonly number[];
 }
 
 export interface LayerParts {
@@ -68,16 +70,20 @@ export function layerParts({ text, caret, suggestion }: LayerText): LayerParts {
 
 /** A run of characters that are drawn alike. */
 export interface LayerPiece {
-  kind: TokenKind | "suggestion" | "found";
+  kind: TokenKind | "suggestion" | "found" | "unknown";
   caret: boolean;
   text: string;
 }
 
-type Part = Omit<Token, "kind"> & { kind: TokenKind | "found" };
+type Part = Omit<Token, "kind"> & { kind: TokenKind | "found" | "unknown" };
 
 /** The parts of the line. Together they are all of it. */
-function partsOf({ text, command, found }: LayerText): readonly Part[] {
-  if (command) return tokenize(text);
+function partsOf({ text, command, found, unknown = [] }: LayerText): readonly Part[] {
+  if (command) {
+    return tokenize(text).map((part) =>
+      part.kind === "command" && unknown.includes(part.start) ? { ...part, kind: "unknown" } : part,
+    );
+  }
   const [start, end] = found ?? [0, 0];
   const parts: Part[] = [
     { start: 0, end: start, kind: "text" },
@@ -139,6 +145,7 @@ export class CaretLayer {
       next.caret === shown.caret &&
       next.suggestion === shown.suggestion &&
       next.command === shown.command &&
+      next.unknown?.join() === shown.unknown?.join() &&
       next.found?.join() === shown.found?.join()
     ) {
       return;
@@ -146,6 +153,7 @@ export class CaretLayer {
     if (
       next.text !== shown.text ||
       next.command !== shown.command ||
+      next.unknown?.join() !== shown.unknown?.join() ||
       next.found?.join() !== shown.found?.join()
     ) {
       this.tokens = partsOf(next);

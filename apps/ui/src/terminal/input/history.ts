@@ -13,20 +13,18 @@
 import type { Terminal } from "@xterm/xterm";
 import type { BlockChromeEntry } from "../blocks";
 import { holdsControls } from "../blockModel";
-import { displaySafe } from "../pure/displaySafe";
 import { asTyped } from "./lineText";
+import { isShown } from "./suggest";
 
 const MAX_COMMANDS = 500;
-/** More than this is a script, and as a suggestion it would fill the box. */
-const MAX_LENGTH = 1000;
 /** The menu shows only the beginning, so there is room for more. */
 const MAX_PAST_LENGTH = 20_000;
 
 /** A command that has ended. */
 export interface PastCommand {
   text: string;
-  /** "unknown": the shell did not say. */
-  status: "ok" | "failed" | "unknown";
+  /** "unknown": the shell did not say. "older": it is from the shell's own history, which does not. */
+  status: "ok" | "failed" | "unknown" | "older";
   exitCode: number | null;
   /** When it was run, in ms since the epoch. Null when that is not known. */
   at: number | null;
@@ -106,12 +104,7 @@ export class CommandHistory {
  * would not be seen as it is, or that goes on in the next line.
  */
 function isKept(command: string): boolean {
-  return (
-    command.length <= MAX_LENGTH &&
-    !/^\s|\\$/.test(command) &&
-    asTyped(command) !== null &&
-    displaySafe(command, Infinity) === command
-  );
+  return !command.endsWith("\\") && asTyped(command) !== null && isShown(command);
 }
 
 /**

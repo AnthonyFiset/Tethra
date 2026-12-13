@@ -1,8 +1,8 @@
 // The parts of a command line, told apart for their colours.
 //
 // This goes by how bash and zsh are written, and by nothing else. Whether a
-// command or a file exists only the host knows, and it is not asked: nothing
-// here says that a word is right or wrong. What can be seen in the line itself
+// command or a file exists only the host knows: what it says of a command is in
+// shellKnows.ts, and nothing here says that a word is right or wrong. What can be seen in the line itself
 // is said: a quote, a substitution or a backslash that is still open.
 //
 // Pure. One pass over the line, so its cost grows with the length and no more.

@@ -25,6 +25,8 @@ export interface ShellCan {
   escape: number;
   /** Something is bound to two of them. */
   escapes: boolean;
+  /** It tells what its history has when it is asked to. */
+  remembers: boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ export function parseCan(body: string): ShellCan {
     tells: fields.get("l") === "1",
     escape: /^\d{1,5}$/.test(wait) ? Number(wait) : 0,
     escapes: fields.get("two") === "1",
+    remembers: fields.get("h") === "1",
   };
 }
 

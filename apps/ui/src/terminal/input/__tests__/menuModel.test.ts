@@ -4,7 +4,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PastCommand } from "../history";
 import type { KeyAction } from "../keymap";
-import { ageOf, choiceStep, findIn, menuStep, narrow, rowOf, TakingKey } from "../menuModel";
+import {
+  ageOf,
+  choiceStep,
+  findIn,
+  listed,
+  menuStep,
+  narrow,
+  rowOf,
+  TakingKey,
+  wantedOf,
+} from "../menuModel";
 
 const past = (text: string, change: Partial<PastCommand> = {}): PastCommand => ({
   text,
@@ -144,4 +154,28 @@ test("another key that took a row is held off in the same way, and only that one
   assert.equal(taking.holds(key("ArrowRight")), true);
   assert.equal(taking.holds(key("Enter")), false);
   assert.equal(taking.holds(key("ArrowRight")), false);
+});
+
+test("what ran in the tab comes before the shell's own history, and each command once", () => {
+  const here = [past("git status"), past("ls")];
+  const older = ["ls", "git log", "git status", "cargo test"].map((text) =>
+    past(text, { status: "older", exitCode: null, at: null }),
+  );
+  const texts = (line: string) => listed(here, older, line).map(({ text }) => text);
+  assert.deepEqual(texts(""), ["git status", "ls", "git log", "cargo test"]);
+  assert.deepEqual(texts("git"), ["git status", "git log"]);
+  const row = rowOf(listed(here, older, "log")[0], "log", 1000);
+  assert.deepEqual([row.age, row.exit], ["", ""], "the shell does not say when, or how it ended");
+  assert.match(row.spoken, /from the shell's history/);
+});
+
+test("the shell is asked again only for what its last answer may have left out", () => {
+  assert.equal(wantedOf("", null), "");
+  assert.equal(wantedOf(" git ", null), "git");
+  const all = { query: "git", more: false };
+  assert.equal(wantedOf("git lo", all), null);
+  assert.equal(wantedOf("gi", all), "gi", "it is less than was asked for");
+  assert.equal(wantedOf("git lo", { ...all, more: true }), "git lo");
+  assert.equal(wantedOf("git", { ...all, more: true }), null);
+  for (const line of ["a\nb", "a\tb", "\x1b[A", "x".repeat(101)]) assert.equal(wantedOf(line, null), null);
 });

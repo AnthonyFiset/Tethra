@@ -28,6 +28,7 @@
   --tin-string: var(--term-ansi-3, var(--tin-fg));
   --tin-path: var(--term-ansi-2, var(--tin-fg));
   --tin-variable: var(--term-ansi-5, var(--tin-fg));
+  --tin-unknown: var(--term-ansi-1, var(--color-danger));
   --tin-caret: var(--term-cursor, var(--tin-fg));
   --tin-caret-accent: var(--term-cursor-accent, var(--tin-bg));
   --tin-caret-width: var(--term-cursor-width, 2px);
@@ -397,6 +398,15 @@
 /* Still open: a quote, a bracket, a backslash at the end. */
 .tin-layer > [data-kind="error"] {
   text-decoration: underline dotted var(--tin-warning);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
+}
+
+/* The name of a command that the shell does not know. */
+.tin-layer > [data-kind="unknown"] {
+  --tin-ink: var(--tin-unknown);
+
+  text-decoration: underline dotted var(--tin-unknown);
   text-decoration-skip-ink: none;
   text-underline-offset: 2px;
 }

@@ -765,6 +765,17 @@ export function editLine(
   return invoke<boolean>("edit_line", { sessionId, start, end, length, number });
 }
 
+/**
+ * Asks the shell of a session for its history. With `text`: for the newest
+ * commands that have it in them. They come in an event `lineReport`, `H;…`,
+ * with this `number`. Without: for the newest that goes on from its line, also
+ * where that takes a while, which comes as `S;…`. False: as for `completeLine`,
+ * or `text` is none that can be asked for.
+ */
+export function askHistory(sessionId: string, number = 0, text?: string): Promise<boolean> {
+  return invoke<boolean>("ask_history", { sessionId, number, text: text ?? null });
+}
+
 export function resizeTerminal(
   sessionId: string,
   cols: number,

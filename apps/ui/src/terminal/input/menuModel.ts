@@ -7,10 +7,13 @@
 //
 // Pure.
 
-import { labelOf } from "../blockModel";
+import { holdsControls, labelOf } from "../blockModel";
 import type { PastCommand } from "./history";
 import type { KeyAction } from "./keymap";
 import { takenBy } from "./suggest";
+
+/** More than this is no beginning of a command that somebody looks for, and the shell does not read it. */
+const LONGEST_QUERY = 100;
 
 /** A part of a text, from the first number up to the second. */
 export type Span = readonly [number, number];
@@ -54,6 +57,36 @@ export function narrow(past: readonly PastCommand[], line: string): readonly Pas
   return [...whole, ...spread];
 }
 
+/**
+ * The rows for `line`: what ran in this tab, and then what the shell has in its
+ * history besides.
+ */
+export function listed(
+  past: readonly PastCommand[],
+  older: readonly PastCommand[],
+  line: string,
+): readonly PastCommand[] {
+  const here = new Set(past.map(({ text }) => text));
+  const others = older.filter(({ text }) => !here.has(text));
+  return [...narrow(past, line), ...narrow(others, line)];
+}
+
+/**
+ * What to ask the shell's history for when the list is narrowed to `line`.
+ * Null when what it has told for `asked` is all there is for this as well, or
+ * it cannot be asked for that.
+ */
+export function wantedOf(
+  line: string,
+  asked: { query: string; more: boolean } | null,
+): string | null {
+  const query = line.trim();
+  if (query.length > LONGEST_QUERY || holdsControls(query) || /[\n\t]/.test(query)) return null;
+  return asked && (asked.query === query || (!asked.more && query.includes(asked.query)))
+    ? null
+    : query;
+}
+
 /** One row of the menu, as it is drawn and as it is read out. */
 export interface PastRow {
   command: PastCommand;
@@ -78,6 +111,7 @@ export function rowOf(command: PastCommand, line: string, now: number): PastRow 
     ok: "succeeded",
     failed: `failed with exit status ${exitCode}`,
     unknown: "ended, exit status not known",
+    older: "from the shell's history",
   }[status];
   return {
     command,

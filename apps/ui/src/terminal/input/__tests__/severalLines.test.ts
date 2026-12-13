@@ -169,6 +169,7 @@ class Box {
         complete: () => Promise.resolve(false),
         can: () => CAN,
         edit: (...edit) => Promise.resolve(this.zsh.edit(edit)),
+        recall: () => Promise.resolve(false),
         escapeHangs: () => false,
         escapeTaken: () => undefined,
         choices: () => undefined,

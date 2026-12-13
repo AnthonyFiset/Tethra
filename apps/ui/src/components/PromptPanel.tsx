@@ -7,9 +7,9 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Check, CircleDashed, CornerDownRight, Lock, Search, X } from "lucide-react";
+import { Check, CircleDashed, CornerDownRight, History, Lock, Search, X } from "lucide-react";
 import { detectChromeStyle } from "../lib/chrome";
-import { completeLine, editLine, readClipboardText, writeClipboardText } from "../lib/ipc";
+import { askHistory, completeLine, editLine, readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
 import { runningFor, untilNextSecond } from "../terminal/blockModel";
 import {
@@ -60,14 +60,21 @@ import { historyOf, type PastCommand } from "../terminal/input/history";
 import { InputMenu, menuRowId, type MenuRow } from "../terminal/input/InputMenu";
 import { clipboardKey, deletesSelection, resolveKey, type KeyAction } from "../terminal/input/keymap";
 import type { LineAt } from "../terminal/input/lineModel";
-import { offersCompletion, onAnswer, onLine } from "../terminal/input/lineReports";
+import {
+  offersCompletion,
+  onAnswer,
+  onKnows,
+  onLine,
+  onOlder,
+} from "../terminal/input/lineReports";
 import { matchLocal } from "../terminal/input/localCommands";
 import {
   choiceStep,
+  listed,
   menuStep,
-  narrow,
   rowOf,
   TakingKey,
+  wantedOf,
   type PastRow,
 } from "../terminal/input/menuModel";
 import {
@@ -150,6 +157,8 @@ function runningCommand(sessionId: string): { text: string; key: number | undefi
 /** The menu with the commands of this session, as long as it is open. */
 interface PastMenu {
   past: readonly PastCommand[];
+  /** What the shell has told of its history, for `query`. It is kept as long as the menu. */
+  older: { query: string; more: boolean; commands: readonly PastCommand[] } | null;
   /** The line they are narrowed to, and the chosen one of those that are left. */
   line: string;
   row: number;
@@ -169,6 +178,13 @@ interface ChoiceMenu {
 /** The shell can be asked for the rest of a list that it did not send whole. That is one more row. */
 const rowsIn = ({ answer, line, matches }: ChoiceMenu): number =>
   matches.length + (lookFurther(answer, line) ? 1 : 0);
+
+/** What the list shows, one part below the other. */
+const pastIn = ({ past, older, line }: PastMenu): readonly PastCommand[] =>
+  listed(past, older?.commands ?? [], line);
+
+/** Nobody has typed for this long: the shell can be asked for what the list is narrowed to. */
+const NARROWED_MS = 150;
 
 /** A completion that takes less than this is not worth a word. */
 const BUSY_MS = 300;
@@ -235,11 +251,18 @@ export function PromptPanel({
   const [below, setBelow] = useState(false);
   /** What was entered is not a whole command, and the shell waits for the rest. */
   const [goesOn, setGoesOn] = useState(false);
+  /** The commands on the line that the shell does not know. */
+  const [unknown, setUnknown] = useState("");
   /** The shell searches its history, as far as that can be read off the terminal. */
   const [search, setSearch] = useState<SearchState | null>(null);
   /** The menu. A key is answered by what it is now, not by what was drawn last. */
   const [past, setPast] = useState<PastMenu | null>(null);
   const pastRef = useRef<PastMenu | null>(null);
+  /** What the shell was asked for last, for that menu. */
+  const olderRef = useRef<{ number: number; query: string; timer?: number }>({
+    number: 0,
+    query: "",
+  });
   /** The same for the one with the app's own commands, which is open while one is typed. */
   const [chosenLocal, setChosenLocal] = useState<{ typed: string; row: number } | null>(null);
   const chosenLocalRef = useRef(chosenLocal);
@@ -281,6 +304,12 @@ export function PromptPanel({
     const unregister = registerLine(sessionId, line);
     const unhear = onAnswer(sessionId, (answer) => line.answered(answer));
     const untell = onLine(sessionId, (told) => line.tells(told));
+    const unlearn = onKnows(sessionId, (knows) => line.learns(knows));
+    const unolder = onOlder(sessionId, (older) => {
+      const { number, query } = olderRef.current;
+      const open = pastRef.current;
+      if (open && older?.number === number) openPast({ ...open, older: { ...older, query } });
+    });
     setLocalCmd(null);
     setUncover(false);
     setUncoverLivePrompt(sessionId, false);
@@ -318,6 +347,8 @@ export function PromptPanel({
       unregister();
       unhear();
       untell();
+      unlearn();
+      unolder();
       line.dispose();
       lineRef.current = null;
       setAsks(false);
@@ -422,12 +453,23 @@ export function PromptPanel({
         const among = pasteBusy(sessionId) && !handed.holdsPaste;
         return among ? false : editLine(sessionId, start, end, length, number);
       },
+      recall: async (number, text) => {
+        const handed = handedRef.current;
+        await handed.arrived();
+        const among = pasteBusy(sessionId) && !handed.holdsPaste;
+        return among ? false : askHistory(sessionId, number, text);
+      },
       escapeHangs: () => getInputLane(sessionId)?.escapeHangs() != null,
       escapeTaken: () => getInputLane(sessionId)?.escapeTaken(),
       choices: (answer, again) => {
         const { view } = line();
         const matches = narrowed(answer, view);
         if (!matches?.length || !surfaceRef.current?.focused || pastRef.current) return;
+        // All that there is puts the same on the line: nothing is left to choose.
+        if (matches.length === 1 && answer.candidates.length === answer.total) {
+          line().pick(answer, matches[0].index);
+          return;
+        }
         openChoices({ answer, line: view, matches, row: Math.min(again, matches.length - 1) });
       },
       paste: pasteIntoSession,
@@ -471,25 +513,45 @@ export function PromptPanel({
   function paint(): void {
     const view = lineRef.current?.view;
     if (!view) return;
-    const { text, search } = view;
+    const { text, search, unknown } = view;
     setBelow(view.below);
     setGoesOn(view.goesOn);
     setSearch((current) => (sameSearch(current, search) ? current : search));
     const open = pastRef.current;
-    if (open && open.line !== text) openPast({ ...open, line: text, row: 0 });
+    if (open && open.line !== text) {
+      openPast({ ...open, line: text, row: 0 });
+      askOlder(NARROWED_MS);
+    }
+    const names = [...new Set(unknown.map((at) => /^[^\s;&|<>()]*/.exec(text.slice(at))?.[0] ?? ""))];
+    setUnknown(names.join(" "));
     followChoices(view);
     setAsks(lineRef.current?.asks ?? false);
     const found = search && foundIn(search);
     // The right arrow is for the list while one is open.
     const suggestion = choicesRef.current ? "" : view.suggestion;
-    surfaceRef.current?.render(text, view.caret, suggestion, view.command, found);
+    surfaceRef.current?.render(text, view.caret, suggestion, view.command, found, unknown);
   }
 
   // ---- the menus
 
   function openPast(menu: PastMenu | null): void {
     pastRef.current = menu;
+    if (!menu) window.clearTimeout(olderRef.current.timer);
     setPast(menu);
+  }
+
+  /** Asks the shell for what its history has for the list as it is in `ms`, if that is not known. */
+  function askOlder(ms: number): void {
+    const asked = olderRef.current;
+    window.clearTimeout(asked.timer);
+    asked.timer = window.setTimeout(() => {
+      const open = pastRef.current;
+      const query = open && wantedOf(open.line, open.older);
+      if (query === null) return;
+      asked.number += 1;
+      asked.query = query;
+      void lineRef.current?.recall(asked.number, query);
+    }, ms);
   }
 
   function openChoices(menu: ChoiceMenu | null): void {
@@ -553,7 +615,8 @@ export function PromptPanel({
       return true;
     }
     const { past } = historyOf(terminal);
-    openPast({ past, line: line.view.text, row: 0, at: Date.now() });
+    openPast({ past, older: null, line: line.view.text, row: 0, at: Date.now() });
+    askOlder(0);
     return true;
   }
 
@@ -596,7 +659,7 @@ export function PromptPanel({
     }
     const open = pastRef.current;
     if (open) {
-      const rows = narrow(open.past, open.line);
+      const rows = pastIn(open);
       const step = menuStep(action, open.row, rows.length);
       if (step.kind === "take") takingRef.current.took();
       if (step.kind === "choose") openPast({ ...open, row: step.row });
@@ -1073,8 +1136,8 @@ export function PromptPanel({
   }, [lineShown]);
 
   const pastRows = useMemo<PastRow[]>(
-    () => (past ? narrow(past.past, past.line).map((one) => rowOf(one, past.line, past.at)) : []),
-    [past?.past, past?.line, past?.at],
+    () => (past ? pastIn(past).map((one) => rowOf(one, past.line, past.at)) : []),
+    [past?.past, past?.older, past?.line, past?.at],
   );
   const pastMenuRows = useMemo<MenuRow[]>(() => pastRows.map(drawnPast), [pastRows]);
   const local = view.state === "local" && !past ? matchLocal(localCmd ?? "").commands : null;
@@ -1258,6 +1321,10 @@ export function PromptPanel({
               )}
             </div>
           ) : null}
+          {/* The line shows it by a colour and an underline. */}
+          <span className="sr-only" role="status">
+            {unknown && lineShown ? `The shell has no command ${displaySafe(unknown)}` : ""}
+          </span>
           {goesOn && lineShown ? (
             <div className="tin-rest" role="status">
               <CornerDownRight size={12} strokeWidth={2} aria-hidden="true" />
@@ -1287,14 +1354,17 @@ export function PromptPanel({
             <InputMenu
               key="past"
               id={menuId}
-              label="Commands of this session"
+              label={past.older ? "Commands run before" : "Commands of this session"}
               rows={pastMenuRows}
               row={row}
               empty={
-                past.past.length === 0
-                  ? "No commands yet in this session"
-                  : "No command of this session has this in it"
+                past.older
+                  ? "No command that was run before has this in it"
+                  : past.past.length === 0
+                    ? "No commands yet in this session"
+                    : "No command of this session has this in it"
               }
+              more={past.older?.more ? "The shell remembers more. Type to find them." : ""}
               onTake={(index) => takePast(pastRows[index]?.command)}
             />
           ) : local && local.length > 0 ? (
@@ -1344,10 +1414,16 @@ function drawnChoice(choice: ChoiceRow, index: number): MenuRow {
   };
 }
 
-const STATUS_SIGNS = { ok: Check, failed: X, unknown: CircleDashed } as const;
+const STATUS_SIGNS = { ok: Check, failed: X, unknown: CircleDashed, older: History } as const;
 
 /** A command of the list: how it ended, what it was, and when. */
-function drawnPast({ command, text, spans, more, exit, age, spoken }: PastRow): MenuRow {
+function drawnPast(
+  { command, text, spans, more, exit, age, spoken }: PastRow,
+  index: number,
+  rows: readonly PastRow[],
+): MenuRow {
+  // Where the shell's own history begins, below what ran here.
+  const first = command.status === "older" && rows[index - 1]?.command.status !== "older";
   const Sign = STATUS_SIGNS[command.status];
   const parts: React.ReactNode[] = [];
   let from = 0;
@@ -1359,12 +1435,13 @@ function drawnPast({ command, text, spans, more, exit, age, spoken }: PastRow): 
   return {
     key: command.text,
     spoken,
+    apart: first && index > 0,
     content: (
       <>
         <Sign className="tin-menu-sign" data-status={command.status} strokeWidth={2.25} />
         <span className="tin-menu-command">{parts}</span>
         <span className="tin-menu-note">
-          {[more, exit, age].filter(Boolean).map((note) => (
+          {[more, exit, age, first ? "shell history" : ""].filter(Boolean).map((note) => (
             <span key={note}>{note}</span>
           ))}
         </span>
