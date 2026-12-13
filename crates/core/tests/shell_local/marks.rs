@@ -910,8 +910,8 @@ fn a_trap_for_every_command_stays_out_of_the_zsh_hook() {
     lab.run_line("echo $seen > ~/seen");
     let seen = fs::read_to_string(lab.home().join("seen")).expect("a number");
     let seen: usize = seen.trim().parse().expect("a number");
-    // Without that it is some 300 in two prompts.
-    assert!((3..100).contains(&seen), "{seen}");
+    // Four at each key, and without that it is thousands.
+    assert!((3..170).contains(&seen), "{seen}");
     // It is the user's again when the hook is done.
     lab.run_line("seen=0; true; true; echo $seen > ~/seen");
     let seen = fs::read_to_string(lab.home().join("seen")).expect("a number");

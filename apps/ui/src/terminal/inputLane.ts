@@ -109,6 +109,14 @@ export interface InputLane {
   beginExclusive(): () => void;
   /** Drop replies that arrive before `deadlineMs` (a `Date.now()` time). */
   dropRepliesUntil(deadlineMs: number): void;
+  /**
+   * When the Escape key was sent, if nothing the user typed has come after it.
+   * Other keys begin with the same character, so whoever reads it may take what
+   * comes next for a part of it. Null otherwise.
+   */
+  escapeHangs(): number | null;
+  /** It is known to have been read by a program that is gone. */
+  escapeTaken(): void;
   dispose(): void;
 }
 
@@ -134,6 +142,7 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
   let waiting: Held[] = [];
   let dropRepliesBefore = 0;
   let disposed = false;
+  let escaped: number | null = null;
 
   const inTurn = (held: Held): void => {
     if (holders > 0) waiting.push(held);
@@ -144,13 +153,26 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
     inTurn({ write: () => sink.user(bytes), drop: () => undefined });
   };
 
+  /** Two of them are a key of their own. */
+  const noteEscape = (bytes: Uint8Array): void => {
+    const hangs = bytes.at(-1) === 0x1b && bytes.at(-2) !== 0x1b;
+    if (bytes.length > 0) escaped = hangs ? Date.now() : null;
+  };
+
   const lane: InputLane = {
     user: (data) => {
-      if (data !== "" && !isTerminalReport(data)) noteUserBytes(sessionId, data);
-      send(encoder.encode(data));
+      const bytes = encoder.encode(data);
+      if (data !== "" && !isTerminalReport(data)) {
+        noteUserBytes(sessionId, data);
+        noteEscape(bytes);
+      }
+      send(bytes);
     },
     userBytes: (bytes) => {
-      if (!isMouseReport(bytes)) noteUserBytes(sessionId, bytes);
+      if (!isMouseReport(bytes)) {
+        noteUserBytes(sessionId, bytes);
+        noteEscape(bytes);
+      }
       send(bytes);
     },
     reply: (data) => {
@@ -160,6 +182,7 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
     typed: (bytes) => {
       if (disposed || bytes.length === 0) return Promise.resolve();
       noteUserBytes(sessionId, bytes);
+      noteEscape(bytes);
       return new Promise((resolve, reject) => {
         inTurn({
           write: () => void sendBody(sessionId, bytes, sink.send).then(resolve, reject),
@@ -167,7 +190,10 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
         });
       });
     },
-    payload: (bytes) => sendBody(sessionId, bytes, sink.send),
+    payload: (bytes) => {
+      noteEscape(bytes);
+      return sendBody(sessionId, bytes, sink.send);
+    },
     whenIdle: () => Promise.resolve(),
     beginExclusive: () => {
       holders += 1;
@@ -184,6 +210,10 @@ export function createInputLane(sessionId: string, sink: LaneSink): InputLane {
     },
     dropRepliesUntil: (deadlineMs) => {
       dropRepliesBefore = Math.max(dropRepliesBefore, deadlineMs);
+    },
+    escapeHangs: () => escaped,
+    escapeTaken: () => {
+      escaped = null;
     },
     dispose: () => {
       disposed = true;

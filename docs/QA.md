@@ -372,7 +372,7 @@ that makes it (`scripts/replay/checks.mjs`) and the scenarios that hold it:
     its command has a header like every other. Scenarios `reattach-*`. Not
     covered: a command of several lines that is half typed, and a pane whose
     size another terminal decides. There the box stays empty until the next
-    prompt.
+    key in zsh, which then tells its line, and until the next prompt in bash.
 14. **Pastes**: several lines for a shell that would run them one by one are
     shown and asked about first, and nothing is sent before the answer; a
     shell or a program that takes a paste as one block gets it without a

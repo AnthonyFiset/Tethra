@@ -167,6 +167,7 @@ function covers(text: string): void {
 const PIECES = [
   ..."ab -=/~.:'\"`$(){}[]<>|&;!#\\\n\t*?0",
   "$(", "${", "$((", "))", "<(", ">(", "=(", "2>&1", "&&", "||", ";;", "<<<", ">>", "&>", "a=", "a[1]+=",
+  "\n", "<<E", "<<-'E'\n", "\nE\n", "#",
   "for ", "if ", "do ", "sudo -u ", "case x in ", "漢", "👩‍👩‍👧", "é", "\ud83d",
 ];
 
@@ -185,7 +186,7 @@ test("whatever the line, the parts cover it, and none is empty", () => {
 });
 
 test("a long line takes no time that could be felt", () => {
-  const worst = ["git commit -m \"fix $x\" | tee ~/log --a=b; ", "a*(", "`", "\"$(", "("];
+  const worst = ["<<a", "<<a\n", "x\n", "git commit -m \"fix $x\" | tee ~/log --a=b; ", "a*(", "`", "\"$(", "("];
   for (const part of worst) {
     const line = part.repeat(Math.ceil(4096 / part.length));
     let best = Infinity;
@@ -196,4 +197,29 @@ test("a long line takes no time that could be felt", () => {
     }
     assert.ok(best < 2, `${best.toFixed(2)} ms for ${part}`);
   }
+});
+
+const kinds = (text: string, comments = false): string[] =>
+  tokenize(text, { comments })
+    .map(({ start, end, kind }) => `${kind}:${text.slice(start, end)}`)
+    .filter((part) => !/^text:\s*$/.test(part));
+
+test("each line begins with a command, and a quote goes on over several", () => {
+  assert.deepEqual(kinds("ls -l\n  cat x"), ["command:ls", "option:-l", "command:cat", "text: x"]);
+  assert.deepEqual(kinds("echo 'a\nb' c"), ["command:echo", "string:'a\nb'", "text: c"]);
+  assert.deepEqual(kinds("echo 'a\nb"), ["command:echo", "error:'a\nb"]);
+  // Behind a backslash the line goes on.
+  assert.deepEqual(kinds("ls \\\n  -l"), ["command:ls", "text: \\\n  ", "option:-l"]);
+  assert.deepEqual(kinds("ls # a b\ncat", true), ["command:ls", "comment:# a b", "command:cat"]);
+});
+
+test("a text in the lines below a command is no command", () => {
+  const text = "cat <<EOF >x\nls -l 'a\nEOF\nls";
+  assert.deepEqual(kinds(text).slice(-2), ["string:ls -l 'a\nEOF", "command:ls"]);
+  assert.deepEqual(kinds("cat <<-'E F'\na\n\tE F\nls").slice(-2), ["string:a\n\tE F", "command:ls"]);
+  // Two of them, one after the other.
+  const two = kinds("a <<X; b <<Y\n1\nX\n2\nY\nc");
+  assert.deepEqual(two.slice(-2), ["string:1\nX\n2\nY", "command:c"]);
+  assert.ok(kinds("cat <<EOF\nls").includes("error:<<"), "it has not ended");
+  assert.ok(!kinds("cat <<<EOF\nls").includes("error:<<<"));
 });

@@ -29,6 +29,8 @@ test("at the end it stands on a blank, or on the first character that is suggest
 
 test("there is none while an input method has its own", () => {
   assert.deepEqual(parts("echo に", null), ["echo に", "", "own", "", ""]);
+  // The last row has its height, though nothing stands in it.
+  assert.deepEqual(parts("a\n", null), ["a\n", "", "own", "", " "]);
 });
 
 const drawn = (text: string, caret: number | null, suggestion = "") =>
@@ -158,4 +160,10 @@ test("what a search has found is a part of its own, also under the cursor", () =
   assert.deepEqual(pieces([0, 2]), ["found|e", "found:c", "text:ho one"]);
   assert.deepEqual(pieces([5, 8]), ["text|e", "text:cho ", "found:one"]);
   assert.deepEqual(pieces(null), ["text|e", "text:cho one"]);
+});
+
+test("in front of a line end the cursor stands on nothing", () => {
+  assert.deepEqual(parts("a\nb", 1), ["a", "", "own", "\nb", ""]);
+  assert.deepEqual(drawn("a\n\nb", 2), ["command:a", "text:\n", "text|", "text:\n", "command:b"]);
+  assert.deepEqual(drawn("a\n", 2), ["command:a", "text:\n", "text| "]);
 });

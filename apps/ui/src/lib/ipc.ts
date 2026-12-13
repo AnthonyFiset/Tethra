@@ -752,6 +752,33 @@ export function completeLine(sessionId: string, choice?: number): Promise<boolea
   return invoke<boolean>("complete_line", { sessionId, choice: choice ?? null });
 }
 
+/**
+ * Has the shell of a session delete from `start` up to `end` and put the cursor
+ * there, if the line at its prompt has `length` characters. It says what its
+ * line is then, in an event `lineReport`, `L;…`, and those carry `number` from
+ * there on. Places are counted in characters. False: as for `completeLine`.
+ */
+export function editLine(
+  sessionId: string,
+  start: number,
+  end: number,
+  length: number,
+  number: number,
+): Promise<boolean> {
+  return invoke<boolean>("edit_line", { sessionId, start, end, length, number });
+}
+
+/**
+ * Asks the shell of a session for its history. With `text`: for the newest
+ * commands that have it in them. They come in an event `lineReport`, `H;…`,
+ * with this `number`. Without: for the newest that goes on from its line, also
+ * where that takes a while, which comes as `S;…`. False: as for `completeLine`,
+ * or `text` is none that can be asked for.
+ */
+export function askHistory(sessionId: string, number = 0, text?: string): Promise<boolean> {
+  return invoke<boolean>("ask_history", { sessionId, number, text: text ?? null });
+}
+
 export function resizeTerminal(
   sessionId: string,
   cols: number,

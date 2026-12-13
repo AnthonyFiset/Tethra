@@ -28,6 +28,7 @@
   --tin-string: var(--term-ansi-3, var(--tin-fg));
   --tin-path: var(--term-ansi-2, var(--tin-fg));
   --tin-variable: var(--term-ansi-5, var(--tin-fg));
+  --tin-unknown: var(--term-ansi-1, var(--color-danger));
   --tin-caret: var(--term-cursor, var(--tin-fg));
   --tin-caret-accent: var(--term-cursor-accent, var(--tin-bg));
   --tin-caret-width: var(--term-cursor-width, 2px);
@@ -406,6 +407,15 @@
   text-underline-offset: 2px;
 }
 
+/* The name of a command that the shell does not know. */
+.tin-layer > [data-kind="unknown"] {
+  --tin-ink: var(--tin-unknown);
+
+  text-decoration: underline dotted var(--tin-unknown);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
+}
+
 /*
  * The terminal's cursor, as it is set for the terminal. It is drawn over the
  * character it stands on and takes no room of its own.
@@ -431,6 +441,11 @@
   width: 100%;
   height: var(--tin-caret-width);
   transform: translateY(-100%);
+}
+
+/* In front of a line end there is no character to be as wide as. */
+.tin-layer:is([data-cursor="underline"], [data-cursor="block"]) .tin-caret-end::before {
+  width: 1ch;
 }
 
 .tin-layer[data-cursor="block"] > .tin-caret {
@@ -587,7 +602,8 @@
  * for takes the place of the context row.
  */
 .tin-menu,
-.tin-search {
+.tin-search,
+.tin-rest {
   position: absolute;
   bottom: 100%;
   font-family: var(--tin-ui-font);
@@ -596,6 +612,8 @@
 }
 
 .tin-menu {
+  /* Above the whole box: the directory and the branch stay in view. */
+  bottom: calc(100% + var(--tin-menu-up, var(--tin-row)));
   left: var(--tin-menu-x);
   box-sizing: border-box;
   width: min(560px, 100% - 2 * var(--tin-menu-x));
@@ -783,7 +801,7 @@
 /* The shell is busy with a completion. It stands where the list will. */
 .tin-wait {
   position: absolute;
-  bottom: 100%;
+  bottom: calc(100% + var(--tin-row));
   left: var(--tin-menu-x);
   display: flex;
   align-items: center;
@@ -798,7 +816,8 @@
   color: var(--color-fg-muted);
 }
 
-.tin-search {
+.tin-search,
+.tin-rest {
   right: 0;
   left: var(--tin-rail);
   display: flex;
@@ -813,7 +832,16 @@
   pointer-events: none;
 }
 
-.tin-search > svg {
+.tin-rest {
+  --tin-ink: var(--tin-fg-muted);
+}
+
+.tin-rest > .tin-status-note {
+  margin-left: auto;
+}
+
+.tin-search > svg,
+.tin-rest > svg {
   flex: none;
 }
 

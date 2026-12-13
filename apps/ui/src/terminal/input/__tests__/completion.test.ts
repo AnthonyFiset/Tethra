@@ -195,3 +195,19 @@ test("a line that the shell did not tell, or that the box cannot show, is known"
   assert.equal(isPlain(read("C;0;0;1;1;\\x09")), false);
   assert.equal(isPlain(GIT), true);
 });
+
+test("two rows that put the same on the line are one, with what is said about either", () => {
+  const twice = read(
+    "C;5;9;10;10;git merge " +
+      ";feature/one;;;visited" +
+      ";main;;the trunk;branches" +
+      ";feature/one;;feat: one;branches" +
+      ";a b;a\\x5c b;;branches;a b;a b;;branches",
+  );
+  const rows = narrowed(twice, line("git merge ")) ?? [];
+  assert.deepEqual(
+    rows.map(({ candidate, index }) => [candidate.shown, candidate.about, index]),
+    [["feature/one", "feat: one", 0], ["main", "the trunk", 1], ["a b", "", 3], ["a b", "", 4]],
+  );
+  assert.equal(narrowed(twice, line("git merge fea"))?.length, 1);
+});

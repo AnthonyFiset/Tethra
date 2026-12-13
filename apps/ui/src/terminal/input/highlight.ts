@@ -1,8 +1,8 @@
 // The parts of a command line, told apart for their colours.
 //
 // This goes by how bash and zsh are written, and by nothing else. Whether a
-// command or a file exists only the host knows, and it is not asked: nothing
-// here says that a word is right or wrong. What can be seen in the line itself
+// command or a file exists only the host knows: what it says of a command is in
+// shellKnows.ts, and nothing here says that a word is right or wrong. What can be seen in the line itself
 // is said: a quote, a substitution or a backslash that is still open.
 //
 // Pure. One pass over the line, so its cost grows with the length and no more.
@@ -45,13 +45,13 @@ const RUNNERS: ReadonlyMap<string, string> = new Map([
   ["builtin", ""],
   ["command", ""],
   ["doas", "uC"],
-  ["env", "uCS"],
+  ["env", "uCPS"],
   ["exec", "a"],
   ["nice", "n"],
   ["nocorrect", ""],
   ["noglob", ""],
   ["nohup", ""],
-  ["sudo", "CDRTUghpu"],
+  ["sudo", "CDRTUghprtu"],
   ["xargs", "EILPdns"],
 ]);
 
@@ -60,7 +60,10 @@ const NAME = /[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]/y;
 /** The number of the file can stand in front of it, and the number of another one behind it. */
 const REDIRECTS = /[0-9]*(?:[<>]&(?:[0-9]+|-)?|<<<|<<-|<<|<>|>>|>\||[<>])/y;
 const JOINS = /\|\||&&|\|&|&>>|&>|&\||&!|;;&|;;|;&|[|&;]/y;
-const BLANK = /\s+/y;
+const BLANK = /[^\S\n]+/y;
+const BREAKS = /\s*\n\s*/y;
+/** The word that ends a text given in the lines below, as it is written. */
+const HERE_WORD = /[^\S\n]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|()<>\\'"])+)/y;
 
 /** How deep one thing may stand in another before it is taken as plain text. */
 const MAX_DEPTH = 24;
@@ -75,6 +78,9 @@ export function tokenize(text: string, { comments = false }: TokenizeOptions = {
   let depth = 0;
   /** A backtick ends what is being read, however deep that is. */
   let ticked = false;
+
+  /** The texts that begin below the line, with the sign that each was asked for by. */
+  const texts: { sign: number; ends: string; tabs: boolean }[] = [];
 
   const match = (pattern: RegExp): string | null => {
     pattern.lastIndex = at;
@@ -101,6 +107,15 @@ export function tokenize(text: string, { comments = false }: TokenizeOptions = {
     let runner: string | null = null;
     let parens = 0;
     while (!over()) {
+      const breaks = match(BREAKS);
+      if (breaks) {
+        take(at + (texts.length > 0 ? breaks.indexOf("\n") + 1 : breaks.length), "text");
+        hereTexts();
+        // The names of a loop can stand below it.
+        if (expects !== "in") expects = "command";
+        runner = null;
+        continue;
+      }
       const blank = match(BLANK);
       if (blank) {
         take(at + blank.length, "text");
@@ -116,12 +131,18 @@ export function tokenize(text: string, { comments = false }: TokenizeOptions = {
         continue;
       }
       if (ch === "#" && comments) {
-        take(text.length, "comment");
+        const end = text.indexOf("\n", at);
+        take(end < 0 ? text.length : end, "comment");
         continue;
       }
       const redirect = match(REDIRECTS);
       if (redirect && text[at + redirect.length] !== "(") {
-        take(at + redirect.length, "operator");
+        const sign = take(at + redirect.length, "operator");
+        if (/<<-?$/.test(redirect) && !redirect.endsWith("<<<")) {
+          HERE_WORD.lastIndex = at;
+          const ends = HERE_WORD.exec(text)?.[1].replace(/\\(.)|['"]/g, "$1");
+          if (ends) texts.push({ sign, ends, tabs: redirect.endsWith("-") });
+        }
         if (expects !== "file") later = expects;
         if (!/&(?:[0-9]+|-)$/.test(redirect)) expects = "file";
         continue;
@@ -171,7 +192,9 @@ export function tokenize(text: string, { comments = false }: TokenizeOptions = {
         if (BEFORE_COMMAND.has(read)) expects = "command";
         else if (BEFORE_NAME.has(read)) expects = "name";
         else if (read.startsWith("-") && runner !== null) {
-          const takes = read.length === 2 && runner.includes(read[1]);
+          // As the last of several in one word as well: `-Hu`.
+          const first = [...read].findIndex((one) => runner?.includes(one));
+          const takes = first > 0 && first === read.length - 1 && !read.startsWith("--");
           expects = takes ? "value" : "command";
         } else if (runs !== undefined) runner = runs;
         else expects = "argument";
@@ -180,10 +203,27 @@ export function tokenize(text: string, { comments = false }: TokenizeOptions = {
     return until === null || (until === "`" && at < text.length);
   };
 
+  /** The lines that go to a command as they are, up to the one that ends them. */
+  const hereTexts = (): void => {
+    for (const { sign, ends, tabs } of texts.splice(0)) {
+      let from = at;
+      let done = false;
+      while (!done && from < text.length) {
+        const next = text.indexOf("\n", from);
+        const end = next < 0 ? text.length : next;
+        const line = text.slice(from, end);
+        done = (tabs ? line.replace(/^\t+/, "") : line) === ends;
+        from = done || next < 0 ? end : next + 1;
+      }
+      take(from, "string");
+      if (!done) open([sign]);
+    }
+  };
+
   /** The words of a list, up to its closing bracket. */
   const list = (): boolean => {
     while (!over()) {
-      const blank = match(BLANK);
+      const blank = match(BREAKS) ?? match(BLANK);
       if (blank) take(at + blank.length, "text");
       else if (text[at] === ")") {
         take(at + 1, "operator");

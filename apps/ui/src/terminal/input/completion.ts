@@ -12,6 +12,7 @@
 
 import { displaySafe } from "../pure/displaySafe";
 import type { LineAt } from "./lineModel";
+import { decoded } from "./reportText";
 
 export interface Candidate {
   /** Its plain name. A directory ends in `/`. */
@@ -60,20 +61,18 @@ export function parseAnswer(body: string): Answer | null {
   return { total, at: { text, caret: unit(stands) }, start: unit(first), candidates };
 }
 
-function decoded(field: string): string {
-  return field.replace(/\\(?:\\|x([0-9a-fA-F]{2}))/g, (_, code?: string) =>
-    code ? String.fromCharCode(Number.parseInt(code, 16)) : "\\",
-  );
-}
-
 /** The shell left the line alone because it is too long to be told. */
 export function tooLong({ total, at }: Answer, line: LineAt): boolean {
   return total === 0 && at.text === "" && line.text !== "";
 }
 
-/** The terminal shows the line as it is: nothing in it is drawn as something else. */
-export function isPlain({ at }: Answer): boolean {
-  return !CONTROL.test(at.text);
+/**
+ * The terminal shows the line as it is: nothing in it is drawn as something
+ * else. `told`: the shell tells the line, and the ends of its lines and its tabs
+ * are known from that.
+ */
+export function isPlain({ at }: Answer, told = false): boolean {
+  return !CONTROL.test(told ? at.text.replace(/[\n\t]/g, " ") : at.text);
 }
 
 export function isDirectory({ shown }: Candidate): boolean {
@@ -107,8 +106,9 @@ export interface Match {
 const QUOTED = /[\s\\'"`$&|;<>()]/;
 
 /**
- * The candidates that still fit when the line has become `line`. Null when it
- * is not the line of the answer with more of the word typed into it: then the
+ * The candidates that still fit when the line has become `line`, in their
+ * order, and of those that put the same text on it only one. Null when it is
+ * not the line of the answer with more of the word typed into it: then the
  * answer says nothing about it.
  */
 export function narrowed(answer: Answer, line: LineAt): Match[] | null {
@@ -132,7 +132,25 @@ export function narrowed(answer: Answer, line: LineAt): Match[] | null {
     if (plain) matches.push({ candidate, index, typed: query.length });
     else if (folded(written, fold).startsWith(query)) matches.push({ candidate, index, typed: 0 });
   });
-  return matches;
+  return once(matches);
+}
+
+/**
+ * The same without those that write what one in front of them does: a branch is
+ * one of the repository and one of those visited last. What the shell says
+ * about either of them stays.
+ */
+function once(matches: readonly Match[]): Match[] {
+  const rows = new Map<string, Match>();
+  for (const match of matches) {
+    const { written, about } = match.candidate;
+    const row = rows.get(written);
+    if (!row) rows.set(written, match);
+    else if (row.candidate.about === "" && about !== "") {
+      rows.set(written, { ...row, candidate: { ...row.candidate, about } });
+    }
+  }
+  return [...rows.values()];
 }
 
 /** Longer than any name is. */

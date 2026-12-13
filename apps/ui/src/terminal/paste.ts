@@ -13,6 +13,7 @@
  */
 
 import type { FeatureContext } from "./features";
+import { shellCan } from "./input/shellLine";
 import { isNativeMetalSession, pasteNativeMetalText } from "./nativeMetal";
 import { pushNotice } from "./notices";
 import type { PasteQuestionFacts, Receiver } from "./pure/pasteQuestion";
@@ -121,10 +122,30 @@ function receiverOf(port: Port): { wrap: boolean; receiver: Receiver } {
   const wrap = port.ctx.terminal.modes.bracketedPasteMode;
   if (!wrap) return { wrap, receiver: "lines" };
   const { phase, shellBracketedPaste } = port.ctx.prompt();
+  // The marker would be taken for the rest of another key, and the lines run.
+  if (escapeWait(port) > 0) return { wrap, receiver: "lines" };
   const shellSays = phase === "prompt" ? shellBracketedPaste : undefined;
   if (shellSays === false) return { wrap, receiver: "lines" };
   if (port.multiplexed && shellSays !== true) return { wrap, receiver: "pane" };
   return { wrap, receiver: "block" };
+}
+
+/** Added to the time that a shell says it waits for the rest of a key: the way to it is not even. */
+const ESCAPE_SPARE_MS = 100;
+
+/**
+ * How long until the shell does not take what comes for a part of the Escape
+ * key that was sent last. 0 when it does not now. Infinite when nobody has said
+ * that it ever stops.
+ */
+function escapeWait({ ctx }: Port): number {
+  const since = ctx.lane.escapeHangs();
+  // A program reads keys in its own way.
+  const programReads =
+    ctx.prompt().phase === "running" || ctx.terminal.buffer.active.type === "alternate";
+  if (since === null || programReads) return 0;
+  const wait = shellCan(ctx.sessionId)?.escape ?? 0;
+  return wait === 0 ? Infinity : Math.max(0, since + wait + ESCAPE_SPARE_MS - Date.now());
 }
 
 /**
@@ -478,6 +499,11 @@ export async function pasteText(
 
     for (;;) {
       if (ports.get(sessionId) !== port) return asked ? "cancelled" : "rejected";
+      const wait = escapeWait(port);
+      if (wait > 0 && wait < Infinity) {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        continue;
+      }
       const { wrap, receiver } = receiverOf(port);
       const target: PasteTarget = { wrap, lineSafe: receiver === "block" };
       const decision = decidePaste(report, {

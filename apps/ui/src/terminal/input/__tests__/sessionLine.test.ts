@@ -9,6 +9,8 @@ import type { PromptState } from "../../promptState";
 import type { Answer } from "../completion";
 import { historyOf } from "../history";
 import type { LineEdit } from "../lineText";
+import { KNOWS_NOTHING, type ShellKnows } from "../shellKnows";
+import type { ShellCan } from "../shellLine";
 import { insertText, registerLine, SessionLine, type LineAction } from "../sessionLine";
 
 const PROMPT = "dev:~% ";
@@ -17,6 +19,8 @@ const RIGHT = "\x1b[C";
 const BACKSPACE = "\x7f";
 const TAB = "\t";
 const COLS = 40;
+/** A shell in vi mode: Escape does something by itself. */
+const VI: ShellCan = { completes: false, tells: false, escape: 400, escapes: false, remembers: false };
 
 /**
  * A line editor as far as the keys go that every shell has. It has no marks:
@@ -129,6 +133,15 @@ class Box {
   suggests = true;
   /** The shell can be asked what there is to complete. */
   offers = false;
+  /** What the shell says it can do. */
+  can: ShellCan | null = null;
+  /** The last thing that went to the shell was the beginning of another key. */
+  escapeHangs = false;
+  /** What it was asked to change. */
+  readonly edits: number[][] = [];
+  /** What of its history the shell was asked for. */
+  readonly recalled: (string | null)[] = [];
+  editsIn: (start: number, end: number, length: number) => boolean = () => false;
   /** What it was asked: to complete the line, or to take the candidate of this number. */
   readonly asked: ("line" | number)[] = [];
   /** What it had been sent each time before that. */
@@ -155,6 +168,19 @@ class Box {
           this.asked.push(choice ?? "line");
           this.before.push(this.shell.received);
           return this.reach();
+        },
+        can: () => this.can,
+        edit: (start, end, length) => {
+          this.edits.push([start, end, length]);
+          return Promise.resolve(this.editsIn(start, end, length));
+        },
+        recall: (_, text) => {
+          this.recalled.push(text ?? null);
+          return Promise.resolve(true);
+        },
+        escapeHangs: () => this.escapeHangs,
+        escapeTaken: () => {
+          this.escapeHangs = false;
         },
         choices: (answer, row) => this.lists.push({ names: names(answer), row }),
         paste: (text, source, prepare) => {
@@ -707,7 +733,8 @@ test("a menu below the line changes nothing, but for letters that may be command
   box.wait(1000);
   assert.equal(box.uncovered, false);
   // Escape, and k for the command before: it has a line break in it.
-  box.key("\x1b").type("k");
+  box.can = VI;
+  box.wait(0).key("\x1b").type("k");
   await box.write(`\r\x1b[J${PROMPT}echo a\r\necho b\x1b[A\x1b[8G`);
   box.wait(200);
   assert.equal(box.uncovered, true);
@@ -952,6 +979,7 @@ test("nothing is suggested while the box is not sure of the line", async (t) => 
   none(box, "a key is on its way, and only the shell knows what for");
 
   box = await ready();
+  box.can = VI;
   box.key("\x1b");
   await box.answer();
   box.wait(3000);
@@ -1285,6 +1313,7 @@ test("behind an Escape no command is put on the line, also when that is empty", 
   for (const line of ["", "ec"]) {
     for (const text of ["echo two", "ls /tmp\nls /etc"]) {
       const box = await Box.open(t, line);
+      box.can = VI;
       box.key("\x1b");
       box.shell.received = "";
       assert.equal(box.line.replaceLine(text), false);
@@ -1387,6 +1416,7 @@ test("the question is for the line editor only, and nothing else gets to read it
   // The first half of a key, one that quotes the next, and two that open a picker.
   for (const key of ["\x1b", "\x18", "\x16", "\x14", "\x12"]) {
     const box = await Box.asking(t, "git ch");
+    box.can = VI;
     box.key(key).key(TAB);
     assert.deepEqual(box.asked, [], JSON.stringify(key));
     assert.equal(box.shell.received, `${key}\t`);
@@ -1599,4 +1629,249 @@ test("a shell that never answers has Tab again after a while", async (t) => {
   assert.equal(box.shell.received, "");
   box.wait(1001).key(TAB);
   assert.deepEqual([box.shell.received, box.asked], [TAB, ["line"]]);
+});
+
+// ---- Escape
+
+const EMACS: ShellCan = { completes: false, tells: false, escape: 0, escapes: false, remembers: false };
+
+test("Escape goes to a shell only where it does something by itself", async (t) => {
+  for (const can of [null, EMACS]) {
+    const box = await Box.open(t, "echo a");
+    box.can = can;
+    box.key("\x1b").type("b");
+    assert.equal(box.shell.received, "b");
+    (await box.answer()).has("echo ab", 7);
+  }
+  const vi = await Box.open(t, "echo a");
+  vi.can = VI;
+  vi.key("\x1b");
+  assert.equal(vi.shell.received, "\x1b");
+});
+
+test("two Escapes go together, where they are bound to something", async (t) => {
+  const box = await Box.open(t, "echo a");
+  box.can = { ...EMACS, escapes: true };
+  box.key("\x1b");
+  assert.equal(box.shell.received, "");
+  box.wait(200).key("\x1b");
+  assert.equal(box.shell.received, "\x1b\x1b");
+  box.shell.received = "";
+  box.wait(200).key("\x1b").wait(600).key("\x1b");
+  assert.equal(box.shell.received, "", "a third one begins anew, and one that is late too");
+  box.can = EMACS;
+  box.key("\x1b").key("\x1b\x1b");
+  assert.equal(box.shell.received, "");
+});
+
+test("Escape takes away what is suggested, until the line is another one", async (t) => {
+  const box = await Box.open(t);
+  box.type("git status");
+  await box.answer();
+  await box.run();
+  box.type("gi");
+  await box.answer();
+  assert.equal(box.line.view.suggestion, "t status");
+  box.shell.received = "";
+  box.key("\x1b");
+  assert.deepEqual([box.line.view.suggestion, box.shell.received], ["", ""]);
+  box.type("t");
+  await box.answer();
+  assert.equal(box.line.view.suggestion, " status");
+});
+
+test("Escape ends a search of the shell, and the line stays", async (t) => {
+  const box = await Box.open(t, "echo a");
+  box.key("\x12");
+  box.shell.received = "";
+  box.key("\x1b");
+  assert.equal(box.shell.received, "\x05");
+});
+
+test("a picker that a key has brought up gets its Escape", async (t) => {
+  const box = await Box.open(t, "echo a");
+  box.key("\x14");
+  await box.write("\r\n> \r\n  1/1 one\x1b[A");
+  box.wait(1500);
+  assert.equal(box.uncovered, true);
+  box.shell.received = "";
+  box.escapeHangs = true;
+  box.key("\x1b");
+  assert.equal(box.shell.received, "\x1b");
+  // It has gone with that, so nothing hangs.
+  await box.write(`\x1b[1A\r\x1b[J${PROMPT}echo a`);
+  box.wait(200);
+  assert.deepEqual([box.uncovered, box.escapeHangs], [false, false]);
+});
+
+test("an Escape that nobody has read does not take the first letter of a line", async (t) => {
+  const box = await Box.open(t);
+  box.escapeHangs = true;
+  box.type("a");
+  assert.equal(box.shell.received, `${BACKSPACE}a`);
+});
+
+// ---- Control+C
+
+test("Control+C does nothing on an empty line, when that is certain", async (t) => {
+  const CTRL_C = "\x03";
+  const ready = async (line = ""): Promise<Box> => {
+    const box = await Box.open(t, line);
+    box.reported = { ...box.reported, shellBracketedPaste: true };
+    box.wait(0);
+    box.wait(1000);
+    return box;
+  };
+  const sends = (box: Box, why: string): void => {
+    box.shell.received = "";
+    box.key(CTRL_C);
+    assert.ok(box.shell.received.endsWith(CTRL_C), why);
+  };
+  const box = await ready();
+  box.key(CTRL_C).key(CTRL_C);
+  assert.equal(box.shell.received, "");
+  box.type("a");
+  sends(box, "there is something on the line");
+
+  sends(await ready("ls"), "and something that was there");
+  const fresh = await ready();
+  fresh.reported = { ...fresh.reported };
+  fresh.wait(100);
+  sends(fresh, "the prompt is new, and something may have been typed ahead");
+  const unsigned = await ready();
+  unsigned.reported = { ...unsigned.reported, shellBracketedPaste: undefined };
+  unsigned.wait(1000);
+  sends(unsigned, "nobody has signed this prompt");
+  const open = await ready("echo 'a");
+  open.do({ kind: "submit", bytes: "\r" });
+  await open.write("\r\nquote> ");
+  open.wait(1000);
+  assert.equal(open.line.view.goesOn, true);
+  sends(open, "the command goes on");
+  const searches = await ready();
+  searches.key("\x12");
+  sends(searches, "a search is open");
+  const below = await ready();
+  await below.write("\x1b7\r\n  1/3\r\n> one\x1b8");
+  sends(below, "something stands below");
+  const half = await ready();
+  half.key("\x18");
+  sends(half, "a key has only begun");
+});
+
+test("Tab on an empty line is kept, and behind a word it is not", async (t) => {
+  for (const line of ["", "  "]) {
+    const box = await Box.open(t, line);
+    box.key(TAB);
+    assert.deepEqual([box.shell.received, box.asked], ["", []], JSON.stringify(line));
+    box.offers = true;
+    box.key(TAB);
+    assert.deepEqual([box.shell.received, box.asked], ["", []]);
+  }
+  // One that is typed in the meantime is there already, for the shell.
+  const fast = await Box.open(t);
+  fast.type("l").key(TAB);
+  assert.equal(fast.shell.received, "l\t");
+  // A further line of a command may begin with one, and so may what a program reads.
+  const open = await Box.open(t, "echo 'a");
+  open.do({ kind: "submit", bytes: "\r" });
+  await open.write("\r\nquote> ");
+  open.wait(500).key(TAB);
+  assert.ok(open.shell.received.endsWith(TAB));
+});
+
+const KNOWS: ShellCan = { ...EMACS, remembers: true };
+const knows = (more: Partial<ShellKnows>): ShellKnows => ({ ...KNOWS_NOTHING, ...more });
+
+test("the shell's own history is suggested where this tab has nothing", async (t) => {
+  const box = await Box.open(t, "git");
+  box.can = KNOWS;
+  box.line.learns(knows({ command: "git checkout main" }));
+  assert.equal(box.line.view.suggestion, " checkout main");
+  historyOf(box.terminal).note("git status");
+  box.wait(1);
+  assert.equal(box.line.view.suggestion, " status");
+  // It goes on from the line for as long as it does, and the shell need not say it again.
+  await box.type(" ch").answer();
+  assert.equal(box.line.view.suggestion, "eckout main");
+  box.key(RIGHT);
+  (await box.answer()).has("git checkout main", 17);
+  for (const command of [" git x", "git a\nb", "git ‮x", `git ${"x".repeat(1000)}`]) {
+    const other = await Box.open(t, "git");
+    other.line.learns(knows({ command }));
+    assert.equal(other.line.view.suggestion, "", JSON.stringify(command.slice(0, 9)));
+  }
+  box.line.learns(null);
+  await box.key("\x15").type("git ch").answer();
+  assert.equal(box.line.view.suggestion, "", "the prompt is another one");
+});
+
+test("who does not want suggestions gets none from the shell's history", async (t) => {
+  const box = await Box.open(t, "git");
+  box.can = KNOWS;
+  box.suggests = false;
+  box.line.learns(knows({ command: "git checkout main", further: true }));
+  box.wait(2000);
+  assert.deepEqual([box.line.view.suggestion, box.recalled], ["", []]);
+  assert.equal(await box.line.recall(1, "git"), false);
+});
+
+test("a long history is looked through in a pause, and once", async (t) => {
+  const box = await Box.open(t, "git");
+  box.can = KNOWS;
+  box.line.learns(knows({ further: true }));
+  box.wait(200);
+  assert.deepEqual(box.recalled, []);
+  await box.type("x").answer();
+  box.wait(200);
+  assert.deepEqual(box.recalled, [], "somebody types");
+  box.wait(100).wait(500);
+  assert.deepEqual(box.recalled, [null]);
+  // What came at once may be a paste, after which the shell waits for a key.
+  const pasted = await Box.open(t);
+  pasted.can = KNOWS;
+  await pasted.write("gti status");
+  pasted.wait(1).wait(300).wait(300);
+  assert.deepEqual(pasted.recalled, [null]);
+  // Not where something else may have the keys.
+  const runs = await Box.open(t, "git");
+  runs.can = KNOWS;
+  runs.runs = true;
+  runs.line.learns(knows({ further: true }));
+  runs.wait(1000);
+  assert.deepEqual([runs.recalled, await runs.line.recall(1, "a")], [[], false]);
+});
+
+test("a key that the shell counts by is not parted from the next one by a question", async (t) => {
+  const box = await Box.open(t, "git");
+  box.can = KNOWS;
+  // The arrow of many a set-up goes on to the next command that begins with `git`.
+  for (const line of ["git three a b", "git two a b"]) {
+    box.key("\x1b[A");
+    await box.write(`\r${PROMPT}${line}\x1b[K`);
+    box.line.learns(knows({ further: true }));
+    box.wait(300).wait(300);
+    assert.deepEqual(box.recalled, [], line);
+  }
+  // Once somebody types there is a line to look for again.
+  await box.type("x").answer();
+  box.line.learns(knows({ further: true }));
+  box.wait(300).wait(300);
+  assert.deepEqual(box.recalled, [null]);
+});
+
+test("a command the shell does not know is marked once it is whole", async (t) => {
+  const box = await Box.open(t, "gti");
+  box.line.learns(knows({ unknown: new Set(["gti"]) }));
+  assert.deepEqual(box.line.view.unknown, []);
+  box.wait(600);
+  assert.deepEqual(box.line.view.unknown, []);
+  box.wait(200);
+  assert.deepEqual(box.line.view.unknown, [0]);
+  await box.key(BACKSPACE).answer();
+  assert.deepEqual(box.line.view.unknown, []);
+  await box.type("i s").answer();
+  assert.deepEqual(box.line.view.unknown, [0]);
+  box.line.learns(knows({}));
+  assert.deepEqual(box.line.view.unknown, []);
 });

@@ -551,11 +551,15 @@ async fn a_zsh_in_tmux_is_asked_what_there_is_to_complete() {
         };
         tab.write("cat fir");
         let said = answer(&mut tab, LineOp::Complete).await;
-        let (line, names) = ("2;4;9;9;cat first;", ["first one.txt;", "first.txt;"]);
+        let (line, mut names) = ("2;4;9;9;cat first;", ["first one.txt;", "first.txt;"]);
+        if comes_back {
+            // It was run before, in the same session.
+            names.reverse();
+        }
         assert!(said.starts_with(line), "{said}");
         let at = names.map(|name| said[line.len()..].find(name));
         assert!(at[0].is_some() && at[0] < at[1], "{said}");
-        let said = answer(&mut tab, LineOp::Choose(2)).await;
+        let said = answer(&mut tab, LineOp::Choose(if comes_back { 1 } else { 2 })).await;
         assert!(said.starts_with("1;4;14;14;cat first.txt "), "{said}");
 
         // Nobody else reads the token: not once the line is entered.

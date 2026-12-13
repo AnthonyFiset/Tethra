@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PromptLine, type AfterEnter } from "../promptLine";
+import { outcomeOfKey, PromptLine, type AfterEnter } from "../promptLine";
 
 const CTRL_A = "\x01";
 const CTRL_C = "\x03";
@@ -970,4 +970,24 @@ test("what the shell says of its line holds until the terminal shows it, and no 
   box.line.key(TAB);
   box.line.told({ text: "git che", caret: 7 });
   assert.equal(box.line.certain, true, "it is what the terminal shows already");
+});
+
+test("in several lines the keys do what they do in zsh", () => {
+  const text = "ab\nlonger\nc";
+  const at = (caret: number) => ({ text, caret });
+  const to = (bytes: string, caret: number, sense = {}) =>
+    outcomeOfKey(bytes, at(caret), sense)?.caret ?? null;
+  assert.deepEqual([to("\x01", 6), to("\x01", 3), to("\x01", 1)], [3, null, 0]);
+  assert.deepEqual([to("\x05", 4), to("\x05", 9), to("\x05", 11)], [9, null, null]);
+  assert.equal(outcomeOfKey("\x0b", at(5))?.text, "ab\nlo\nc");
+  assert.equal(outcomeOfKey("\x0b", at(9)), null);
+  assert.equal(outcomeOfKey("\x15", at(11)), null);
+  assert.deepEqual([to("\x1b[D", 3), to("\x1b[C", 2)], [2, 3]);
+  // In vi mode they stay on their line.
+  assert.deepEqual([to("\x1b[D", 3, { vi: true }), to("\x1b[C", 2, { vi: true })], [3, 2]);
+  assert.deepEqual([to("\x1b[A", 8), to("\x1b[A", 8, { column: 5 })], [null, 2]);
+  assert.deepEqual([to("\x1bOB", 1, { column: 1 }), to("\x1b[B", 4, { column: 5 })], [4, 11]);
+  assert.deepEqual([to("\x1b[A", 1, { column: 1 }), to("\x1b[B", 10, { column: 0 })], [null, null]);
+  assert.equal(outcomeOfKey("\x16\n", at(2), { breaks: true })?.text, "ab\n\nlonger\nc");
+  assert.equal(outcomeOfKey("\x16\n", at(2)), null);
 });

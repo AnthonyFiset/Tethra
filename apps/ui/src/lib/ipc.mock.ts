@@ -1513,6 +1513,36 @@ export function completeLine(sessionId: string, choice?: number): Promise<boolea
   return Promise.resolve(completer(sessionId, choice));
 }
 
+type EditLine = (sessionId: string, ...edit: [number, number, number, number]) => boolean;
+let editor: EditLine = () => false;
+
+/** What the mock's shells do when they are asked to change their line. */
+export function mockEditLine(answer: EditLine): void {
+  editor = answer;
+}
+
+export function editLine(
+  sessionId: string,
+  start: number,
+  end: number,
+  length: number,
+  number: number,
+): Promise<boolean> {
+  return Promise.resolve(editor(sessionId, start, end, length, number));
+}
+
+type AskHistory = (sessionId: string, number: number, text: string | null) => boolean;
+let historian: AskHistory = () => false;
+
+/** What the mock's shells do when they are asked for their history. */
+export function mockAskHistory(answer: AskHistory): void {
+  historian = answer;
+}
+
+export function askHistory(sessionId: string, number = 0, text?: string): Promise<boolean> {
+  return Promise.resolve(historian(sessionId, number, text ?? null));
+}
+
 /** Every size the app has given to a terminal, in order. */
 const sizesSent = new Map<string, [number, number][]>();
 

@@ -284,6 +284,46 @@ const CHECKS = [
     },
   ],
   [
+    "a command of several lines is changed in the box, and Escape takes no letter",
+    async (app) => {
+      const seen = await onPage(
+        app,
+        async ({ blocks, until, atPrompt, box }, { id }) => {
+          await until("a prompt", () => atPrompt(id) && document.activeElement === box());
+          const before = blocks(id).length;
+          const shows = (text) => until(`the box to show ${text}`, () => box().value === text);
+          dev.key("Escape");
+          dev.type("echo one");
+          dev.key("Enter", { shiftKey: true });
+          dev.type("echo tw");
+          await shows("echo one\necho tw");
+          dev.key("ArrowUp");
+          dev.key("ArrowRight", { metaKey: true });
+          dev.type("!");
+          dev.key("ArrowDown");
+          dev.key("ArrowRight", { metaKey: true });
+          dev.type("o");
+          await shows("echo one!\necho two");
+          dev.key("Enter");
+          await until("the block", () => blocks(id).length > before && atPrompt(id));
+          const block = blocks(id).at(-1);
+          const output = dev.blockText(id, block.id, "output")?.text;
+          // It goes on, and is given up.
+          dev.type("echo 'open");
+          await shows("echo 'open");
+          dev.key("Enter");
+          const waits = () => /waits for the rest/.test(box()?.closest(".tin-panel").innerText ?? "");
+          await until("the box to say that the shell waits for the rest", waits);
+          dev.key("c", { ctrlKey: true });
+          await until("a new prompt", () => atPrompt(id) && !waits());
+          return { exit: block.exitCode, output };
+        },
+        { id: tab },
+      );
+      expect("what ran", seen, { exit: 0, output: "one!\ntwo" });
+    },
+  ],
+  [
     "a paste of two lines never runs unasked",
     async (app) => {
       const seen = await onPage(

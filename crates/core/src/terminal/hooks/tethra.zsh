@@ -11,8 +11,9 @@
 #   in the prompt  133;B                                the command line starts
 #   preexec        133;C;cmdline_url=<text>[;t=1]       t=1: cut
 #
-# and, in a shell the app gave a key, after A that it can be asked for the
-# candidates of a completion: see the part about that below.
+# and, in a shell the app gave a key, after A what its line editor can do: see
+# the parts about completion, about the Escape key, about lines and about what
+# only the shell knows below.
 #
 # A shell the app gave a key ends every mark with ;k=<key>, and G (with the
 # directory behind the branch) and C enclose their text:
@@ -239,10 +240,12 @@ __tethra_prompt() {
   local -a marks
   marks=("133;A;v=2;sh=zsh;bp=${+zle_bracketed_paste}$__tethra_k")
   if [[ -n $__tethra_op_token ]]; then
-    __tethra_c_able
-    marks+=("7701;I;v=1;s=zsh;sv=$ZSH_VERSION;c=${${REPLY:+1}:-0}$__tethra_k")
-    # An answer was about the line before.
+    __tethra_can
+    marks+=("$REPLY")
+    # An answer was about the line before. And where this one goes on, as it
+    # does when a widget runs these functions, the app is told of it again.
     __tethra_c_sent=()
+    __tethra_w_forget
   fi
   __tethra_marks $marks
   # tmux passes a mark on at once, wherever it has left the cursor of its
@@ -266,6 +269,21 @@ __tethra_prompt() {
   __tethra_state=0
   __tethra_wrap $percent
   return $ec
+}
+
+# What the line editor can do, as a mark in REPLY.
+__tethra_can() {
+  local -i able=0
+  __tethra_c_able
+  [[ -n $REPLY ]] && able=1
+  # What the plugins suggest is known behind all of them.
+  local -a drawn
+  if builtin zstyle -a zle-line-pre-redraw widgets drawn && [[ $drawn[-1] != *:__tethra_l_redraw ]]; then
+    add-zle-hook-widget -d line-pre-redraw __tethra_l_redraw
+    add-zle-hook-widget line-pre-redraw __tethra_l_redraw
+  fi 2>/dev/null
+  __tethra_e_keys
+  REPLY="7701;I;v=1;s=zsh;sv=$ZSH_VERSION;c=$able;$REPLY;l=$__tethra_l_able;h=$(( __tethra_l_able && __tethra_h_able ))$__tethra_k"
 }
 
 # Whether there is an empty row above the prompt without us: the prompt begins
@@ -340,6 +358,7 @@ __tethra_preexec() {
   # $1 is the line as typed; it is empty when the history is off.
   local REPLY text=${1:-$3} cut=
   __tethra_unwrap
+  __tethra_h_note "$text"
   (( $#text > 8192 )) && text=${text[1,8192]} cut=';t=1'
   __tethra_encode "$text"
   __tethra_enclose C "cmdline_url=$REPLY$cut"
@@ -476,6 +495,7 @@ __tethra_line_init() {
     __tethra_precmd
   fi
   (( __tethra_state == 2 )) && __tethra_prompt
+  __tethra_l_on=0
   if (( ! drawn )); then
     __tethra_write ${${__tethra_B#'%{'}%'%}'}
     __tethra_wrap $percent
@@ -493,8 +513,11 @@ __tethra_line_init() {
 #                                    choose from instead of printing it
 #   ESC [ 7701 ~ <token>;p;<n> BEL   put candidate n of the last answer there
 #
-#   7701;I;v=1;s=zsh;sv=<version>;c=<0 or 1>     at every prompt; c=1: ask me
+#   7701;I;v=1;s=zsh;sv=<version>;c=<0 or 1>;... at every prompt; c=1: ask me
 #   7701;C;<total>;<start>;<end>;<cursor>;<line>[;<shown>;<word>;<about>;<tag>]...
+#
+# <tag> is the kind of a candidate in the words of zsh's completion system, and
+# run-before for one that was on a command line at this place before.
 #
 # In a text \ is \\, ; is \x3b and a control character is \xHH.
 #
@@ -555,8 +578,8 @@ __tethra_op_read() {
   local -i count=0
   REPLY=
   while (( count++ < 16384 )) && builtin read -t 0.5 -rk 1 char; do
-    [[ $char == $'\a' ]] && return $(( count > 64 ))
-    (( count < 64 )) && REPLY+=$char
+    [[ $char == $'\a' ]] && return $(( count > 1024 ))
+    (( count < 1024 )) && REPLY+=$char
   done
   return 1
 }
@@ -566,7 +589,8 @@ __tethra_op_read() {
 __tethra_op() {
   builtin setopt local_options local_traps no_all_export no_err_exit no_err_return no_xtrace
   builtin trap - DEBUG ZERR
-  local REPLY
+  local REPLY __tethra_c_was=$BUFFER
+  local -a __tethra_c_colours=("${region_highlight[@]}")
   __tethra_op_read || return 0
   if [[ "$REPLY" == "$__tethra_op_token;m" ]]; then
     __tethra_c_begin
@@ -579,6 +603,7 @@ __tethra_op() {
       esac
     } always {
       __tethra_c_end
+      __tethra_c_behind
       __tethra_c_answer
     }
   elif [[ "$REPLY" == "$__tethra_op_token;p;"* ]]; then
@@ -587,8 +612,19 @@ __tethra_op() {
       BUFFER=$__tethra_c_line0
       CURSOR=$__tethra_c_cursor0
       builtin zle $__tethra_c_put
+      __tethra_c_behind
     fi
     __tethra_c_answer
+  elif [[ "$REPLY" == "$__tethra_op_token;e;"* ]]; then
+    __tethra_l_edit "${REPLY#"$__tethra_op_token;e;"}"
+    # zsh draws the line next, and tells it, also a single one.
+    __tethra_l_on=1
+  elif [[ "$REPLY" == "$__tethra_op_token;s" ]]; then
+    builtin zle .auto-suffix-retain
+    __tethra_h_further
+  elif [[ "$REPLY" == "$__tethra_op_token;h;"* ]]; then
+    builtin zle .auto-suffix-retain
+    __tethra_h_list "${REPLY#"$__tethra_op_token;h;"}"
   fi
   return 0
 }
@@ -646,16 +682,16 @@ __tethra_c_begin() {
 __tethra_c_forget() {
   typeset -ga __tethra_c_word __tethra_c_show __tethra_c_text __tethra_c_call
   typeset -ga __tethra_c_opts __tethra_c_same __tethra_c_quote __tethra_c_tag __tethra_c_in __tethra_c_dir
-  typeset -ga __tethra_c_groups __tethra_c_sent
+  typeset -ga __tethra_c_groups __tethra_c_sent __tethra_c_lead
   typeset -gA __tethra_c_about
   __tethra_c_word=() __tethra_c_show=() __tethra_c_text=() __tethra_c_call=()
   __tethra_c_opts=() __tethra_c_same=() __tethra_c_quote=() __tethra_c_tag=() __tethra_c_in=() __tethra_c_dir=()
-  __tethra_c_sent=() __tethra_c_about=()
+  __tethra_c_sent=() __tethra_c_about=() __tethra_c_lead=()
   # There before anything is added.
   __tethra_c_groups=(',, default')
   typeset -g __tethra_c_line=
   typeset -gi __tethra_c_cursor=0 __tethra_c_total=0 __tethra_c_start=-1 __tethra_c_tail=0
-  typeset -gi __tethra_c_blank=0
+  typeset -gi __tethra_c_blank=0 __tethra_c_used=0
 }
 
 # Puts everything that is not ours back as it was.
@@ -684,11 +720,19 @@ __tethra_c_after() {
   __tethra_c_total=${compstate[nmatches]}
   (( __tethra_c_total > 1 )) || return $1
   (( __tethra_c_total -= __tethra_c_blank ))
+  # A branch is among those of the repository and among those that were
+  # visited last. Where all that there is puts the same text on the line, there
+  # is nothing to choose from.
+  __tethra_c_alike && __tethra_c_total=1
   compstate[list]=
   compstate[insert]=
   (( ${#compstate[unambiguous]} >= ${#PREFIX} )) &&
     compstate[insert]=unambiguous compstate[pattern_insert]=unambiguous
   return $1
+}
+__tethra_c_alike() {
+  local -a words=("${(@u)__tethra_c_word}") same=("${(@u)__tethra_c_same}") kinds=("${(@u)__tethra_c_quote}")
+  (( ${#__tethra_c_word} >= __tethra_c_total && $#words == 1 && $#same == 1 && $#kinds == 1 ))
 }
 # Where the word begins, and how much of the line is behind it. While zsh
 # completes, neither the line nor the cursor say so: quotes are missing, and
@@ -731,7 +775,7 @@ __tethra_c_word_at() {
 __tethra_c_compadd() {
   local -a __tethra_args __tethra_keep __tethra_hits __tethra_shown __tethra_same
   local -i __tethra_texts=0 __tethra_quoted=0
-  local __tethra_group __tethra_dir
+  local __tethra_group __tethra_dir __tethra_lead
   if __tethra_c_parse "$@"; then
     if (( __tethra_texts )); then
       builtin compadd -O __tethra_hits -D __tethra_shown "$__tethra_args[@]"
@@ -792,6 +836,8 @@ __tethra_c_parse() {
               __tethra_args+=(-$__tethra_l "$__tethra_v")
               __tethra_keep+=(-$__tethra_l "$__tethra_v")
               [[ $__tethra_l == W ]] && __tethra_dir=$__tethra_v
+              [[ $__tethra_l == P ]] && __tethra_lead=$__tethra_v$__tethra_lead
+              [[ $__tethra_l == p ]] && __tethra_lead+=$__tethra_v
               [[ $__tethra_l == [PSps] ]] && __tethra_same+=("$__tethra_l$__tethra_v") ;;
           esac ;;
         (o)
@@ -821,6 +867,7 @@ __tethra_c_parse() {
   __tethra_before+=$__tethra_i __tethra_behind+=$__tethra_j
   __tethra_keep+=(-U -i "$__tethra_before" -I "$__tethra_behind")
   __tethra_same+=("i$__tethra_before")
+  __tethra_lead=$__tethra_before$__tethra_lead
   (( __tethra_file )) && __tethra_dir=${__tethra_dir:-./} || __tethra_dir=
   __tethra_args+=(- "$@")
   (( $# ))
@@ -849,6 +896,7 @@ __tethra_c_note() {
   __tethra_c_tag+=("${curtag-}")
   __tethra_c_in+=("$__tethra_group")
   __tethra_c_dir+=("$__tethra_dir")
+  __tethra_c_lead+=("$__tethra_lead")
 }
 
 # In front of the builtin that lays out lines with descriptions. Its lines are
@@ -891,30 +939,46 @@ __tethra_c_describe() {
   done
 }
 
-# The first 200 matches in the order of the shell's own list, as numbers, in
-# __tethra_c_sent. One that was added twice is there once.
+# The first 200 matches as numbers, in __tethra_c_sent, what is most likely
+# meant first: those that were on a command line at this place before, the
+# latest of them first, and then the others in the order of the shell's own
+# list. Only, that list sorts by name across all that stands in one group, and
+# the function that completes offers it in kinds: git's everyday commands, and
+# then those that its other commands are made of. Here the kinds stay together,
+# in the order in which they were offered. What puts the same text on the line
+# as another one is there once.
 __tethra_c_sort() {
-  local group kind id key
-  local -a texts plain keys bare sorted
+  local group kind tag id key
+  local -a texts plain keys bare sorted tags
+  # Where in the list what puts this on the line stands.
   local -A seen
-  local -i i n from to nth
+  local -i i n c from to nth
+  __tethra_c_before
   for group in "$__tethra_c_groups[@]"; do
-    kind=${group%% *} seen=() texts=() plain=() keys=() bare=()
-    for (( i = 1; i <= ${#__tethra_c_in}; i++ )); do
-      [[ "$__tethra_c_in[i]" == "$group" ]] || continue
-      from=${__tethra_c_call[(ie)$i]} to=${__tethra_c_call[(Ie)$i]}
-      # Those that show a text of their own stand before the others, and are
-      # sorted by it.
-      if [[ $kind == *,match,* ]]; then
-        plain+=({$from..$to}) bare+=("${(@)__tethra_c_word[from,to]}")
-      elif [[ -n $__tethra_c_show[from] || $kind == *,nosort,* ]]; then
-        texts+=({$from..$to}) keys+=("${(@)__tethra_c_show[from,to]}")
-      else
-        plain+=({$from..$to}) bare+=("${(@)__tethra_c_word[from,to]}")
-      fi
+    kind=${group%% *} tags=()
+    for (( c = 1; c <= ${#__tethra_c_in}; c++ )); do
+      [[ "$__tethra_c_in[c]" == "$group" ]] && (( ! ${tags[(Ie)$__tethra_c_tag[c]]} )) && tags+=("$__tethra_c_tag[c]")
     done
-    __tethra_c_sort_part "$texts" "$keys[@]"
-    __tethra_c_sort_part "$plain" "$bare[@]"
+    # An order of its own is the order.
+    [[ $kind == *,nosort,* ]] && tags=('')
+    for tag in "$tags[@]"; do
+      texts=() plain=() keys=() bare=()
+      for (( c = 1; c <= ${#__tethra_c_in}; c++ )); do
+        [[ "$__tethra_c_in[c]" == "$group" && ( $#tags == 1 || "$__tethra_c_tag[c]" == "$tag" ) ]] || continue
+        from=${__tethra_c_call[(ie)$c]} to=${__tethra_c_call[(Ie)$c]}
+        # Those that show a text of their own stand before the others, and are
+        # sorted by it.
+        if [[ $kind == *,match,* ]]; then
+          plain+=({$from..$to}) bare+=("${(@)__tethra_c_word[from,to]}")
+        elif [[ -n $__tethra_c_show[from] || $kind == *,nosort,* ]]; then
+          texts+=({$from..$to}) keys+=("${(@)__tethra_c_show[from,to]}")
+        else
+          plain+=({$from..$to}) bare+=("${(@)__tethra_c_word[from,to]}")
+        fi
+      done
+      __tethra_c_sort_part "$texts" "$keys[@]"
+      __tethra_c_sort_part "$plain" "$bare[@]"
+    done
   done
 }
 # One part of a group: the numbers $1, sorted by the texts behind it.
@@ -939,19 +1003,63 @@ __tethra_c_sort_part() {
       key=$sorted[n]
       i=$members[${argv[(in:nth:e)$key]}]
     fi
-    # zsh drops a match that puts the same on the line as another one: a name
-    # that is a command and a builtin is there once. In a sorted group it looks
-    # at the one before, and what the list says about them does not count.
-    id=$__tethra_c_word[i]
-    [[ $__tethra_c_quote[$__tethra_c_call[i]] == 1* ]] || id=${(q)id}
-    id="$__tethra_c_same[$__tethra_c_call[i]] $id"
-    if [[ $kind != *,2,* ]]; then
-      (( ${+seen[$id]} )) && continue
-      [[ $kind == *,1,* || $#sorted -gt 0 ]] && seen=()
-      seen[$id]=1
-    fi
-    __tethra_c_sent+=($i)
+    __tethra_c_send $i
   done
+}
+# Match $1 goes into the list, unless one is there that puts the same text on
+# the line. Of two like that the one that says what it is stays.
+__tethra_c_send() {
+  id=$__tethra_c_word[$1]
+  [[ $__tethra_c_quote[$__tethra_c_call[$1]] == 1* ]] || id=${(q)id}
+  id="$__tethra_c_same[$__tethra_c_call[$1]] $id"
+  if (( ! ${+seen[$id]} )); then
+    __tethra_c_sent+=($1)
+    seen[$id]=${#__tethra_c_sent}
+  elif [[ -n $__tethra_c_text[$1]$__tethra_c_show[$1] && -z $__tethra_c_text[$__tethra_c_sent[$seen[$id]]]$__tethra_c_show[$__tethra_c_sent[$seen[$id]]] ]]; then
+    __tethra_c_sent[$seen[$id]]=$1
+  fi
+}
+# Begins the list with what has been on a command line at this place before:
+# in this shell, and then in its history. __tethra_c_used is how many that are.
+__tethra_c_before() {
+  local front=${__tethra_c_line0[1,__tethra_c_start]} line word rest lead
+  local -a lines words tokens reply
+  local -i at
+  __tethra_c_used=0
+  # The command in front of this one has no say in it.
+  front=${front##*[\;\&\|][[:blank:]]#}
+  [[ $front != [[:blank:]]* && $front != *$'\n'* ]] || return 0
+  lines=("${(@M)__tethra_h_own:#${(b)front}*}")
+  if (( ! __tethra_h_able )); then
+  elif [[ -n $front ]]; then
+    lines+=("${(@)${(@)history[(R)${(b)front}*]}[1,300]}")
+  else
+    __tethra_h_newest 300
+    lines+=("$reply[@]")
+  fi
+  for line in "$lines[@]"; do
+    rest=${line#"$front"}
+    [[ $rest == [^[:space:]]* ]] || continue
+    tokens=("${(@z)${rest%%$'\n'*}}")
+    words+=("$tokens[1]")
+  done
+  for word in "${(@u)words}"; do
+    for (( c = 1; c <= ${#__tethra_c_opts}; c++ )); do
+      lead=$__tethra_c_lead[c]
+      [[ $word == "$lead"?* ]] || continue
+      rest=${word#"$lead"}
+      [[ $__tethra_c_quote[c] == 1* ]] || rest=${(Q)rest}
+      from=${__tethra_c_call[(ie)$c]} to=${__tethra_c_call[(Ie)$c]}
+      at=${${(@)__tethra_c_word[from,to]}[(ie)$rest]}
+      # And what was in a directory that is named here.
+      (( at > to - from + 1 )) && [[ $rest == ?*/* ]] && at=${${(@)__tethra_c_word[from,to]}[(ie)${rest%%/*}]}
+      (( at > to - from + 1 )) && continue
+      __tethra_c_send $(( from + at - 1 ))
+      break
+    done
+    (( ${#__tethra_c_sent} < 20 )) || break
+  done
+  __tethra_c_used=${#__tethra_c_sent}
 }
 
 # $1 as it may stand in an answer, in REPLY. A byte that is no character
@@ -984,6 +1092,16 @@ __tethra_c_count() {
 
 # The answer. Sent when the line is on the screen as it says, so that the
 # cursor is where the list belongs.
+# What a plugin shows behind the line is for the line as it was. And zsh moves
+# the colours when it takes the word out and puts it back, so that this would
+# look like a part of the line.
+__tethra_c_behind() {
+  if [[ $BUFFER != "$__tethra_c_was" ]]; then
+    [[ -z ${POSTDISPLAY-} ]] || POSTDISPLAY=
+  elif (( ${#__tethra_c_colours} )); then
+    region_highlight=("$__tethra_c_colours[@]")
+  fi
+}
 __tethra_c_answer() {
   builtin emulate -L zsh
   builtin setopt extended_glob no_all_export no_err_exit no_err_return no_xtrace
@@ -1005,9 +1123,15 @@ __tethra_c_answer() {
     body='0;0;0;'
   fi
   __tethra_c_sent=()
-  (( __tethra_c_total > 1 )) && __tethra_c_sort
+  if (( __tethra_c_total > 1 )); then
+    __tethra_c_sort
+    # zsh has counted those that are there twice. Where all are here, these are
+    # how many there are.
+    (( ${#__tethra_c_sent} < 200 )) && __tethra_c_total=${#__tethra_c_sent}
+  fi
   __tethra_c_bytes "$body"; size=$REPLY
   local -i sent=0
+  local tag
   for i in $__tethra_c_sent; do
     word=$__tethra_c_word[i] call=$__tethra_c_call[i]
     quote=(${=__tethra_c_quote[call]})
@@ -1040,7 +1164,9 @@ __tethra_c_answer() {
     __tethra_c_encode "${shown[1,256]}"; item=";$REPLY;"
     [[ $word == "$shown" ]] || { __tethra_c_encode "$word"; item+=$REPLY }
     __tethra_c_encode "${about[1,256]}"; item+=";$REPLY"
-    __tethra_c_encode "${__tethra_c_tag[call][1,64]}"; item+=";$REPLY"
+    tag=${__tethra_c_tag[call][1,64]}
+    (( sent < __tethra_c_used )) && tag=run-before
+    __tethra_c_encode "$tag"; item+=";$REPLY"
     __tethra_c_bytes "$item"
     (( (size += REPLY) <= 16384 )) || break
     body+=$item
@@ -1086,7 +1212,371 @@ __tethra_c_only() {
   compstate[list]=
 }
 
+# What the Escape key does at the prompt. It is also the first character of
+# what other keys send. Where nothing is bound to it, zsh waits for the rest of
+# such a key for as long as that takes, and the app must not send it.
+#
+#   esc=<n>   0: nothing by itself. Otherwise it does something, and zsh has
+#             waited long enough for a rest after n milliseconds.
+#   two=1     something is bound to two of them
+#
+# zsh prints its key bindings and has no variable for them, and to catch what a
+# builtin prints costs a process, at every prompt. So it prints into a file that
+# is open here and has no name any more.
+__tethra_e_open() {
+  builtin emulate -L zsh
+  local file=${TMPDIR:-/tmp}/tethra-$$-$RANDOM$RANDOM
+  typeset -g __tethra_e_fd=
+  zmodload -F zsh/system b:sysopen b:sysseek && zmodload -F zsh/files b:zf_rm || return
+  sysopen -rw -m 600 -o creat,excl,nofollow,cloexec -u __tethra_e_fd -- $file || { __tethra_e_fd=; return }
+  zf_rm -f -- $file
+} 2>/dev/null
+__tethra_e_keys() {
+  local one two
+  local -i wait=0
+  [[ -n ${__tethra_e_fd-} ]] &&
+    sysseek -u $__tethra_e_fd 0 && { builtin bindkey '^['; builtin bindkey '^[^[' } >&$__tethra_e_fd &&
+    sysseek -u $__tethra_e_fd 0 && builtin read -r -u $__tethra_e_fd one && builtin read -r -u $__tethra_e_fd two || {
+      one=$(builtin bindkey '^['; builtin bindkey '^[^[')
+      two=${one#*$'\n'} one=${one%%$'\n'*}
+    }
+  [[ $one == (|*' '(undefined-key|self-insert*|beep)) ]] ||
+    wait=$(( 10 * ${${KEYTIMEOUT:-40}//[^0-9]/} )) wait=$(( wait < 10 ? 10 : wait > 60000 ? 60000 : wait ))
+  REPLY="esc=$wait;two=1"
+  [[ $two == (|*' '(undefined-key|self-insert*|beep)) ]] && REPLY="esc=$wait;two=0"
+} 2>/dev/null
+
+# The line itself, while it has more than one line, or a tab. One line without
+# a tab can be read off the terminal. Of several, it cannot be told from there
+# which rows are theirs and which belong to a list that was drawn under them.
+#
+#   7701;L;<cursor>;<vi>;<line>;<behind>;<number>   the line, and what a plugin
+#                       suggests behind it. vi=1: letters are commands. Sent
+#                       each time that the line is drawn, also when no key has
+#                       changed it, and once more when it has come to be a
+#                       single one. The number is that of the last request.
+#   7701;L;-            it is too long to be sent each time, or it has
+#                       characters that nothing could show
+#
+#   ESC [ 7701 ~ <token>;e;<start>;<end>;<length>;<number> BEL
+#                       delete from start up to end and put the cursor there,
+#                       if the line has this length; l=1 at the prompt: ask me
+#
+# Texts are written as in an answer, and places are counted in characters.
+typeset -gi __tethra_l_able=0 __tethra_l_on=0 __tethra_l_number=0
+
+# Before each time that zsh draws the line. Often it is the one that it was, so
+# nothing comes before that is found out, and it is one command: a trap for
+# every command of the user's runs for it at each key. Whoever has xtrace on
+# is not to see it either.
+__tethra_l_redraw() {
+  [[ $BUFFER == "$__tethra_w_line" && $BUFFER != *[$'\n\t']* && $__tethra_l_on == 0 ]] || __tethra_l_drawn
+} 2>/dev/null
+__tethra_l_drawn() {
+  builtin emulate -L zsh
+  builtin trap - DEBUG ZERR
+  builtin setopt extended_glob no_all_export no_err_exit no_err_return no_xtrace
+  [[ $BUFFER != *[$'\n\t']* && $__tethra_l_on == 0 ]] || __tethra_l_report
+  [[ $BUFFER == "$__tethra_w_line" ]] || __tethra_w_look
+}
+__tethra_l_report() {
+  [[ ${CONTEXT-start} == (start|cont) ]] || return 0
+  local REPLY text body=- behind=${POSTDISPLAY-}
+  local -i __tethra_c_wide=0 vi=0
+  __tethra_l_on=0
+  [[ $BUFFER == *[$'\n\t']* ]] && __tethra_l_on=1
+  text=$'\xc3\xa9'
+  (( ${#text} == 1 )) && __tethra_c_wide=1
+  # Where characters are bytes, zsh and the app count them differently.
+  if (( ${#BUFFER} <= 16384 )) && { (( __tethra_c_wide )) || [[ $BUFFER != *[^$'\n\t'\ -~]* ]] }; then
+    [[ ${KEYMAP-} == (vicmd|visual|viopp) ]] && vi=1
+    (( ${#behind} <= 1024 )) || behind=
+    if __tethra_l_encode "$BUFFER"; then
+      body="$CURSOR;$vi;$REPLY;"
+      __tethra_l_encode "$behind" && body+=$REPLY
+      body+=";$__tethra_l_number"
+    fi
+  fi
+  __tethra_marks "7701;L;$body$__tethra_k"
+  __tethra_write "$REPLY"
+}
+# $1 as __tethra_c_encode writes it, in REPLY. It may be long, and is sent at
+# each key: this one takes no character out to look at it. Fails where there
+# is a control character that is no line end and no tab.
+__tethra_l_encode() {
+  REPLY=${${${${1//\\/\\\\}//;/\\x3b}//$'\n'/\\x0a}//$'\t'/\\x09}
+  [[ $REPLY != *[$'\0'-$'\x1f'$'\x7f']* ]] || return
+  (( ! __tethra_c_wide )) || [[ $REPLY != *[$'\xc2\x80'-$'\xc2\x9f']* ]]
+}
+__tethra_l_edit() {
+  builtin emulate -L zsh
+  local -a at=("${(@s:;:)1}")
+  [[ $1 == <0-999999>\;<0-999999>\;<0-999999>\;<0-999999999> ]] || return 0
+  __tethra_l_number=$at[4]
+  (( at[3] == ${#BUFFER} && at[1] <= at[2] && at[2] <= at[3] )) || return 0
+  (( at[1] < at[2] )) && BUFFER=${BUFFER[1,at[1]]}${BUFFER[at[2]+1,-1]}
+  CURSOR=$at[1]
+}
+
+# What only the shell knows about a line while it is typed: the names that
+# would be no command, and what is in its history.
+#
+#   7701;U;<name>...    the names in the line that stand where a command begins,
+#                       and the shell would not find one. Told when they are
+#                       others than before, also when there are none any more
+#   7701;S;<command>    the newest command of the history that goes on from the
+#                       line, when it is another one than was told last. Empty:
+#                       the newest part of a long history has none, and the rest
+#                       is looked through when the app asks
+#
+#   ESC [ 7701 ~ <token>;s BEL                    look through the rest
+#   ESC [ 7701 ~ <token>;h;<number>;<text> BEL    the commands that have <text>
+#                       in them; h=1 at the prompt: ask me
+#   7701;H;<number>;<0 or 1>[;<command>]...       the newest 300 of them, each
+#                       once, the newest first. 1: there are more
+#
+# No command that begins with a blank is told: that is how a shell is asked to
+# forget one. Texts are written as in an answer. A line that has been looked at
+# is not looked at again, and nothing here starts a program.
+typeset -g __tethra_w_line= __tethra_w_told= __tethra_h_for= __tethra_h_found= __tethra_h_told=
+typeset -gA __tethra_w_names
+typeset -ga __tethra_h_own
+typeset -gi __tethra_w_slow=0 __tethra_h_part=0 __tethra_h_able=0
+# Asked once: to ask whether there is a history reads all of it.
+zmodload -F zsh/parameter +p:history 2>/dev/null && __tethra_h_able=1
+
+# A new prompt: what was told is forgotten, and may be other by now.
+__tethra_w_forget() {
+  __tethra_w_line= __tethra_w_told= __tethra_h_for= __tethra_h_found= __tethra_h_told= __tethra_h_part=0
+  __tethra_w_names=()
+}
+# The line is another one than before.
+__tethra_w_look() {
+  __tethra_w_line=$BUFFER
+  [[ ${CONTEXT-start} == start ]] && (( ${#BUFFER} <= 1000 )) || return 0
+  local REPLY wide=$'\xc3\xa9'
+  local -i __tethra_c_wide=$(( ${#wide} == 1 ))
+  # Where characters are bytes, nobody can say what a name is made of.
+  (( __tethra_c_wide )) || [[ $BUFFER != *[^$'\n\t'\ -~]* ]] || return 0
+  local -a marks
+  __tethra_w_commands
+  __tethra_h_suggest
+  (( $#marks )) || return 0
+  __tethra_marks $marks
+  __tethra_write "$REPLY"
+}
+
+# Tells the names of the line that are no command. The line is read by the
+# shell's own parser, and only as far as it is sure what its words are. What a
+# command in front may have changed is not looked at: a name that it was given
+# (`brew install x && x`), and all names behind one that can define some.
+__tethra_w_commands() {
+  local word runner= takes tells told=
+  local -a words=("${(@z)BUFFER}") given
+  local -i i command=1 first=1 changes=0
+  for (( i = 1; i <= $#words; i++ )); do
+    word=$words[i]
+    case $word in
+      (\;|\||\|\&|\&\&|\|\||\&|\&\|)
+        [[ $word == \|(\&|) ]] || first=0
+        (( first || ! changes )) || break
+        command=1 runner=
+        continue ;;
+      (\<\<(-|)|\[\[|\(\(*|\#*) break ;;
+      ([\<\>=]\(*) given+=("$word"); continue ;;
+      ([0-9]#[\<\>]*|\&\>*) (( i++ )); continue ;;
+    esac
+    (( command )) || { given+=("$word"); continue }
+    case $word in
+      ((PATH|path|FPATH|fpath|HASH|hash|CDPATH|cdpath)(+|)=*) break ;;
+      ([[:IDENT:]]##(\[*\]|)(+|)=*)
+        if [[ $word == *=\( ]]; then
+          while (( i < $#words )) && [[ $words[i] != \) ]]; do (( i++ )); done
+        fi
+        continue ;;
+      (\(|\{|if|then|elif|else|while|until|do|\!|time) continue ;;
+      (\)|\}|fi|done) command=0; continue ;;
+      (for|select|repeat)
+        # What it goes through are no commands, and those begin behind the `do`.
+        while (( ++i <= $#words )) && [[ $words[i] != do || $words[i-1] != (\;|*\)\)) ]]; do :; done
+        continue ;;
+      (foreach|case|function|coproc|end|esac) break ;;
+      (-*)
+        if [[ -n $runner ]]; then
+          # Options that take the next word, also as the last of several in one
+          # (-Hu), and those with which no command is run. Of a long one nobody
+          # can say whether it takes a word.
+          takes=- tells=-
+          case $runner in
+            (sudo) takes=CDRTUghprtu tells=KVeilv ;;
+            (doas) takes=Cu tells=L ;;
+            (env) takes=CPSu ;;
+            (exec) takes=a ;;
+            (nice) takes=n ;;
+            (command) tells=Vv ;;
+          esac
+          [[ $word == (--[^=]##|-[^-$takes]#[$tells]*) ]] && { given+=("$word"); command=0 }
+          [[ $word == -[^-$takes]#[$takes] ]] && (( i++ ))
+          continue
+        fi ;;
+    esac
+    # It is being defined.
+    [[ ${words[i+1]-} == \(\) ]] && break
+    command=0
+    # The last word may go on. Where it takes long to look for one, only those
+    # are looked for that are complete.
+    if (( i == $#words && __tethra_w_slow > 2 )) && [[ $BUFFER != *[[:space:]] ]]; then
+      break
+    fi
+    if (( ! ${given[(Ie)$word]} )) && __tethra_w_unknown "$word" "$runner"; then
+      __tethra_c_encode "$word"; told+=";$REPLY"
+    fi
+    case $word in
+      (sudo|doas|env|nice|nohup|command|exec|noglob|nocorrect) runner=$word command=1 ;;
+      (.|source|eval|alias|autoload|hash|rehash|enable|disable|zmodload|export|typeset|declare|unset) changes=1 ;;
+      (*) (( ${+functions[$word]} || ${+aliases[$word]} )) && changes=1 ;;
+    esac
+    # A path can lead somewhere else once the directory is another one.
+    first=0
+  done
+  [[ $told == "$__tethra_w_told" ]] || marks+=("7701;U${told:-;}$__tethra_k")
+  __tethra_w_told=$told
+}
+# Whether the shell would not find the command $1, behind $2 (sudo and the
+# like). Not for a word that is made into another one before it is looked for.
+# A directory is no command, but to go there it may be enough to name it.
+__tethra_w_unknown() {
+  [[ $1 == [[:alnum:]_./,:@+-]## && $1 != [-@]* ]] || return 1
+  [[ -z ${__tethra_w_names[$1]-} ]] || return $__tethra_w_names[$1]
+  local dir
+  if [[ $1 == */* ]]; then
+    (( first )) && [[ -z $2 && ! -e $1 && ! -h $1 ]] || return 1
+    # With an option it is looked for in other places as well.
+    if [[ $1 != (.|..|)/* ]]; then
+      for dir in $cdpath $path; do [[ -e $dir/$1 ]] && return 1; done
+      dir=${1%%/*}
+      [[ $dir == [[:IDENT:]]## && -e ${(P)dir-}/${1#*/} ]] && return 1
+    fi
+    return 0
+  fi
+  local -F SECONDS=0
+  # Known, until it turns out otherwise.
+  __tethra_w_names[$1]=1
+  builtin whence -- "$1" >/dev/null && return 1
+  (( SECONDS > 0.004 )) && (( __tethra_w_slow++ ))
+  for dir in . $cdpath; do [[ -d $dir/$1 ]] && return 1; done
+  [[ $1 == [[:IDENT:]]## && -d ${(P)1-} ]] && return 1
+  # Behind sudo there is more to look through than the user has.
+  for dir in /{usr/local/,usr/,}{s,}bin /opt/homebrew/{s,}bin; do [[ -e $dir/$1 ]] && return 1; done
+  __tethra_w_names[$1]=0
+}
+
+# Tells the newest command of the history that goes on from the line.
+__tethra_h_suggest() {
+  # One letter begins too much, and a plugin that suggests knows more.
+  [[ $BUFFER == [^[:space:]]?* && $BUFFER != *[$'\n\t']* && -z ${POSTDISPLAY-} ]] &&
+    (( __tethra_h_able && ! ${+functions[_zsh_autosuggest_start]} )) || return 0
+  # More of the same line: what was found for the beginning is the newest for
+  # this as well, and where nothing was, nothing is.
+  if [[ -n $__tethra_h_for && $BUFFER == "$__tethra_h_for"* ]]; then
+    [[ -z $__tethra_h_found || $__tethra_h_found == "$BUFFER"?* ]] && return 0
+  fi
+  __tethra_h_find
+}
+# $1: look through all of it, however long that takes.
+__tethra_h_find() {
+  local found= line
+  local pattern="${(b)BUFFER}?*" hidden=$'*[\x01-\x1f\x7f]*'
+  local -i size=$(( HISTCMD < HISTSIZE ? HISTCMD : HISTSIZE ))
+  __tethra_h_for=$BUFFER __tethra_h_part=0
+  if [[ -n ${1-} ]] || (( size <= 15000 )); then
+    found=${history[(r)$~pattern]-}
+    # One of several lines cannot be suggested, nor one that nobody could read.
+    [[ $found == $~hidden || ${#found} -gt 1000 ]] &&
+      found=${${(@)${(@)history[(R)$~pattern]}:#$~hidden}[(r)?(#c1,1000)]-}
+  else
+    # To go through 100,000 of them takes as long as several keys may.
+    local -i at=$HISTCMD to=$(( HISTCMD - 600 ))
+    while (( --at > to )); do
+      line=${history[$at]-}
+      [[ $line == $~pattern && $line != $~hidden && ${#line} -le 1000 ]] && { found=$line; break }
+    done
+    [[ -n $found ]] || __tethra_h_part=1
+  fi
+  __tethra_h_found=$found
+  if (( __tethra_h_part )); then
+    marks+=("7701;S;$__tethra_k")
+  elif [[ -n $found && $found != "$__tethra_h_told" ]] && __tethra_l_encode "$found"; then
+    __tethra_h_told=$found
+    marks+=("7701;S;$REPLY$__tethra_k")
+  fi
+}
+# The app asks for the rest of a long history.
+__tethra_h_further() {
+  builtin emulate -L zsh
+  builtin setopt extended_glob no_all_export no_err_exit no_err_return no_xtrace
+  local REPLY wide=$'\xc3\xa9'
+  local -i __tethra_c_wide=$(( ${#wide} == 1 ))
+  local -a marks
+  (( __tethra_h_part )) && [[ $BUFFER == "$__tethra_h_for"* && $BUFFER != *[$'\n\t']* ]] || return 0
+  __tethra_h_find all
+  (( $#marks )) || return 0
+  __tethra_marks $marks
+  __tethra_write "$REPLY"
+}
+
+# The newest $1 commands of the history in `reply`, each once.
+__tethra_h_newest() {
+  local -a keys=(${(k)history})
+  local -A seen
+  local key line
+  reply=()
+  for key in $keys; do
+    line=$history[$key]
+    [[ $line == [^[:blank:]]* ]] && (( ! ${+seen[$line]} )) || continue
+    seen[$line]=1
+    reply+=("$line")
+    (( $#reply < $1 )) || break
+  done
+}
+# Answers for the list: $1 is the number of the question and the text.
+__tethra_h_list() {
+  builtin emulate -L zsh
+  builtin setopt extended_glob no_all_export no_err_exit no_err_return no_xtrace
+  local REPLY line body text=${1#*;} wide=$'\xc3\xa9'
+  local -i __tethra_c_wide=$(( ${#wide} == 1 )) sent=0 more=0
+  local -a reply
+  [[ $1 == <0-999999999>\;* ]] && (( __tethra_h_able )) || return 0
+  if [[ -z $text ]]; then
+    __tethra_h_newest 302
+  else
+    text=${(g::)text}
+    # Small letters stand for capital ones as well, as in the app's list.
+    [[ $text == "${(L)text}" ]] && text="(#l)*${(b)text}*" || text="*${(b)text}*"
+    reply=("${(@u)${(@)history[(R)$~text]}}")
+  fi
+  for line in "$reply[@]"; do
+    [[ $line == [^[:blank:]]* ]] && (( ${#line} <= 4000 )) && __tethra_l_encode "$line" || continue
+    (( sent++ < 300 && ${#body} + ${#REPLY} < 32768 )) || { more=1; break }
+    body+=";$REPLY"
+  done
+  __tethra_marks "7701;H;${1%%;*};$more$body$__tethra_k"
+  __tethra_write "$REPLY"
+}
+# What has just been run here, the latest first.
+__tethra_h_note() {
+  [[ -n $__tethra_k && $1 == [^[:space:]]* ]] && (( ${#1} <= 1000 )) || return 0
+  __tethra_h_own=("$1" "${(@)__tethra_h_own:#"${(b)1}"}")
+  (( ${#__tethra_h_own} <= 300 )) || __tethra_h_own[301,-1]=()
+}
+
 if [[ -n $__tethra_op_token && -o zle ]]; then
+  __tethra_e_open
+  # The paste widget that comes with zsh, which oh-my-zsh turns on, waits for a
+  # key after each paste to show the text inverted until then, and the app would
+  # be told nothing of the line. It does not where colours are set and none for
+  # that. This one is what zsh uses without a setting.
+  [[ -n ${zle_highlight-} ]] || zle_highlight=(region:standout)
   builtin zle -N __tethra_op
   builtin zle -C __tethra_c_put complete-word __tethra_c_only
   builtin zle -C __tethra_c_put_prefix expand-or-complete-prefix __tethra_c_only
@@ -1104,7 +1594,16 @@ precmd_functions=(__tethra_precmd ${precmd_functions:#(__tethra_precmd|__tethra_
 preexec_functions=(__tethra_preexec ${preexec_functions:#__tethra_preexec})
 # zsh before 5.3 has no such function; the prompt's own mark has to do there.
 [[ -o zle ]] && autoload -Uz add-zle-hook-widget 2>/dev/null &&
-  add-zle-hook-widget line-init __tethra_line_init 2>/dev/null
+  add-zle-hook-widget line-init __tethra_line_init 2>/dev/null &&
+  [[ -n $__tethra_op_token ]] && {
+    # The function that calls several widgets one after the other costs more
+    # than ours, at each key. It takes over a widget that is there before it.
+    if builtin zle -l zle-line-pre-redraw; then
+      add-zle-hook-widget line-pre-redraw __tethra_l_redraw 2>/dev/null
+    else
+      builtin zle -N zle-line-pre-redraw __tethra_l_redraw
+    fi
+  } && __tethra_l_able=1
 
 # Option with an arrow to the side moves by a word, as in other terminals. zsh
 # does not know what a terminal sends for it and types the end of that, ";3D".

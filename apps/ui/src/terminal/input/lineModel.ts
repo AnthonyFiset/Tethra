@@ -42,6 +42,29 @@ export function typedAt(at: LineAt, text: string): LineAt {
   return { text: edited(at.text, { start: caret, end: caret, text }), caret: caret + text.length };
 }
 
+/** Where in `text` the line begins that `offset` is in. */
+export const lineStart = (text: string, offset: number): number =>
+  offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+
+/** And where it ends: in front of its line end, or at the end of `text`. */
+export function lineEnd(text: string, offset: number): number {
+  const end = text.indexOf("\n", offset);
+  return end < 0 ? text.length : end;
+}
+
+/**
+ * `at` with the cursor one line up or down. It goes to `column`, counted in
+ * characters, or to the end of a shorter line. Null when there is no such line.
+ */
+export function verticalAt({ text, caret }: LineAt, down: boolean, column: number): LineAt | null {
+  const start = lineStart(text, caret);
+  const end = lineEnd(text, caret);
+  if (down ? end === text.length : start === 0) return null;
+  const to = down ? end + 1 : lineStart(text, start - 1);
+  const line = [...text.slice(to, lineEnd(text, to))];
+  return { text, caret: to + line.slice(0, column).join("").length };
+}
+
 /** `at` after `edit`, with the cursor behind the new text. */
 export function editedAt(at: LineAt, edit: LineEdit): LineAt {
   return { text: edited(at.text, edit), caret: edit.start + edit.text.length };
@@ -63,10 +86,11 @@ export function shows(shown: LineAt, line: LineAt, exact = false): boolean {
 /**
  * A character that an arrow passes, and Backspace deletes, by itself and as a
  * whole, in every shell. Marks that join the letter before them, the halves of
- * a flag, skin tones and what joins two emoji into one are none.
+ * a flag, skin tones and what joins two emoji into one are none. Line ends and
+ * tabs are only in a line that the shell has told: the terminal shows blanks.
  */
 const BY_ITSELF =
-  /^(?![\p{Emoji_Modifier}\p{Regional_Indicator}ᅠ-ᇿힰ-퟿])[\p{L}\p{N}\p{P}\p{S} ]$/u;
+  /^(?![\p{Emoji_Modifier}\p{Regional_Indicator}ᅠ-ᇿힰ-퟿])[\p{L}\p{N}\p{P}\p{S} \t\n]$/u;
 
 const clusters = new Intl.Segmenter("en", { granularity: "grapheme" });
 
@@ -163,4 +187,14 @@ function fit(
     blanks.push(gap);
   }
   return { length, blanks };
+}
+
+/**
+ * Where `offset` of `before` is in `after`, if that is the same but for one
+ * part. Null in that part.
+ */
+export function placeIn(after: string, before: string, offset: number): number | null {
+  if (after.startsWith(before.slice(0, offset))) return offset;
+  const behind = before.length - offset;
+  return after.endsWith(before.slice(offset)) ? after.length - behind : null;
 }

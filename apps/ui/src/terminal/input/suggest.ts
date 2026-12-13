@@ -5,7 +5,11 @@
 //
 // Pure.
 
+import { displaySafe } from "../pure/displaySafe";
 import type { KeyAction } from "./keymap";
+
+/** More than this is a script, and would fill the box. */
+export const LONGEST = 1000;
 
 /** One character begins too much to be a beginning. */
 const LEAST = 2;
@@ -24,6 +28,11 @@ export function suggest(line: string, commands: readonly string[]): string {
     if (rest) return rest;
   }
   return "";
+}
+
+/** Whether `command` may be suggested: it is seen as it is, and is not a script. */
+export function isShown(command: string): boolean {
+  return command.length <= LONGEST && /^\S/.test(command) && displaySafe(command, Infinity) === command;
 }
 
 /** What `command` has behind `line`. Null when it does not go on from there. */

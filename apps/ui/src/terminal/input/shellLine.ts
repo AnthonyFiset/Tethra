@@ -1,0 +1,113 @@
+// What a shell says of the line at its prompt, in the reports it signs: what its
+// line editor can do, and the line itself while that has several lines or a tab.
+//
+// One line can be read off the terminal. Of several it cannot be told from
+// there which rows are theirs and which are a list that the shell has drawn
+// under them, so for these the shell's word is all there is.
+//
+// No imports of the terminal's: this is for both ends of a paste as well.
+
+import type { LineAt } from "./lineModel";
+import { decoded } from "./reportText";
+
+/** What the line editor of a shell can do at the prompt it has shown last. */
+export interface ShellCan {
+  /** It can be asked what there is to complete. */
+  completes: boolean;
+  /** It says what its line is while that has several lines, and changes it when it is asked to. */
+  tells: boolean;
+  /**
+   * The Escape key does something by itself, and after this many milliseconds
+   * the shell does not take what comes next for a part of it. 0: it does
+   * nothing. Then the shell waits for the rest of another key, however long
+   * that takes, and what is typed next is lost.
+   */
+  escape: number;
+  /** Something is bound to two of them. */
+  escapes: boolean;
+  /** It tells what its history has when it is asked to. */
+  remembers: boolean;
+}
+
+/**
+ * The terminal does not show what this line is: it has a line end, or a tab,
+ * which looks like blanks there. The shell tells it as long as it is like that.
+ */
+export const isTold = (text: string): boolean => /[\n\t]/.test(text);
+
+/** A line as the shell has told it. */
+export interface ToldLine extends LineAt {
+  /** What the shell suggests behind it. */
+  suggestion: string;
+  /** Letters are commands: the line editor is in the command mode of vi. */
+  obeys: boolean;
+  /** The number of the last change that the app has asked for, and the shell has read. */
+  number: number;
+}
+
+/** Every session whose shell has said something at its prompt. */
+const known = new Map<string, ShellCan>();
+
+/** Null for a shell that says nothing of it: an old hook, or none. */
+export function shellCan(sessionId: string): ShellCan | null {
+  return known.get(sessionId) ?? null;
+}
+
+export function noteShellCan(sessionId: string, can: ShellCan | null): void {
+  if (can) known.set(sessionId, can);
+  else known.delete(sessionId);
+}
+
+/** Reads the body of a report `I;…`. */
+export function parseCan(body: string): ShellCan {
+  const fields = new Map(body.split(";").map((field) => {
+    const at = field.indexOf("=");
+    return at < 0 ? [field, ""] : [field.slice(0, at), field.slice(at + 1)];
+  }));
+  const wait = fields.get("esc") ?? "";
+  return {
+    completes: fields.get("c") === "1",
+    tells: fields.get("l") === "1",
+    escape: /^\d{1,5}$/.test(wait) ? Number(wait) : 0,
+    escapes: fields.get("two") === "1",
+    remembers: fields.get("h") === "1",
+  };
+}
+
+/** Anything but the two that a line can have: its ends, and tabs. */
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+/** Characters without a shape, but for those that make one of two others. */
+const UNSEEN = /(?![\u200c\u200d])[\p{Cf}\u2028\u2029]/u;
+
+/**
+ * Reads the body of a report `L;…`. "unshown": the shell does not send this
+ * line, or nobody could see what is in it. Null when it cannot be read.
+ */
+export function parseLine(body: string): ToldLine | "unshown" | null {
+  if (body === "L;-") return "unshown";
+  const fields = body.split(";");
+  const [kind, stands, vi] = fields;
+  const number = fields[5] ?? "";
+  if (kind !== "L" || fields.length !== 6 || ![stands, number].every((n) => /^\d{1,9}$/.test(n))) {
+    return null;
+  }
+  const [text, suggestion] = fields.slice(3, 5).map(decoded);
+  // The shell counts characters, and a string has its units.
+  const characters = [...text];
+  if (Number(stands) > characters.length) return null;
+  if (CONTROL.test(text) || UNSEEN.test(text)) return "unshown";
+  return {
+    text,
+    caret: characters.slice(0, Number(stands)).join("").length,
+    suggestion: CONTROL.test(suggestion) || UNSEEN.test(suggestion) ? "" : suggestion,
+    obeys: vi === "1",
+    number: Number(number),
+  };
+}
+
+/** How many characters of the shell's `text` has up to `offset`. */
+export function charactersIn(text: string, offset = text.length): number {
+  let count = 0;
+  for (const _ of text.slice(0, offset)) count += 1;
+  return count;
+}

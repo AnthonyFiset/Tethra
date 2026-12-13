@@ -12,8 +12,8 @@ test("each part has a colour of its own that can be read on the theme's backgrou
   for (const def of BUILT_IN_THEMES) {
     const palette = paletteOf(resolveTheme(def), "off");
     const colours = Object.entries(syntaxColours(palette));
-    assert.equal(colours.length, 5);
-    assert.equal(new Set(colours.map(([, colour]) => colour)).size, 5, def.id);
+    assert.equal(colours.length, 6);
+    assert.equal(new Set(colours.map(([, colour]) => colour)).size, 6, def.id);
     for (const [name, colour] of colours) {
       assert.ok(contrastRatio(palette.background, colour as `#${string}`) >= 4.5, `${def.id} ${name}`);
     }
