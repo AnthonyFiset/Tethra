@@ -155,7 +155,7 @@ const openTab = (app) =>
 /** Closes every tab, whatever state it is in, so that the overview shows. */
 const closeTabs = (app) =>
   onPage(app, async ({ until, question, pause }) => {
-    await until("the overview without a tab", async () => {
+    const closed = async () => {
       if (dev.sessions().length === 0) return dev.layout().terminal === null;
       const asked = question();
       const answer = [...(asked?.querySelectorAll("button") ?? [])].find((button) => /^close/i.test(button.innerText));
@@ -163,7 +163,9 @@ const closeTabs = (app) =>
       (answer ?? (asked ? null : document.querySelector('aside button[aria-label^="Close "]')))?.click();
       await pause(100);
       return false;
-    });
+    };
+    // A shell that has nothing to do is kept for ten seconds: "Reopen" may bring it back.
+    await until("the overview without a tab", closed, 20_000);
   });
 
 const CHECKS = [
