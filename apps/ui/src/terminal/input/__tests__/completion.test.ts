@@ -122,33 +122,38 @@ test("small letters fit capital ones only where the shell takes them so", () => 
   assert.deepEqual(left(exact, line("cat rb")), ["rb"]);
 });
 
-test("a row has what is typed of the name apart, its description, and its group once", () => {
-  const rows = rowsOf(narrowed(GIT, line("git che")) ?? [], GIT);
-  assert.deepEqual(rows[0], {
+test("a row has what is typed of the name apart, and its description", () => {
+  assert.deepEqual(rowsOf(narrowed(GIT, line("git che")) ?? [], GIT)[0], {
     typed: "che",
     name: "ck-attr",
     about: "display attributes",
-    group: "plumbing commands",
+    group: "",
     apart: false,
     spoken: "check-attr, display attributes, plumbing commands",
   });
-  assert.deepEqual(
-    rows.map(({ group, apart }) => [group, apart]),
-    [
-      ["plumbing commands", false],
-      ["main commands", true],
-      ["plumbing commands", true],
-      ["", false],
-    ],
-  );
-  const one = read("C;2;3;3;3;ls ;a;;;files;b;;;files");
-  assert.deepEqual(
-    rowsOf(narrowed(one, line("ls ")) ?? [], one).map(({ group, apart }) => [group, apart]),
-    [
-      ["", false],
-      ["", false],
-    ],
-  );
+});
+
+test("kinds that stand together are told apart once, others not at all", () => {
+  const told = (answer: typeof GIT, typed: string) =>
+    rowsOf(narrowed(answer, line(typed)) ?? [], answer).map(({ group, apart }) => [group, apart]);
+  const none = ["", false];
+
+  const folders = "src;;;local-directories;sub;;;local-directories";
+  const named = "~s1;;;named-directories;~s2;;;named-directories";
+  const two = read(`C;4;3;3;3;cd ;${folders};${named}`);
+  assert.deepEqual(told(two, "cd "), [
+    ["local directories", false],
+    none,
+    ["named directories", true],
+    none,
+  ]);
+  // As it is narrowed the rest stays as it was.
+  assert.deepEqual(told(two, "cd su"), [["local directories", false]]);
+
+  assert.deepEqual(told(GIT, "git che"), [none, none, none, none], "sorted by name, whatever the kind");
+  assert.deepEqual(told(read("C;2;3;3;3;ls ;a;;;files;b;;;files"), "ls "), [none, none], "one kind");
+  const single = read("C;2;3;3;3;cd ;src;;;local-directories;~s;;;named-directories");
+  assert.deepEqual(told(single, "cd "), [none, none], "a line and a word for every row");
 });
 
 test("a name that was made to deceive is drawn as what it is, and a long one is cut", () => {

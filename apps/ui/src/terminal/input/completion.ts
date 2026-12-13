@@ -184,7 +184,7 @@ export interface ChoiceRow {
   typed: string;
   name: string;
   about: string;
-  /** The kind, at the first of several that are of it. */
+  /** The kind, at the first of several that are of it and stand together. */
   group: string;
   /** A group begins here, and there is one above it. */
   apart: boolean;
@@ -195,12 +195,24 @@ const NAME_MAX = 120;
 const ABOUT_MAX = 256;
 const GROUP_MAX = 40;
 
+/**
+ * Whether the kinds can be told apart by a line and a word: each stands
+ * together, and has more than one row of its own. git sorts its commands by
+ * name, whatever their kind, and the list would be all lines and words.
+ */
+function inGroups(candidates: readonly Candidate[]): boolean {
+  const kinds = new Set(candidates.map(({ tag }) => tag)).size;
+  const begins = candidates.filter(({ tag }, index) => index === 0 || candidates[index - 1].tag !== tag);
+  return kinds > 1 && begins.length === kinds && candidates.length >= 2 * kinds;
+}
+
 export function rowsOf(matches: readonly Match[], answer: Answer): ChoiceRow[] {
   // One kind says nothing that the line does not say.
   const several = new Set(answer.candidates.map(({ tag }) => tag)).size > 1;
+  const groups = inGroups(answer.candidates);
   return matches.map(({ candidate, typed }, index) => {
     const { shown, tag } = candidate;
-    const begins = index === 0 || matches[index - 1].candidate.tag !== tag;
+    const begins = groups && (index === 0 || matches[index - 1].candidate.tag !== tag);
     const kind = several ? displaySafe(tag.replaceAll("-", " "), GROUP_MAX) : "";
     const front = displaySafe(shown.slice(0, typed), NAME_MAX);
     const rest = shown.slice(typed);
@@ -211,7 +223,7 @@ export function rowsOf(matches: readonly Match[], answer: Answer): ChoiceRow[] {
       name,
       about,
       group: begins ? kind : "",
-      apart: several && begins && index > 0,
+      apart: begins && index > 0,
       spoken: [front + name, about, kind].filter(Boolean).join(", "),
     };
   });
