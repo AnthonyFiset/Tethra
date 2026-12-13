@@ -262,6 +262,69 @@ test("where the connection was lost the app does not say that output came too fa
   assert.deepEqual(getNotices(session.id), []);
 });
 
+test("nothing is missing below the line of a lost connection where tmux draws its screen once more", async (t) => {
+  const line = (i: number): string => `line ${i} of the output`;
+  const lines = (from: number, to: number): string[] => Array.from({ length: to - from }, (_, i) => line(from + i));
+  const screen = (from: number): string =>
+    `\x1b[?25l\x1b[H${lines(from, from + 11).join("\x1b[K\r\n")}\x1b[K\r\n\x1b[K\x1b[?25h`;
+  const session = open(t, "rig");
+  const { id, terminal } = session;
+  const say = (text: string): void => writeTerminal(id, bytes(text));
+  for (const row of lines(0, 80)) say(`${row}\r\n`);
+  // What the app does when the tab is connected again, and then tmux.
+  say(`\x1b[12;1H${"\n".repeat(12)}\x1b[1;1H`);
+  noteCut(id);
+  say("Reconnected. Output may be missing here.\x1b[K\x1b[12;1H\n\x1b[1;1H");
+  noteCut(id);
+  say(`\x1b[H\x1b[2J${screen(100)}`);
+  for (const row of lines(111, 200)) say(`${row}\r\n`);
+  // Its client has not told it what terminal it is: after a while it draws all anew.
+  say(screen(189));
+  say(`${line(200)}\r\n`);
+  const text = `${lines(0, 201).join("\r\n")}\r\n`;
+  mockKeptRows(() => ({ cols: 40, rows: 12, above: 190, history: 190, whole: true, fullScreen: false, text }));
+  await rowsSettled(id);
+  await parsed(terminal);
+  const rows = textOf(terminal);
+  const cut = rows.findIndex((row) => row.startsWith("Reconnected"));
+  assert.deepEqual(rows.slice(cut + 1), lines(100, 201));
+  assert.equal(rowsMissing(id, cut + 1, Infinity), false);
+  assert.deepEqual(getNotices(id), []);
+});
+
+test("after a connection that missed nothing, rows are still found that are older than it", async (t) => {
+  const line = (i: number): string => `line ${i} of the output`;
+  const lines = (from: number, to: number): string[] => Array.from({ length: to - from }, (_, i) => line(from + i));
+  const screen = (from: number): string =>
+    `\x1b[?25l\x1b[H${lines(from, from + 11).join("\x1b[K\r\n")}\x1b[K\r\n\x1b[K\x1b[?25h`;
+  const session = open(t, "rig");
+  const { id, terminal } = session;
+  const say = (text: string): void => writeTerminal(id, bytes(text));
+  const kept = (count: number): KeptRowsDto => ({
+    cols: 40,
+    rows: 12,
+    above: count - 11,
+    history: count - 11,
+    whole: true,
+    fullScreen: false,
+    text: `${lines(0, count).join("\r\n")}\r\n`,
+  });
+  // A lot at once: tmux throws some of it away and draws its screen.
+  for (const row of lines(0, 80)) say(`${row}\r\n`);
+  say(screen(189));
+  mockKeptRows(() => kept(200));
+  await rowsSettled(id);
+  assert.deepEqual(textOf(terminal), lines(0, 200));
+  // Another client, which clears the screen before it draws the same one.
+  say(`\x1b[1;1H\x1b[H\x1b[2J${screen(189)}`);
+  for (const row of lines(200, 280)) say(`${row}\r\n`);
+  say(screen(389));
+  mockKeptRows(() => kept(400));
+  await rowsSettled(id);
+  assert.deepEqual(textOf(terminal), lines(0, 400));
+  assert.equal(rowsMissing(id, 0, Infinity), false);
+});
+
 test("the rows in view stay", async (t) => {
   const { steps, kept } = RECORDINGS["two bursts"];
   mockKeptRows(() => kept);

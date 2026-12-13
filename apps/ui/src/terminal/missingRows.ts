@@ -77,10 +77,14 @@ export interface FillHost {
 }
 
 interface Place {
-  /** The first row that may not be whole, if the terminal still has it. */
-  from: IMarker;
+  /** The first row that may not be whole, if the terminal still has it. null:
+   * every row above the place is. */
+  from: IMarker | null;
   /** The first row below the place. */
   to: IMarker;
+  /** The row above that one. Both are noted at the top of the screen, and a
+   * client that clears the screen takes the markers on it along. */
+  above: IMarker;
   /** Of two things on the same row, the one that was noted first is above. */
   order: number;
   tries: number;
@@ -168,8 +172,8 @@ export function installMissingRows(host: FillHost): Filler {
   let covered = false;
   let cleared: Cleared[] = [];
   let order = 0;
-  /** The first row of the screen when tmux last told its rows, how many were
-   * above it there, and the last of them. */
+  /** The row above the screen when tmux last told its rows, how many were above
+   * the screen there, and the last of them. */
   let known: { row: IMarker; history: number; above: string[] } | null = null;
   /** tmux clears the first row last, where a program clears from the first
    * place on. */
@@ -188,16 +192,40 @@ export function installMissingRows(host: FillHost): Filler {
     waiting = [];
     for (const then of due) then();
   };
+  /** A marker on a row of the normal screen, which is shown. */
+  const markRow = (row: number): IMarker => {
+    const { baseY, cursorY } = normalNow();
+    return terminal.registerMarker(row - baseY - cursorY);
+  };
+  const drop = (some: ReadonlySet<Place>): void => {
+    if (some.size === 0) return;
+    for (const { from, to, above } of some) for (const marker of [from, to, above]) marker?.dispose();
+    places = places.filter((place) => !some.has(place));
+  };
+  /** The first row of the place, if the terminal still has it. */
+  const firstOf = ({ from, to }: Place): number => {
+    const marker = from ?? to;
+    return marker.isDisposed ? 0 : marker.line;
+  };
   const tidy = (): void => {
-    // A terminal that was reset has other rows, and the markers on the old ones
-    // are not told.
-    const last = places.at(-1)?.to;
-    const isNormal = terminal.buffer.active.type === "normal";
-    const reset = last && !last.isDisposed && isNormal && !terminal.markers.includes(last);
-    const gone = (place: Place): boolean => reset || place.to.isDisposed;
-    if (!places.some(gone)) return;
-    for (const place of places) if (gone(place)) place.from.dispose();
-    places = places.filter((place) => !gone(place));
+    if (terminal.buffer.active.type === "normal") {
+      // A terminal that was reset has other rows, and the markers on the old
+      // ones are not told.
+      const isThere = (marker: IMarker): boolean => !marker.isDisposed && terminal.markers.includes(marker);
+      for (const place of places) {
+        const { to, above } = place;
+        if (to.isDisposed) {
+          if (isThere(above)) place.to = markRow(above.line + 1);
+        } else if (to.line > 0 && above.line !== to.line - 1) {
+          // Rows went in between the two.
+          above.dispose();
+          place.above = markRow(to.line - 1);
+        }
+      }
+      const last = places.at(-1)?.to;
+      if (last && !last.isDisposed && !isThere(last)) drop(new Set(places));
+    }
+    drop(new Set(places.filter(({ to }) => to.isDisposed)));
   };
   /** There is nothing more to learn from tmux about those that are left. */
   const giveUp = (): void => {
@@ -223,17 +251,10 @@ export function installMissingRows(host: FillHost): Filler {
       place.tries = TRIES - 1;
     }
   };
-  const drop = (some: ReadonlySet<Place>): void => {
-    for (const place of some) {
-      place.from.dispose();
-      place.to.dispose();
-    }
-    places = places.filter((place) => !some.has(place));
-  };
 
   const note = (rows: number, cut = false): void => {
     if (terminal.buffer.active.type !== "normal" || (!cut && host.hasScreen())) return;
-    const { baseY, cursorY } = normalNow();
+    const { baseY } = normalNow();
     if (baseY === 0) return;
     tidy();
     const from = Math.max(0, baseY - rows);
@@ -249,12 +270,14 @@ export function installMissingRows(host: FillHost): Filler {
       }
       if (last.to.line === baseY) return;
       last.to.dispose();
-      last.to = terminal.registerMarker(-cursorY);
+      last.to = markRow(baseY);
+      tidy();
       return;
     }
     places.push({
-      from: terminal.registerMarker(from - baseY - cursorY),
-      to: terminal.registerMarker(-cursorY),
+      from: from < baseY ? markRow(from) : null,
+      to: markRow(baseY),
+      above: markRow(baseY - 1),
       order: ++order,
       tries: 0,
       state: cut ? "seen" : "open",
@@ -306,7 +329,8 @@ export function installMissingRows(host: FillHost): Filler {
     terminal.parser.registerCsiHandler({ final: "J" }, ([what]) => {
       clearing = null;
       if ((what === 0 || what === 2) && watched()) {
-        if (normalNow().cursorY === 0) clear(onScreen());
+        // Only a new client does the latter, and it draws the same rows again.
+        if (normalNow().cursorY === 0) clear(what === 0 ? onScreen() : []);
         else if (normalNow().cursorY === 1 && what === 0) clearing = onScreen();
       }
       return false;
@@ -318,6 +342,7 @@ export function installMissingRows(host: FillHost): Filler {
     }),
     // They would be broken at other places now.
     terminal.onResize(() => {
+      tidy();
       for (const { above } of cleared) above.dispose();
       cleared = [];
       forget();
@@ -403,7 +428,7 @@ export function installMissingRows(host: FillHost): Filler {
     if (place < above.length || place > answer.above) return null;
     if (new Set(above).size < ABOVE_TEXTS) return null;
     if (above.some((text, index) => kept[place - above.length + index] !== text)) return null;
-    return { row: known.row.isDisposed ? 0 : known.row.line, place };
+    return { row: known.row.isDisposed ? 0 : known.row.line + 1, place };
   };
 
   /** Puts in what is certain. Returns whether more rows could tell more. */
@@ -427,8 +452,7 @@ export function installMissingRows(host: FillHost): Filler {
     if (isAbove && rows < limitNow()) return true;
 
     const before = places;
-    const at = (marker: IMarker): number => (marker.isDisposed ? 0 : marker.line);
-    const gaps: Gap[] = before.map(({ from, to, cut }) => ({ from: at(from), to: to.line, cut }));
+    const gaps: Gap[] = before.map((place) => ({ from: firstOf(place), to: place.to.line, cut: place.cut }));
     const tied = rowsOfBlocks(sessionId);
     const since = sinceKnown(answer, keptRows);
     const told: Kept = {
@@ -451,11 +475,11 @@ export function installMissingRows(host: FillHost): Filler {
     }
     drop(new Set(plan.closed.map((gap) => before[gap])));
     forget();
-    known = {
-      row: terminal.registerMarker(-normalNow().cursorY),
-      history: answer.history,
-      above: keptRows.slice(Math.max(0, answer.above - ABOVE), answer.above),
-    };
+    const { baseY } = normalNow();
+    if (baseY > 0) {
+      const above = keptRows.slice(Math.max(0, answer.above - ABOVE), answer.above);
+      known = { row: markRow(baseY - 1), history: answer.history, above };
+    }
     tidy();
     busy = 0;
     againIn = AGAIN_MS;
@@ -508,7 +532,7 @@ export function installMissingRows(host: FillHost): Filler {
     const name = mux;
     const limit = limitNow();
     const first = places.find(isOpen);
-    const since = normalNow().length - (first && !first.from.isDisposed ? first.from.line : 0);
+    const since = normalNow().length - (first ? firstOf(first) : 0);
     const rows = Math.min(limit, Math.max(ROWS_MIN, since * TIMES));
     try {
       let more = await fetch(name, rows);
@@ -614,27 +638,28 @@ export function installMissingRows(host: FillHost): Filler {
     },
     missingIn(from, to) {
       tidy();
-      return places.some(
-        (place) =>
-          place.state !== "seen" && place.to.line > from && (place.from.isDisposed ? 0 : place.from.line) <= to,
-      );
+      return places.some((place) => place.state !== "seen" && place.to.line > from && firstOf(place) <= to);
     },
     give() {
       tidy();
       const { baseY, cursorY } = normalNow();
-      const up = (marker: IMarker): number => baseY + cursorY - (marker.isDisposed ? 0 : marker.line);
-      return places.map(({ from, to, cut, state, settled }) => {
-        return { from: up(from), to: up(to), cut, seen: state === "seen", settled };
+      const up = (row: number): number => baseY + cursorY - row;
+      return places.map((place) => {
+        const { to, cut, state, settled } = place;
+        return { from: up(firstOf(place)), to: up(to.line), cut, seen: state === "seen", settled };
       });
     },
     take(moved) {
       if (mux === null || terminal.buffer.active.type !== "normal") return;
       const { baseY, cursorY } = normalNow();
+      const cursor = baseY + cursorY;
       for (const { from, to, cut, seen, settled } of moved) {
-        if (to > baseY + cursorY) continue;
+        // Nothing is above the first row.
+        if (to >= cursor) continue;
         places.push({
-          from: terminal.registerMarker(-Math.min(from, baseY + cursorY)),
-          to: terminal.registerMarker(-to),
+          from: from > to ? markRow(Math.max(0, cursor - from)) : null,
+          to: markRow(cursor - to),
+          above: markRow(cursor - to - 1),
           order: ++order,
           tries: 0,
           state: seen ? "seen" : settled ? "missing" : "open",
