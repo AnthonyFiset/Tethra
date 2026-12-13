@@ -2151,6 +2151,55 @@ fn shows_an_accent(lab: &mut Lab) -> bool {
     })
 }
 
+/// What the line editor makes of an accent that is typed, taken back and
+/// typed again, in the bytes of the word. One that goes by bytes takes back
+/// half a letter.
+fn takes_an_accent_back(lab: &mut Lab) -> bool {
+    let from = lab.terminal().position();
+    lab.run_line("w=caf\u{e9}\u{7f}\u{e8}; printf %s \"$w\" | od -An -tx1 | tr -d ' \\n'; echo");
+    lab.terminal()
+        .hears(from, PATIENCE, |bytes| find(bytes, b"636166c3a8").is_some())
+}
+
+/// An account that names a character set keeps it, and one that does not has
+/// the terminal's in its shell.
+#[test]
+fn a_shell_without_a_locale_gets_the_character_set_of_the_terminal() {
+    let mut problems = Vec::new();
+    for shell in Shell::ALL {
+        // macOS sets a LANG for zsh in the system's own files.
+        for (lang, rc, wanted) in [
+            (None, "unset LANG\n", "<UTF-8 set>"),
+            (Some("en_US.UTF-8"), "", "<UTF-8 unset>"),
+            (Some("C"), "", "<US-ASCII unset>"),
+        ] {
+            let Some(mut lab) = Lab::open(Setup {
+                lang,
+                rc,
+                ..persistent_tab(shell, None)
+            }) else {
+                return;
+            };
+            let from = lab.terminal().position();
+            lab.run_line(
+                "case ${LC_CTYPE-none} in none) h=unset ;; *) h=set ;; esac; \
+                 echo \"<$(locale charmap | sed s/ANSI_X3.4-1968/US-ASCII/) $h>\"",
+            );
+            let says = lab.terminal().hears(from, PATIENCE, |bytes| {
+                find(bytes, wanted.as_bytes()).is_some()
+            });
+            let edits = lang == Some("C") || takes_an_accent_back(&mut lab);
+            if !says || !edits {
+                problems.push(format!(
+                    "{shell:?}, LANG {lang:?}, wanted {wanted}: the terminal received\n{}",
+                    show(lab.terminal().heard_since(from))
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// The app's terminal is UTF-8 whatever the host says. A host without a
 /// locale made the tmux client treat it as ASCII and print `_` for every
 /// other character.

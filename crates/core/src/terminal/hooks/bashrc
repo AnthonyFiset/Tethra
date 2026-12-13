@@ -82,6 +82,13 @@ bind() {
 __tethra_boot() {
   unset -f __tethra_boot
   unset __tethra_login
+  # Where neither the host nor the account names a character set, readline
+  # takes a letter outside ASCII for single bytes. The terminal is UTF-8.
+  if [ -z "${LC_ALL+x}${LC_CTYPE+x}${LANG+x}" ]; then
+    local name
+    name=$(command locale -a 2>/dev/null | command grep -iE -m 1 '^(C|en_US)\.utf-?8$') || name=
+    [ -z "$name" ] || export LC_CTYPE="$name"
+  fi
   if [ -n "${__tethra_hookfile+waiting}" ]; then
     # The user may have a function of that name by now.
     case $(declare -f bind) in *__tethra_load*) unset -f bind ;; esac

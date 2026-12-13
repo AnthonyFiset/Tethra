@@ -64,6 +64,16 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
     local hookfile=$__tethra_hookfile hooktext=$__tethra_hooktext
     builtin unset __tethra_hookfile __tethra_hooktext
     builtin unfunction __tethra_boot
+    # Where neither the host nor the account names a character set, the shell
+    # takes a letter outside ASCII for single bytes. The terminal is UTF-8.
+    if (( ! ${+LC_ALL} && ! ${+LC_CTYPE} && ! ${+LANG} )); then
+      local name
+      for name in ${(f)"$(command locale -a 2>/dev/null)"}; do
+        [[ ${(L)name//-} == (c|en_us).utf8 ]] || continue
+        export LC_CTYPE=$name
+        break
+      done
+    fi
     if [[ -n $hooktext ]]; then
       # In a function of its own, which is what the hook returns from.
       () { builtin eval "$1" } "$hooktext"
