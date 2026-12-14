@@ -28,11 +28,12 @@ release, what was and was not checked, known faults and defaults to confirm: `do
 
 ### (a) Move sync-server SessionStore and AuthRateLimiter to Redis
 
-The sync server currently holds sessions and rate-limit state in memory
-(`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Azure Cache for
-Redis (`tethra-redis`), so sessions and rate limits survive a container
-restart and work across replicas. The `tethra-redis` resource (Azure Cache for
-Redis, Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
+**Done in code.** `crates/sync-server` uses Redis when `TETHRA_SYNC_REDIS_URL`
+is set (`MemorySessionStore` / `MemoryAuthRateLimiter` otherwise, including on
+the current production container until that variable is set). Sessions and
+rate limits then survive a restart and are shared across replicas. The URL
+belongs on `tethra-sync` as a Key Vault reference; see `docs/AZURE.md`. Do not
+turn off `TETHRA_SYNC_ALLOW_ENROLL`.
 
 ### (b) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
 
