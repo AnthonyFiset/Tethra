@@ -20,6 +20,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::device_auth;
+use crate::notify::VaultHub;
+use crate::stores::RuntimeStores;
 use crate::updates;
 
 #[derive(Debug, Default)]
@@ -91,8 +93,10 @@ struct AppState {
     /// Base URL clients use to reach this server, for rewriting asset links.
     client_url: Option<String>,
     allow_enroll: bool,
-    sessions: Arc<device_auth::SessionStore>,
-    rate_limit: Arc<device_auth::AuthRateLimiter>,
+    sessions: Arc<dyn crate::sessions::SessionStore>,
+    rate_limit: Arc<dyn crate::rate_limit::AuthRateLimiter>,
+    devices: Arc<dyn crate::device_store::DeviceAuthStore>,
+    changes: Arc<VaultHub>,
 }
 
 #[derive(Deserialize)]
@@ -140,7 +144,25 @@ struct AuthResponse {
     expires_in: u64,
 }
 
-pub fn build_router(config: &Config, metrics: Arc<Metrics>) -> Result<Router, String> {
+pub async fn build_router(
+    config: &Config,
+    metrics: Arc<Metrics>,
+    redis_url: Option<&str>,
+    database_url: Option<&str>,
+) -> Result<Router, String> {
+    let stores = RuntimeStores::open(redis_url).await?;
+    let devices = crate::device_store::open(database_url, &config.data_dir).await?;
+    let changes = Arc::new(VaultHub::open(redis_url).await?);
+    Ok(router_from(config, metrics, stores, devices, changes))
+}
+
+fn router_from(
+    config: &Config,
+    metrics: Arc<Metrics>,
+    stores: RuntimeStores,
+    devices: Arc<dyn crate::device_store::DeviceAuthStore>,
+    changes: Arc<VaultHub>,
+) -> Router {
     let backend = Arc::new(FileBackend::new(&config.data_dir));
     let token = if config.token.is_empty() {
         None
@@ -154,15 +176,18 @@ pub fn build_router(config: &Config, metrics: Arc<Metrics>) -> Result<Router, St
         data_dir: config.data_dir.clone(),
         client_url: config.client_url.clone(),
         allow_enroll: config.allow_enroll,
-        sessions: Arc::new(device_auth::SessionStore::default()),
-        rate_limit: Arc::new(device_auth::AuthRateLimiter::default()),
+        sessions: stores.sessions,
+        rate_limit: stores.rate_limit,
+        devices,
+        changes,
     };
-    Ok(Router::new()
+    Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/vault-header", get(vault_header_public))
         .route("/v1/enroll", axum::routing::post(enroll))
         .route("/v1/auth", axum::routing::post(device_auth_login))
         .route("/v1/items", get(pull_items).post(push_items))
+        .route("/v1/events", get(vault_events))
         .route("/v1/header", get(get_header).put(put_header))
         // Unauthenticated: payloads are minisign-verified by the client, and
         // requiring the sync token here would block updates whenever a device
@@ -174,7 +199,7 @@ pub fn build_router(config: &Config, metrics: Arc<Metrics>) -> Result<Router, St
         .route("/updates/download/{file}", get(download_update))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
-        .with_state(state))
+        .with_state(state)
 }
 
 pub async fn prepare_data_dir(data_dir: &std::path::Path) -> Result<(), String> {
@@ -192,11 +217,19 @@ pub async fn prepare_data_dir(data_dir: &std::path::Path) -> Result<(), String> 
 pub async fn serve(
     config: Config,
     metrics: Arc<Metrics>,
+    redis_url: Option<String>,
+    database_url: Option<String>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
     prepare_data_dir(&config.data_dir).await?;
     let addr = config.listen_addr()?;
-    let app = build_router(&config, metrics)?;
+    let app = build_router(
+        &config,
+        metrics,
+        redis_url.as_deref(),
+        database_url.as_deref(),
+    )
+    .await?;
 
     tracing::info!(
         listen = %addr,
@@ -224,9 +257,14 @@ pub async fn serve(
     Ok(())
 }
 
-pub async fn serve_until_ctrl_c(config: Config, metrics: Arc<Metrics>) -> Result<(), String> {
+pub async fn serve_until_ctrl_c(
+    config: Config,
+    metrics: Arc<Metrics>,
+    redis_url: Option<String>,
+    database_url: Option<String>,
+) -> Result<(), String> {
     let (tx, rx) = watch::channel(false);
-    let server = serve(config, metrics, rx);
+    let server = serve(config, metrics, redis_url, database_url, rx);
     tokio::pin!(server);
 
     tokio::select! {
@@ -238,13 +276,10 @@ pub async fn serve_until_ctrl_c(config: Config, metrics: Arc<Metrics>) -> Result
     }
 }
 
-fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+async fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
     let Some(presented) = bearer_raw(headers) else {
         // Open server only when neither legacy token nor device auth is configured.
-        let has_device = device_auth::load_record(&state.data_dir)
-            .ok()
-            .flatten()
-            .is_some();
+        let has_device = state.devices.load().await.ok().flatten().is_some();
         if state.token.is_none() && !has_device {
             return Ok(());
         }
@@ -252,24 +287,39 @@ fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
     };
 
     // Session tokens from /v1/auth (opaque random string).
-    if state.sessions.valid(&presented) {
+    match state.sessions.valid(&presented).await {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "session check failed");
+            // A shared secret still works when Redis is down. A device session
+            // cannot be checked, so that caller is told to retry.
+            if legacy_presented(state, &presented) {
+                return Ok(());
+            }
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+
+    if legacy_presented(state, &presented) {
         return Ok(());
     }
 
-    // Legacy shared secret: Authorization value is base64(utf8(token)).
-    if let Some(expected) = state.token.as_ref() {
-        if let Ok(decoded) = B64.decode(presented.as_bytes())
-            && device_auth::ct_eq(&decoded, expected.as_bytes())
-        {
-            return Ok(());
-        }
-        // Also accept raw token string for convenience (same as base64 of utf8).
-        if device_auth::ct_eq(presented.as_bytes(), expected.as_bytes()) {
-            return Ok(());
-        }
-    }
-
     Err(StatusCode::UNAUTHORIZED)
+}
+
+fn legacy_presented(state: &AppState, presented: &str) -> bool {
+    let Some(expected) = state.token.as_ref() else {
+        return false;
+    };
+    // Legacy shared secret: Authorization value is base64(utf8(token)).
+    if let Ok(decoded) = B64.decode(presented.as_bytes())
+        && device_auth::ct_eq(&decoded, expected.as_bytes())
+    {
+        return true;
+    }
+    // Also accept the raw token string.
+    device_auth::ct_eq(presented.as_bytes(), expected.as_bytes())
 }
 
 fn bearer_raw(headers: &HeaderMap) -> Option<String> {
@@ -280,18 +330,7 @@ fn bearer_raw(headers: &HeaderMap) -> Option<String> {
 }
 
 fn legacy_token_ok(state: &AppState, headers: &HeaderMap) -> bool {
-    let Some(expected) = state.token.as_ref() else {
-        return false;
-    };
-    let Some(presented) = bearer_raw(headers) else {
-        return false;
-    };
-    if let Ok(decoded) = B64.decode(presented.as_bytes())
-        && device_auth::ct_eq(&decoded, expected.as_bytes())
-    {
-        return true;
-    }
-    device_auth::ct_eq(presented.as_bytes(), expected.as_bytes())
+    bearer_raw(headers).is_some_and(|presented| legacy_presented(state, &presented))
 }
 
 async fn healthz() -> Json<HealthzResponse> {
@@ -323,8 +362,11 @@ async fn enroll(
     headers: HeaderMap,
     Json(body): Json<AuthKeyBody>,
 ) -> Result<StatusCode, StatusCode> {
-    let existing =
-        device_auth::load_record(&state.data_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let existing = state
+        .devices
+        .load()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if existing.is_some() {
         return Err(StatusCode::CONFLICT);
     }
@@ -341,7 +383,10 @@ async fn enroll(
         verifier,
         created_at_unix: device_auth::unix_now(),
     };
-    device_auth::save_record(&state.data_dir, &record)
+    state
+        .devices
+        .save(&record)
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -356,10 +401,18 @@ async fn device_auth_login(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').next().unwrap_or(s).trim().to_string())
         .unwrap_or_else(|| "unknown".into());
-    if !state.rate_limit.check_and_record(&ip) {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
+    match state.rate_limit.check_and_record(&ip).await {
+        Ok(true) => {}
+        Ok(false) => return Err(StatusCode::TOO_MANY_REQUESTS),
+        Err(err) => {
+            tracing::warn!(error = %err, "rate limit check failed");
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
     }
-    let record = device_auth::load_record(&state.data_dir)
+    let record = state
+        .devices
+        .load()
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let auth_key =
@@ -367,7 +420,11 @@ async fn device_auth_login(
     if !device_auth::verify_auth_key(&auth_key, &record.verifier) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let (token, expires_in) = state.sessions.issue();
+    let (token, expires_in) = state
+        .sessions
+        .issue()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(AuthResponse { token, expires_in }))
 }
 
@@ -376,7 +433,7 @@ async fn pull_items(
     headers: HeaderMap,
     Query(query): Query<PullQuery>,
 ) -> Result<Json<PullResponse>, StatusCode> {
-    authorize(&state, &headers)?;
+    authorize(&state, &headers).await?;
     state.metrics.pull.fetch_add(1, Ordering::Relaxed);
     state.metrics.touch(KIND_PULL);
     let since = SyncCursor(query.since.unwrap_or_default());
@@ -393,7 +450,7 @@ async fn push_items(
     headers: HeaderMap,
     Json(body): Json<PushRequest>,
 ) -> Result<Json<PushResponse>, StatusCode> {
-    authorize(&state, &headers)?;
+    authorize(&state, &headers).await?;
     state.metrics.push.fetch_add(1, Ordering::Relaxed);
     state.metrics.touch(KIND_PUSH);
     let cursor = state
@@ -401,14 +458,54 @@ async fn push_items(
         .push(&body.items)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let item_count = u64::try_from(body.items.len()).unwrap_or(u64::MAX);
+    if let Err(err) = state
+        .changes
+        .publish(crate::notify::VaultChanged {
+            cursor: cursor.0.clone(),
+            item_count,
+        })
+        .await
+    {
+        // The push is already stored. Devices still pull on their timer.
+        tracing::warn!(error = %err, "vault change notify failed");
+    }
     Ok(Json(PushResponse { cursor }))
+}
+
+async fn vault_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<
+    axum::response::sse::Sse<
+        impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
+    >,
+    StatusCode,
+> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    use tokio_stream::wrappers::BroadcastStream;
+
+    authorize(&state, &headers).await?;
+    let incoming = BroadcastStream::new(state.changes.subscribe());
+    let stream = incoming.filter_map(|message| async move {
+        let event = message.ok()?;
+        let data = serde_json::to_string(&event).ok()?;
+        Some(Ok(Event::default().event("vault").data(data)))
+    });
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    ))
 }
 
 async fn get_header(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Option<SyncedVaultHeader>>, StatusCode> {
-    authorize(&state, &headers)?;
+    authorize(&state, &headers).await?;
     state.metrics.header_get.fetch_add(1, Ordering::Relaxed);
     state.metrics.touch(KIND_HEADER_GET);
     let header = state
@@ -424,7 +521,7 @@ async fn put_header(
     headers: HeaderMap,
     Json(header): Json<SyncedVaultHeader>,
 ) -> Result<StatusCode, StatusCode> {
-    authorize(&state, &headers)?;
+    authorize(&state, &headers).await?;
     state.metrics.header_put.fetch_add(1, Ordering::Relaxed);
     state.metrics.touch(KIND_HEADER_PUT);
     state
@@ -509,5 +606,278 @@ mod tests {
         };
         let addr = cfg.listen_addr().unwrap();
         assert_eq!(addr.port(), 8787);
+    }
+
+    fn test_config(dir: &std::path::Path, token: &str, allow_enroll: bool) -> Config {
+        Config {
+            data_dir: dir.to_path_buf(),
+            listen: "127.0.0.1:9".into(),
+            token: token.into(),
+            client_url: None,
+            allow_enroll,
+        }
+    }
+
+    fn memory_router(config: &Config) -> Router {
+        router_from(
+            config,
+            Arc::new(Metrics::default()),
+            RuntimeStores::memory(),
+            Arc::new(crate::device_store::FileDeviceAuthStore::new(
+                config.data_dir.clone(),
+            )),
+            Arc::new(VaultHub::memory()),
+        )
+    }
+
+    async fn call(
+        app: &Router,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> (StatusCode, Vec<u8>) {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, bytes.to_vec())
+    }
+
+    fn post_json(
+        uri: &str,
+        body: &serde_json::Value,
+        forwarded_for: Option<&str>,
+    ) -> axum::http::Request<axum::body::Body> {
+        let mut builder = axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(ip) = forwarded_for {
+            builder = builder.header("x-forwarded-for", ip);
+        }
+        builder
+            .body(axum::body::Body::from(serde_json::to_vec(body).unwrap()))
+            .unwrap()
+    }
+
+    fn auth_key_body() -> serde_json::Value {
+        serde_json::json!({ "auth_key": B64.encode([9u8; 32]) })
+    }
+
+    #[tokio::test]
+    async fn enroll_gives_a_session_and_a_second_enroll_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "", true));
+
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = call(&app, post_json("/v1/enroll", &auth_key_body(), None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(&app, post_json("/v1/enroll", &auth_key_body(), None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = call(
+            &app,
+            post_json("/v1/auth", &auth_key_body(), Some("203.0.113.10")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let token = parsed["token"].as_str().unwrap();
+        assert_eq!(parsed["expires_in"], 24 * 60 * 60);
+
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn auth_rate_limit_is_per_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "", true));
+        call(&app, post_json("/v1/enroll", &auth_key_body(), None)).await;
+        for _ in 0..5 {
+            let (status, _) = call(
+                &app,
+                post_json("/v1/auth", &auth_key_body(), Some("203.0.113.20")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let (status, _) = call(
+            &app,
+            post_json("/v1/auth", &auth_key_body(), Some("203.0.113.20")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let (status, _) = call(
+            &app,
+            post_json("/v1/auth", &auth_key_body(), Some("203.0.113.21")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn legacy_token_still_authorizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "legacy-secret", false));
+        let encoded = B64.encode("legacy-secret");
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .header("authorization", format!("Bearer {encoded}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .header("authorization", "Bearer nope")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_session_store_error_is_unavailable_unless_the_legacy_token_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path(), "legacy-secret", false);
+        let app = router_from(
+            &config,
+            Arc::new(Metrics::default()),
+            RuntimeStores::from_parts(
+                Arc::new(BrokenSessions),
+                Arc::new(crate::rate_limit::MemoryAuthRateLimiter::new()),
+            ),
+            Arc::new(crate::device_store::FileDeviceAuthStore::new(
+                config.data_dir.clone(),
+            )),
+            Arc::new(VaultHub::memory()),
+        );
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .header("authorization", "Bearer nope")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let encoded = B64.encode("legacy-secret");
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .header("authorization", format!("Bearer {encoded}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_push_wakes_the_event_stream_without_the_ciphertext() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "", true));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut events = tokio::net::TcpStream::connect(addr).await.unwrap();
+        events
+            .write_all(b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = vec![0u8; 2048];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), events.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(head.contains("200"), "{head}");
+
+        let body = serde_json::json!({
+            "items": [{
+                "id": "11111111-1111-1111-1111-111111111111",
+                "kind": "host",
+                "version": 1,
+                "updated_at": "2026-12-14T00:00:00Z",
+                "deleted": false,
+                "nonce": "bm9uY2U=",
+                "ciphertext": "CIPHERTEXT-NOT-FOR-THE-BUS"
+            }]
+        });
+        let payload = serde_json::to_vec(&body).unwrap();
+        let mut push = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST /v1/items HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        push.write_all(req.as_bytes()).await.unwrap();
+        push.write_all(&payload).await.unwrap();
+        let mut resp = Vec::new();
+        push.read_to_end(&mut resp).await.unwrap();
+        let resp = String::from_utf8_lossy(&resp);
+        assert!(resp.contains("200"), "{resp}");
+
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), events.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let got = format!("{head}{}", String::from_utf8_lossy(&buf[..n]));
+        assert!(got.contains("event: vault"), "{got}");
+        assert!(got.contains("\"item_count\":1"), "{got}");
+        assert!(!got.contains("CIPHERTEXT-NOT-FOR-THE-BUS"), "{got}");
+    }
+
+    struct BrokenSessions;
+
+    #[async_trait::async_trait]
+    impl crate::sessions::SessionStore for BrokenSessions {
+        async fn issue(&self) -> Result<(String, u64), String> {
+            Err("down".into())
+        }
+
+        async fn valid(&self, _token: &str) -> Result<bool, String> {
+            Err("down".into())
+        }
     }
 }
