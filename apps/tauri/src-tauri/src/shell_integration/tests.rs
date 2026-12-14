@@ -939,10 +939,9 @@ fn start_up_files_are_in_a_directory_only_the_user_can_write() {
         "tethra.ps1",
         "tethra.zsh",
     ];
-    assert_eq!(
-        private_files(&home),
-        names.map(|name| (name.to_owned(), 0o600))
-    );
+    let mut expected: Vec<_> = names.map(|name| (name.to_owned(), 0o600)).into();
+    expected.sort();
+    assert_eq!(private_files(&home), expected);
 
     // A file that is right is left alone, and one that is not is replaced by
     // a new one: a shell that is reading the old one still has all of it.
@@ -956,10 +955,7 @@ fn start_up_files_are_in_a_directory_only_the_user_can_write() {
     assert_eq!(after[1], before[1]);
     assert_ne!(after[2], before[2]);
     assert_eq!(after[3..], before[3..]);
-    assert_eq!(
-        private_files(&home),
-        names.map(|name| (name.to_owned(), 0o600))
-    );
+    assert_eq!(private_files(&home), expected);
 }
 
 #[test]
