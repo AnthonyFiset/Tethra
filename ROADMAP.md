@@ -301,8 +301,8 @@ SFTP recursive, and ⌘F are what make the app usable by someone who isn't you.
 
 **Phase 1 — free, BYOK, self-host.** Where you are. No account, no server, no
 payment. Public default is bring-your-own-key. Anthony's personal default is Azure
-OpenAI on startup credits — **preset in the catalog, key in local settings only,
-never committed.**
+OpenAI on startup credits — **preset in the catalog, key in the vault (synced as
+ciphertext when Sync is on), never committed.**
 
 **Phase 2 — hosted sync subscription.** We store ciphertext blobs and can't read
 them. Near-zero hosting cost, no content support burden, self-host stays free
