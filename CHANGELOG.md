@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A test of the real window on Linux.** WebdriverIO and tauri-driver create a vault, lock and unlock it, add a host, open a local tab and an SSH tab, run a command, copy its output, put the command back with Re-run, and lock again. CI runs it on Ubuntu.
+
 ## v0.6.0 — 2026-12-13
 
 ### Security
