@@ -38,11 +38,12 @@ Other agents are on these at the same time. Do not start a second branch for one
 
 ### (a) Move sync-server SessionStore and AuthRateLimiter to Redis
 
-The sync server currently holds sessions and rate-limit state in memory
-(`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Azure Cache for
-Redis (`tethra-redis`), so sessions and rate limits survive a container
-restart and work across replicas. The `tethra-redis` resource (Azure Cache for
-Redis, Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
+**Done in code.** `crates/sync-server` uses Redis when `TETHRA_SYNC_REDIS_URL`
+is set (`MemorySessionStore` / `MemoryAuthRateLimiter` otherwise, including on
+the current production container until that variable is set). Sessions and
+rate limits then survive a restart and are shared across replicas. The URL
+belongs on `tethra-sync` as a Key Vault reference; see `docs/AZURE.md`. Do not
+turn off `TETHRA_SYNC_ALLOW_ENROLL`.
 
 ### (b) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
 
@@ -57,10 +58,12 @@ alert and another device receiving it; full multi-device fan-out comes later.
 
 ### (c) Live sync notifications after push via Redis pub/sub
 
-After a successful `sync push`, publish a Redis pub/sub message so other
-connected devices can pull the new vault items immediately, rather than
-waiting for the next periodic sync. This is a natural follow-on to task (a).
-The message is metadata-only (cursor, item count), never vault plaintext.
+**Done in code.** After a push, the sync server publishes a metadata-only
+vault-changed event (cursor and item count) on Redis pub/sub when
+`TETHRA_SYNC_REDIS_URL` is set, and on an in-process broadcast when it is not.
+`GET /v1/events` is a device-authenticated server-sent event stream. The
+desktop app pulls as soon as it hears one, and keeps the 5-minute poll when
+the stream is missing. Vault plaintext is not in the event.
 
 ### (d) tmux control mode for persistent and project tabs
 
@@ -137,10 +140,11 @@ Done when the recorded sessions give the same blocks in both engines and `script
 ## Not on this list
 
 **Hosted multi-user sync on PostgreSQL + accounts API** waits on an owner
-decision about per-vault namespacing and enrollment. `tethra-pg` (PostgreSQL
-Flexible Server 18, Canada Central, Standard_B2s) is provisioned but has no
-Tethra schema yet. The accounts API (`tethra-accounts` web app, App Service
-plan `tethra-api-plan`, B3, East US) runs a placeholder container today.
-Phase 2 work (ROADMAP.md) is blocked until the namespace/enrollment design
-is settled. **The vault promise is non-negotiable: the server must never see
-plaintext vault data or keys.**
+decision about per-vault namespacing and enrollment. `tethra-pg` now has one
+optional table, `device_auth`, used by the sync server when
+`TETHRA_SYNC_DATABASE_URL` is set: a single verifier, imported once from
+`device-auth.json`. That is not an accounts schema. The accounts API
+(`tethra-accounts` web app, App Service plan `tethra-api-plan`, B3, East US)
+runs a placeholder container today. Phase 2 work (ROADMAP.md) is blocked until
+the namespace/enrollment design is settled. **The vault promise is
+non-negotiable: the server must never see plaintext vault data or keys.**

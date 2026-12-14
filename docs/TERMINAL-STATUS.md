@@ -1,6 +1,6 @@
 # The terminal overhaul: where it stands
 
-**As of 2026-12-14.** Shipped as **v0.6.0** on 2026-12-13 (PR #7, merge `8784d00`, tag `v0.6.0`). It is on `main`.
+**As of 2026-12-14.** Shipped as **v0.6.0** on 2026-12-13 (PR #7, merge `8784d00`, tag `v0.6.0`). It is on `main`. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on.
 Read this before you work on the terminal. The other documents answer other questions:
 
 - What changed for a user: [`CHANGELOG.md`](../CHANGELOG.md), "v0.6.0".

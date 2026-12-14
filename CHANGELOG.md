@@ -6,6 +6,16 @@
 
 - The handoff, the roadmap and the terminal status now say v0.6.0 shipped on 2026-12-13. Windows-native chrome, command history search, ProxyJump, FleetExec, snippets and cross-device scrollback are v0.7.0. The owner confirmed Shift+Cmd+N, Cmd+R, Shift+Cmd+O, Option as Meta, a tab closing when the shell exits, the lock dropping connections, a write-only clipboard, and the folder-download limits.
 
+### Terminal
+
+- **Blocks on the native Metal engine, design only:** [`docs/METAL-BLOCKS.md`](docs/METAL-BLOCKS.md) is the plan for headers, the sticky header, the prompt box and input methods on the Metal engine. Nothing is implemented. Auto still uses xterm.js while blocks are on, which is the decision of 2026-12-08.
+
+### Sync
+
+- The sync server can keep device sessions and the sign-in rate limit in Redis (`TETHRA_SYNC_REDIS_URL`, including `rediss://` on port 6380). With the variable unset or blank, both stay in memory and the server behaves as before. A configured Redis that cannot be reached stops the process instead of silently falling back. Session keys are a hash of the bearer, so a copy of Redis is not a list of usable tokens. Vault plaintext is not stored there.
+- The sync server can store the device verifier in Postgres (`TETHRA_SYNC_DATABASE_URL`, TLS required). With the variable unset or blank, it stays in `device-auth.json`. On the first start with an empty table, an existing file is imported once and then left alone. Enrollment (`TETHRA_SYNC_ALLOW_ENROLL`) is unchanged. The table is one row, the argon2 verifier, never vault plaintext.
+- After a vault push, other devices can hear that something changed and pull immediately. The event is the cursor and the item count, never vault plaintext. It goes out on Redis pub/sub when `TETHRA_SYNC_REDIS_URL` is set, and on an in-process broadcast otherwise. `GET /v1/events` is the device-authenticated stream. If that stream is missing, the app keeps the 5-minute poll.
+
 ## v0.6.0 — 2026-12-13
 
 ### Security
