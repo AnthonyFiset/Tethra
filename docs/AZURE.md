@@ -1,7 +1,7 @@
 # Azure: what Tethra runs on, and the startup-credit rules
 
-_Updated 2026-12-08 (inventory read from Azure Resource Manager the same day; owner answers incorporated).
-Previous revision: 2026-08-21._
+_Updated 2026-12-14 (update service described; no Azure resources were changed).
+Previous revision: 2026-12-08._
 
 This repo is **public**. This file holds resource names, regions, SKUs and how
 each one maps to a Tethra feature. It must never hold keys, connection
@@ -42,7 +42,7 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | `tethra-vm` (Linux VM) | East US | Standard_D4as_v7, Ubuntu 24.04, 256 GB Premium data disk `tethra-vm-data` | Always-on remote host reached over SSH; runs the maintainer's AI agents (Hermes, OpenClaw) against the Foundry models and serves as a real host for Tethra's agent/reattach workflow. Data disk is for nightly agent backups | **Live** (dogfood host, not app infra) |
 | `tethra-win` (Windows 11 Pro VM) | East US | Standard_D4as_v7 | The maintainer's personal Windows machine, used for **trading** and possibly other things later. **Not part of the Tethra product**; it does not build, sign or test Tethra. Never wire it into CI or docs as app infra | **Live** (personal) |
 | `tethra-pg` (PostgreSQL Flexible Server 18) | Canada Central | Standard_B2s Burstable, 32 GB, no HA | Reserved for Phase 2 accounts / entitlements. No Tethra schema yet (default DBs only) | Live, **not wired** |
-| `tethra-api-plan` (App Service plan, Linux) + `tethra-accounts` (web app) | East US | **B3** | Future accounts + Stripe/entitlements API (ROADMAP Phase 2). Currently runs a placeholder container | Live (2026-12-07), **not wired** |
+| `tethra-api-plan` (App Service plan, Linux) + `tethra-accounts` (web app) | East US | **B3** | Update manifest and download redirects (`crates/update-service`). Accounts and Stripe stay unbuilt (see [`ACCOUNTS.md`](ACCOUNTS.md)). The live site still runs the placeholder container until a human deploys the image | **Code in repo, not deployed** |
 | `tethra-pubsub` (Web PubSub) | East US | Standard_S1, 1 unit | Planned realtime push: "agent waiting / agent done" notifications to a user's other devices, sync change fan-out | Live (2026-12-07), **not wired** |
 | `tethra-redis` (Azure Cache for Redis) | East US | Standard C0, Redis 6 | Planned: rate limiting for sign-in / enroll endpoints, session + entitlement cache for the accounts API | Live (2026-12-07), **not wired** |
 | `tethra-kv` (Key Vault) | East US | Standard | Server-side secrets for the Azure-hosted services (sync token, future accounts API secrets). Never readable by the desktop app | Live |
@@ -59,7 +59,8 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | Windows releases | Artifact Signing | Tauri `signCommand` + `artifact-signing-cli`; see [`UPDATES.md`](UPDATES.md). |
 | Website / downloads | Static Web App `tethra-site` | Deployed from `site/` on push. |
 | Assist (BYOK LLM) | Azure OpenAI `tethra-openai` or the Foundry project | The preset is in the catalog; the user pastes their own Azure OpenAI key into app settings. Key lives in local app settings only; never in JS, never synced. The `tethra-openai` resource itself is used by agents on `tethra-vm`, not by the app. |
-| Accounts, billing, entitlements (Phase 2, not built) | App Service `tethra-accounts`, PostgreSQL `tethra-pg`, Redis `tethra-redis`, Key Vault | Keep the vault promise: accounts store identity + entitlements only, never vault plaintext or keys. |
+| Desktop update manifest (not deployed) | App Service `tethra-accounts` | `tethra-update-service` serves GitHub's `latest.json` unchanged and redirects `/download/<platform>`. CI builds the image and does not push it. v0.6.0 clients keep polling GitHub directly. |
+| Accounts, billing, entitlements (Phase 2, not built) | App Service `tethra-accounts`, PostgreSQL `tethra-pg`, Redis `tethra-redis`, Key Vault | Keep the vault promise: accounts store identity + entitlements only, never vault plaintext or keys. Waits on a decision about per-vault namespacing and Stripe. See [`ACCOUNTS.md`](ACCOUNTS.md). |
 | Cross-device "agent needs you" alerts (not built) | Web PubSub `tethra-pubsub` | Payloads must be metadata-only (session ID, state), never terminal contents. |
 | Dogfood host | `tethra-vm` | A remote host, not app infrastructure. `tethra-win` is a personal trading VM and is unrelated to the product. |
 
@@ -72,6 +73,12 @@ maintainer, and don't resize, delete or downgrade anything here (see
 - **Sync server env:** `TETHRA_SYNC_ALLOW_ENROLL`, `TETHRA_SYNC_TOKEN`,
   `TETHRA_SYNC_DATA`, `TETHRA_SYNC_LISTEN` (or `TETHRA_SYNC_ADDR` +
   `TETHRA_SYNC_PORT`), `TETHRA_SYNC_CLIENT_URL`.
+- **Update service** (no secrets): `PORT` (listen port; if unset, `WEBSITES_PORT`,
+  then 8080), `TETHRA_UPDATES_MANIFEST_URL` (default the public GitHub
+  `latest.json`), `TETHRA_UPDATES_CACHE_TTL_SECS` (default 60),
+  `TETHRA_UPDATES_CACHE_GRACE_SECS` (default 900). Leave `RUST_LOG` unset so
+  the process does not log connection details. The image name in `tethraacr`
+  is `tethra-update-service`; CI does not push it.
 - **Future accounts API** (not created yet; proposed names): `DATABASE_URL`
   (tethra-pg), `REDIS_URL`, `WEBPUBSUB_CONNECTION_STRING`, `STRIPE_SECRET_KEY`,
   `STRIPE_WEBHOOK_SECRET`, `APPLICATIONINSIGHTS_CONNECTION_STRING`. Load them
@@ -131,8 +138,10 @@ service, which is already one workload. It adds only cents per day.
 
 - **Live and used by code:** sync Container App, ACR, Azure Files, Static Web
   App, Artifact Signing, Azure OpenAI preset.
-- **Live, waiting for code:** PostgreSQL, App Service accounts API, Web PubSub,
-  Redis, Key Vault (server secrets).
+- **Live, code written, not deployed:** App Service update service
+  (`tethra-update-service`). The running site is still the placeholder container.
+- **Live, waiting for code:** PostgreSQL, accounts API, Web PubSub, Redis, Key
+  Vault (server secrets).
 - **Live, supporting:** `tethra-vm` (agents), Azure OpenAI key and Foundry models for those agents, backups, monitoring. `tethra-win` is personal (trading), not product.
 - **Considered, not created:** Azure AI Search (Basic), scheduled Foundry
   agent jobs on `tethra-vm`.

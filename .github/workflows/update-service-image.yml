@@ -1,0 +1,48 @@
+name: Update service image
+
+# Builds the tethra-accounts image. Does not log in to a registry and does not push.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/update-service/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/update-service-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/update-service/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/update-service-image.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build-image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image (no push)
+        run: docker build -f crates/update-service/Dockerfile -t tethra-update-service:ci .
+
+      - name: Smoke /healthz
+        run: |
+          set -euo pipefail
+          docker run -d --name tethra-update-service -p 8080:8080 -e PORT=8080 tethra-update-service:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs tethra-update-service
+          exit 1
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f tethra-update-service

@@ -76,6 +76,7 @@ jobs:
       - run: scripts/ci-check.sh --step mark-parity
       - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step test-sync-server
+      - run: scripts/ci-check.sh --step test-updates
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step dev-profile
       - run: scripts/ci-check.sh --step test-shells
@@ -172,6 +173,9 @@ jobs:
 
       - name: Test the sync server
         run: cargo test -p tethra-sync-server --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the update service
+        run: cargo test -p tethra-update-service --target x86_64-pc-windows-msvc --locked
 
       - name: Test the terminal engine stub
         run: cargo test -p terminal-metal --target x86_64-pc-windows-msvc --locked
