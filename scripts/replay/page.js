@@ -429,7 +429,21 @@ try {
     const pending = state && state.model ? state.model.pending : 0;
     const root = document.querySelector(sel.overlayRoot);
     const input = box();
-    return JSON.stringify([pending, root ? root.innerHTML.length : -1, root ? root.childElementCount : -1, input ? input.value : null, state ? state.blocks.length : -1]);
+    // The overlay can sit still while the terminal is still taking the output
+    // just fed to it. A look then shows the previous screen.
+    const buffer = term.buffer.active;
+    return JSON.stringify([
+      pending,
+      root ? root.innerHTML.length : -1,
+      root ? root.childElementCount : -1,
+      input ? input.value : null,
+      state ? state.blocks.length : -1,
+      buffer.length,
+      buffer.baseY,
+      buffer.viewportY,
+      buffer.cursorX,
+      buffer.cursorY,
+    ]);
   };
 
   /** Waits until queued block phases are applied and the page has stopped
@@ -639,9 +653,9 @@ try {
       const settled = await quiet(limits.still);
       report.snaps.push({ ...snapshot(step.snap, index, "snap"), all: hooks.rows(sessionId), settled });
     } else if (index > 0 && index % 5 === 0) {
-      // A look in the middle of things: only wait for the frames the overlay
-      // needs to follow the terminal.
-      const settled = await quiet(50);
+      // A look in the middle of things, after the same rest as a named one.
+      // A shorter rest snaps before the overlay has covered the prompt.
+      const settled = await quiet(limits.still);
       report.snaps.push({ ...snapshot(`step ${index}`, index, "mid"), settled });
     }
     record.ms = Math.round(performance.now() - started);
