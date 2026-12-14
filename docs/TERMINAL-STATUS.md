@@ -28,7 +28,9 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   5 shell with `set -u` and a string `PROMPT_COMMAND` reaches its prompt. A tab whose environment has no `USER` is given
   one from `id` before the user's files, so `set -u` does not trip system scripts that read `$USER` (GitHub's
   `ubuntu-latest` is 26.04, and those scripts run there). Closing a local terminal whose program is not reading no
-  longer sticks on Linux. A pane-state test was starting dash with bash's flags; the pane is bash and the report is
+  longer sticks on Linux. The reader waits on the terminal instead of sleeping between reads, so the
+  last line is still delivered when the program ends: a read that arrives after the program has
+  gone comes back as an error and the line is gone. A pane-state test was starting dash with bash's flags; the pane is bash and the report is
   still read by `sh`. A report can name the shell for a moment while its prompt command runs, so the test waits until
   the foreground program is `sleep`. Ubuntu's zshrc runs `compinit` and can ask a question; the host tests set
   `skip_global_compinit` in the shell's environment and in its `.zshenv`, which is where

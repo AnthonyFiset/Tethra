@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 use std::future::poll_fn;
+#[cfg(not(target_os = "linux"))]
 use std::io::Read;
 #[cfg(not(target_os = "linux"))]
 use std::io::Write;
@@ -26,8 +27,8 @@ use tokio::sync::{mpsc, oneshot};
 
 const OUTPUT_CAPACITY: usize = 128;
 const READ_CHUNK: usize = 64 * 1024;
-/// How long a non-blocking read waits for the next byte. The pump already
-/// holds output for a few milliseconds, so this stays inside that.
+/// How often a read looks up to notice that the session is closing. Data
+/// itself wakes the wait, so this is not how long a line can sit unread.
 #[cfg(target_os = "linux")]
 const READ_PAUSE: Duration = Duration::from_millis(5);
 /// How long a full terminal waits before a close is noticed.
@@ -104,15 +105,35 @@ impl LocalPty for DesktopLocalPty {
         drop(pair.slave);
 
         let place = shell_place(child.as_ref(), pair.master.as_ref());
-        let reader = pair.master.try_clone_reader().map_err(local_error)?;
-        let master = pair.master;
-
         let (output_tx, output_rx) = mpsc::channel(OUTPUT_CAPACITY);
         let (open, closing) = mpsc::channel(1);
-        std::thread::Builder::new()
-            .name("tethra-local-pty-reader".into())
-            .spawn(move || forward_output(reader, output_tx, closing))
-            .map_err(local_error)?;
+        // Linux reads have to wait on the terminal. The writer's non-blocking
+        // flag is the master's, so a cloned reader has it too, and a read
+        // that is not waiting when the program ends comes back as an error
+        // with the last line left unread.
+        #[cfg(target_os = "linux")]
+        {
+            set_nonblocking(pair.master.as_raw_fd())?;
+            let fd = pair
+                .master
+                .as_raw_fd()
+                .ok_or_else(|| PlatformError::LocalPty("the terminal has no descriptor".into()))?;
+            let fd = nix::unistd::dup(fd).map_err(local_error)?;
+            let waiting = WaitingReader::new(fd).map_err(local_error)?;
+            std::thread::Builder::new()
+                .name("tethra-local-pty-reader".into())
+                .spawn(move || forward_waiting(waiting, output_tx, closing))
+                .map_err(local_error)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let reader = pair.master.try_clone_reader().map_err(local_error)?;
+            std::thread::Builder::new()
+                .name("tethra-local-pty-reader".into())
+                .spawn(move || forward_output(reader, output_tx, closing))
+                .map_err(local_error)?;
+        }
+        let master = pair.master;
 
         let (commands, command_rx) = std_mpsc::channel();
         let (end_tx, end_rx) = oneshot::channel();
@@ -150,6 +171,7 @@ fn shell_place(_: &dyn portable_pty::Child, _: &dyn MasterPty) -> Option<ShellPl
 /// slows the program down. Once the session is closing, the rest is read and
 /// dropped: a program does not get to exit while its terminal holds something
 /// that nobody reads, not even when it is killed.
+#[cfg(not(target_os = "linux"))]
 fn forward_output(
     mut terminal: Box<dyn Read + Send>,
     output: mpsc::Sender<Bytes>,
@@ -158,18 +180,7 @@ fn forward_output(
     let mut buffer = vec![0u8; READ_CHUNK];
     loop {
         let count = match terminal.read(&mut buffer) {
-            Ok(0) => return,
-            // Linux reads are non-blocking. The crate allows no `unsafe`, so
-            // this waits a moment instead of polling the descriptor.
-            #[cfg(target_os = "linux")]
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if output_is_closing(&mut closing) {
-                    break;
-                }
-                std::thread::sleep(READ_PAUSE);
-                continue;
-            }
-            Err(_) => return,
+            Ok(0) | Err(_) => return,
             Ok(count) => count,
         };
         let data = Bytes::copy_from_slice(&buffer[..count]);
@@ -182,6 +193,98 @@ fn forward_output(
     // is then left waiting, not running for nothing.
     let _ = closing.blocking_recv();
     while matches!(terminal.read(&mut buffer), Ok(count) if count > 0) {}
+}
+
+/// Closed after the poll that watches it. Declared first in `WaitingReader`,
+/// so it is dropped last.
+#[cfg(target_os = "linux")]
+struct OwnedFd(std::os::fd::RawFd);
+
+#[cfg(target_os = "linux")]
+impl Drop for OwnedFd {
+    fn drop(&mut self) {
+        let _ = nix::unistd::close(self.0);
+    }
+}
+
+/// A read end that waits until the terminal has something to say.
+///
+/// The descriptor is non-blocking, like every duplicate of the master. Waiting
+/// elsewhere and then reading is what keeps the last line: Linux reports an
+/// error, and nothing else, once the program has already gone.
+#[cfg(target_os = "linux")]
+struct WaitingReader {
+    fd: OwnedFd,
+    poll: mio::Poll,
+}
+
+#[cfg(target_os = "linux")]
+impl WaitingReader {
+    fn new(fd: std::os::fd::RawFd) -> std::io::Result<Self> {
+        let poll = match mio::Poll::new() {
+            Ok(poll) => poll,
+            Err(error) => {
+                let _ = nix::unistd::close(fd);
+                return Err(error);
+            }
+        };
+        if let Err(error) = poll.registry().register(
+            &mut mio::unix::SourceFd(&fd),
+            mio::Token(0),
+            mio::Interest::READABLE,
+        ) {
+            let _ = nix::unistd::close(fd);
+            return Err(error);
+        }
+        Ok(Self {
+            fd: OwnedFd(fd),
+            poll,
+        })
+    }
+
+    /// The next bytes, or nothing once the terminal has ended.
+    fn read(
+        &mut self,
+        buffer: &mut [u8],
+        closing: &mut mpsc::Receiver<Infallible>,
+    ) -> Option<usize> {
+        let mut events = mio::Events::with_capacity(8);
+        loop {
+            match nix::unistd::read(self.fd.0, buffer) {
+                Ok(0) => return None,
+                Ok(count) => return Some(count),
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(nix::errno::Errno::EAGAIN) => {}
+                Err(_) => return None,
+            }
+            if output_is_closing(closing) {
+                return None;
+            }
+            match self.poll.poll(&mut events, Some(READ_PAUSE)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn forward_waiting(
+    mut terminal: WaitingReader,
+    output: mpsc::Sender<Bytes>,
+    mut closing: mpsc::Receiver<Infallible>,
+) {
+    let mut buffer = vec![0u8; READ_CHUNK];
+    while let Some(count) = terminal.read(&mut buffer, &mut closing) {
+        let data = Bytes::copy_from_slice(&buffer[..count]);
+        if !deliver(&output, data, &mut closing) {
+            break;
+        }
+    }
+    drop(output);
+    let _ = closing.blocking_recv();
+    while matches!(nix::unistd::read(terminal.fd.0, &mut buffer), Ok(count) if count > 0) {}
 }
 
 /// Hand `data` to the app, however long it has no room for it. `false`: the

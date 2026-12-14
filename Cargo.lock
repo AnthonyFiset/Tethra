@@ -4340,6 +4340,7 @@ dependencies = [
  "bytes",
  "dirs",
  "keyring",
+ "mio 0.8.11",
  "nix 0.28.0",
  "platform",
  "portable-pty",
