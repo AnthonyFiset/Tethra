@@ -422,6 +422,22 @@ export async function focusMainWindow(): Promise<void> {
   await getCurrentWindow().setFocus();
 }
 
+export function publishAgentAlert(options: {
+  runningSessionId: string;
+  stateName: string;
+}): Promise<void> {
+  return invoke("publish_agent_alert", options);
+}
+
+export function setAlertPrefs(prefs: {
+  others: boolean;
+  waiting: boolean;
+  done: boolean;
+  failed: boolean;
+}): Promise<void> {
+  return invoke("set_alert_prefs", { prefs });
+}
+
 export async function sendAgentNotification(options: {
   title: string;
   body: string;

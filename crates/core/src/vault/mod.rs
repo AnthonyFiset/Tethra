@@ -395,6 +395,19 @@ impl Vault {
         }
     }
 
+    /// Key for cross-device alert ciphertext. Not `auth_key`, and not the
+    /// item key. Gone when the vault locks. Taking it is no activity.
+    pub async fn alert_device_id(&self) -> Result<Uuid> {
+        crate::alerts::load_or_create_device_id(self.secrets.as_ref(), self.paths.as_ref()).await
+    }
+
+    pub async fn alert_key(&self) -> Result<Zeroizing<[u8; kdf::KEY_LEN]>> {
+        let vault_key = self.require_key().await?;
+        Ok(Zeroizing::new(crate::alerts::derive_alert_key(
+            vault_key.expose(),
+        )?))
+    }
+
     /// Copy of the vault-derived sync auth key (PROJECT.md §6.1). Never log,
     /// and let go of it when the vault locks. As with the other key, taking it
     /// is no activity.

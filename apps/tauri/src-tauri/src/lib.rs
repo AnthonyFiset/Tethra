@@ -29,6 +29,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 mod accent;
+mod alerts;
 mod app_menu;
 mod assist;
 #[cfg(all(debug_assertions, feature = "dev-profile"))]
@@ -81,6 +82,7 @@ pub(crate) struct AppState {
     sync_engine: Arc<Mutex<Option<Arc<ssh_client_core::sync::SyncEngine>>>>,
     http_backend: Arc<Mutex<Option<Arc<ssh_client_core::sync::HttpBackend>>>>,
     background_sync_gen: Arc<AtomicU64>,
+    pub(crate) alerts: Arc<alerts::AlertRuntime>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -514,6 +516,7 @@ async fn vault_unlock(
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
     sync::schedule_background_sync(app.clone(), &state);
+    alerts::ensure_started(app);
     Ok(dto)
 }
 
@@ -561,6 +564,26 @@ async fn vault_change_password(
     }
     sync::wire_vault_auth(&state).await;
     sync::schedule_background_sync(app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+async fn publish_agent_alert(
+    state: State<'_, AppState>,
+    running_session_id: String,
+    state_name: String,
+) -> Result<(), String> {
+    let id = parse_uuid(&running_session_id, "running session")?;
+    alerts::publish(&state, id, &state_name).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_alert_prefs(
+    state: State<'_, AppState>,
+    prefs: alerts::AlertPrefDto,
+) -> Result<(), String> {
+    alerts::set_prefs(&state, prefs).await;
     Ok(())
 }
 
@@ -1570,7 +1593,9 @@ pub fn run() {
                 sync_engine: Arc::new(Mutex::new(sync_engine)),
                 http_backend,
                 background_sync_gen: Arc::new(AtomicU64::new(0)),
+                alerts: Arc::new(alerts::AlertRuntime::new()),
             });
+            alerts::ensure_started(app_handle.clone());
 
             // Periodic background sync while unlocked.
             let sync_app = app_handle.clone();
@@ -1684,6 +1709,8 @@ pub fn run() {
             vault_recover,
             vault_change_password,
             vault_lock,
+            publish_agent_alert,
+            set_alert_prefs,
             vault_get_idle_lock_secs,
             vault_set_idle_lock_secs,
             activate_custom_titlebar,

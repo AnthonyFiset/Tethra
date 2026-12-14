@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **The sync server can pass an agent alert to your other devices.** A device that is already signed in posts a ciphertext blob. When `TETHRA_SYNC_WEBPUBSUB_CONNECTION` is set, the server hands that blob to Azure Web PubSub; when it is not set, other devices hear it on a stream from the sync server itself. The server does not learn the host, the project, or what the agent printed. A self-hosted server needs no Azure account for this.
+- **Another device of yours can show that alert.** When an agent is waiting, done, or failed, this device encrypts the host label, the state, and the time and posts them. The other device decrypts them and shows a notification. While its vault is locked the notice says only that something happened. Settings → Agents → “Notify my other devices” turns the sending off. The program’s own words stay on the machine that saw them.
 
 ## v0.6.0 — 2026-12-13
 
