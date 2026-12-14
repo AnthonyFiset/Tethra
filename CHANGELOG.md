@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Updates
+
+- **Updater endpoint:** the app asks the Tethra update service on `tethra-accounts` first, then GitHub Releases `latest.json` if that service does not answer. The service URL is the build-time value `TETHRA_UPDATES_ENDPOINT` (https only; the default is in `tauri.conf.json` and is not a secret). Minisign checking is unchanged. Installs of v0.6.0 keep using GitHub Releases only.
+
 ## v0.6.0 — 2026-12-13
 
 ### Security

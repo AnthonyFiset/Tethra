@@ -16,11 +16,26 @@ git push origin v0.6.0
 # CI: require-ci → matrix builds → undraft release → latest.json live
 ```
 
-Clients poll:
+Clients try two endpoints, in order:
 
-`https://github.com/AnthonyFiset/Tethra/releases/latest/download/latest.json`
+1. The update service on `tethra-accounts`:
+   `https://tethra-accounts.azurewebsites.net/updates/{{target}}/{{arch}}/{{current_version}}`
+2. GitHub Releases, the same URL v0.6.0 already uses:
+   `https://github.com/AnthonyFiset/Tethra/releases/latest/download/latest.json`
 
-That path **excludes prereleases**. Never mark a shipping tag as prerelease.
+The service URL is not a secret. Set `TETHRA_UPDATES_ENDPOINT` when compiling
+(a repository variable of that name on the release workflow) to replace the
+first URL. The value must be https. An empty or non-https value leaves the
+list in `tauri.conf.json`. GitHub stays the fallback either way.
+
+v0.6.0 installs were built with only the GitHub URL. They do not call the
+service, and they keep receiving updates from GitHub Releases.
+
+The GitHub path **excludes prereleases**. Never mark a shipping tag as prerelease.
+Do not tag a desktop release that lists the service first until that host
+returns the updater JSON. The placeholder container answers 200 with an HTML
+page, and the updater does not try GitHub after a 200 that is not JSON. A
+connection error or a non-2xx response does fall through to GitHub.
 
 ## Key rotation note (2026-08-20)
 
