@@ -227,6 +227,41 @@ jobs:
           cargo test -p tethra-sync-server --locked -- --test-threads=1 redis_ | tee /tmp/redis-tests.txt
           grep -E '[1-9][0-9]* passed' /tmp/redis-tests.txt
 
+  # Same reason as sync-redis: Postgres is a service container, so this is not
+  # a step of scripts/ci-check.sh. sslmode=disable is allowed only for loopback.
+  sync-postgres:
+    name: sync-postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tethra
+          POSTGRES_PASSWORD: tethra
+          POSTGRES_DB: tethra
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tethra -d tethra"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Device verifier against Postgres
+        env:
+          TETHRA_TEST_DATABASE_URL: postgres://tethra:tethra@127.0.0.1:5432/tethra?sslmode=disable
+          TETHRA_REQUIRE_DATABASE: "1"
+        run: |
+          set -o pipefail
+          cargo test -p tethra-sync-server --locked -- --test-threads=1 postgres_ | tee /tmp/postgres-tests.txt
+          grep -E '[1-9][0-9]* passed' /tmp/postgres-tests.txt
+
   ssh-integration:
     name: openssh-container
     runs-on: ubuntu-latest
