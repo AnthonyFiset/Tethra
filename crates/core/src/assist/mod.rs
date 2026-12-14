@@ -2,6 +2,7 @@
 
 #[cfg(feature = "sync-http")]
 mod catalog;
+mod endpoint;
 #[cfg(feature = "sync-http")]
 mod http;
 mod prompt;
@@ -12,6 +13,7 @@ use crate::model::{ApiKey, AssistProviderKind};
 use crate::ssh::{Action, ApprovalGate};
 use crate::{Error, Result};
 
+pub use endpoint::{chat_endpoint, is_azure_base, model_list};
 pub use prompt::{strip_command_fences, system_explain, system_propose};
 
 #[cfg(feature = "sync-http")]

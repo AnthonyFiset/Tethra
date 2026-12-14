@@ -33,16 +33,25 @@ export function AssistBar({
   const [mode, setMode] = useState<"command" | "explain">("command");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    let gone = false;
     void listApiKeys()
       .then((next) => {
+        if (gone) return;
         setKeys(next);
         setApiKeyId((current) =>
           next.some((key) => key.id === current) ? current : next[0]?.id || "",
         );
+        setLoaded(true);
       })
-      .catch((reason) => setError(String(reason)));
+      .catch((reason) => {
+        if (!gone) setError(String(reason));
+      });
+    return () => {
+      gone = true;
+    };
   }, [reloadToken]);
 
   async function run(kind: "command" | "explain"): Promise<void> {
@@ -71,6 +80,41 @@ export function AssistBar({
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!loaded && !error) {
+    return (
+      <div className="border-b border-line bg-elevated px-3 py-2 text-micro text-fg-subtle">
+        Assist
+      </div>
+    );
+  }
+
+  if (loaded && !error && keys.length === 0) {
+    return (
+      <div className="border-b border-line bg-elevated px-3 py-3">
+        <div className="mb-1 flex items-center gap-2">
+          <span className="text-micro font-semibold tracking-[0.1em] text-fg-subtle uppercase">
+            Assist
+          </span>
+          <button
+            type="button"
+            className="relative ml-auto text-micro text-fg-subtle after:absolute after:-inset-x-1.5 after:-top-2 after:-bottom-1.5 hover:text-fg"
+            onClick={onClose}
+          >
+            Esc
+          </button>
+        </div>
+        <p className="m-0 text-ui text-fg">Assist is off until a provider is set up.</p>
+        <p className="mt-1 mb-3 text-micro text-fg-muted">
+          Add Azure OpenAI (endpoint, deployment name, and key) or any
+          OpenAI-compatible API. Nothing is sent until you ask.
+        </p>
+        <Button variant="primary" onClick={onOpenSettings}>
+          Set up Assist
+        </Button>
+      </div>
+    );
   }
 
   return (

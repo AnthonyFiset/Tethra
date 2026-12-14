@@ -11,7 +11,7 @@ export function AssistSurface({
   return (
     <SurfaceShell
       title="Assist"
-      description="Provider presets, API keys (by ID only), and connection tests for Assist propose/explain."
+      description="Add a provider to turn Assist on. Until one is saved, the terminal shows a setup prompt instead of a request that cannot run."
       onClose={onClose}
     >
       <AssistSettingsPanel embedded onChanged={onChanged} />
