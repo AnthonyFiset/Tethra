@@ -32,13 +32,13 @@ maintainer, and don't resize, delete or downgrade anything here (see
 
 | Resource (type) | Region | SKU / size | Tethra use | Status |
 |---|---|---|---|---|
-| `tethra-sync` (Container App) + env `managedEnvironment-tethraprod-*` | East US | 0.25 vCPU / 0.5 GiB, min 1 / max 10 replicas | Phase 2 ciphertext-only vault sync (`crates/sync-server`) | **Live, wired** |
+| `tethra-sync` (Container App) + its Container Apps environment (name kept out of the repo) | East US | 0.25 vCPU / 0.5 GiB, min 1 / max 10 replicas | Phase 2 ciphertext-only vault sync (`crates/sync-server`) | **Live, wired** |
 | `tethraacr` (Container Registry) | East US | **Premium** (upgraded from Basic 2026-12-07) | Holds `tethra-sync-server` images pushed by `sync-server-image.yml` | **Live, wired** |
 | `tethrastorage` (Storage, StorageV2) | East US | Standard_LRS | Azure Files share `tethra-sync-data` (100 GiB quota) mounted as the sync server's `/data` | **Live, wired** |
 | `tethra-site` (Static Web App) | East US 2 | Standard | Marketing/download site from `site/`, deployed by `deploy-site.yml` | **Live, wired** |
 | `tethra-signing` (Artifact Signing, ex-Trusted Signing) | East US | Basic ($9.99/mo) | Windows code signing in `release.yml`; profile `tethra-public-trust`, subject `CN=Biz Inbound Inc.`, endpoint `https://eus.codesigning.azure.net/` | **Live, wired** |
 | `tethra-openai` (Azure OpenAI, S0) | East US | S0 | Supplies the API key that **OpenClaw and Hermes** (the maintainer's agents on `tethra-vm`) use. **Not a Tethra app feature yet** (the app doesn't auto-inject this key). The repo's built-in Azure OpenAI Assist preset (`crates/core/data/assist_providers.json`) is a separate bring-your-own-key option — users paste their own Azure OpenAI key into Tethra's Settings | Live; used by the VM agents, not by app code |
-| `anthony-3564-resource` / project `anthony-3564` (Foundry AI Services) | East US 2 | S0, GlobalStandard deployments (GPT-5.4 family, DeepSeek V4/V4.1 Flash, Kimi, Mistral, Grok, MAI) | Extra models (GPT-5.4 family, DeepSeek, Kimi, Grok, Mistral, MAI) for the agents on `tethra-vm` | Live, not referenced by repo code |
+| a Foundry AI Services resource (name kept out of the repo) | East US 2 | S0, GlobalStandard deployments (GPT-5.4 family, DeepSeek V4/V4.1 Flash, Kimi, Mistral, Grok, MAI) | Extra models (GPT-5.4 family, DeepSeek, Kimi, Grok, Mistral, MAI) for the agents on `tethra-vm` | Live, not referenced by repo code |
 | `tethra-vm` (Linux VM) | East US | Standard_D4as_v7, Ubuntu 24.04, 256 GB Premium data disk `tethra-vm-data` | Always-on remote host reached over SSH; runs the maintainer's AI agents (Hermes, OpenClaw) against the Foundry models and serves as a real host for Tethra's agent/reattach workflow. Data disk is for nightly agent backups | **Live** (dogfood host, not app infra) |
 | `tethra-win` (Windows 11 Pro VM) | East US | Standard_D4as_v7 | The maintainer's personal Windows machine, used for **trading** and possibly other things later. **Not part of the Tethra product**; it does not build, sign or test Tethra. Never wire it into CI or docs as app infra | **Live** (personal) |
 | `tethra-pg` (PostgreSQL Flexible Server 18) | Canada Central | Standard_B2s Burstable, 32 GB, no HA | Sync-server device verifier (`device_auth`, one row) when `TETHRA_SYNC_DATABASE_URL` is set. TLS required. The JSON file stays the default. Not the accounts schema | **Live, wired** (set the URL on `tethra-sync`; until then production keeps `device-auth.json`) |
@@ -46,8 +46,8 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | `tethra-pubsub` (Web PubSub) | East US | Standard_S1, 1 unit | Planned realtime push: "agent waiting / agent done" notifications to a user's other devices, sync change fan-out | Live (2026-12-07), **not wired** |
 | `tethra-redis` (Azure Cache for Redis) | East US | Standard C0, Redis 6 | Sync-server sessions, sign-in rate limits, and a metadata-only "vault changed" pub/sub (cursor and item count) when `TETHRA_SYNC_REDIS_URL` is set (`rediss://`, port 6380). Unset keeps sessions in memory and the nudge in-process. Never vault plaintext | **Live, wired** (set the URL on `tethra-sync`; until then production stays in memory / in-process) |
 | `tethra-kv` (Key Vault) | East US | Standard | Server-side secrets for the Azure-hosted services (sync token, future accounts API secrets). Never readable by the desktop app | Live |
-| `tethra-insights` (Application Insights) + `workspacetethraprod*` (Log Analytics) + `dcr-tethra-vms` (Data Collection Rule, Azure Monitor agents on both VMs) | East US | pay-as-you-go | Telemetry for server-side components and VM monitoring. The desktop app sends **no** telemetry | Live |
-| `vault-mt2xhots` (Recovery Services vault) | East US | RS0 Standard | Daily backup of both VMs | Live |
+| `tethra-insights` (Application Insights) + its Log Analytics workspace (name kept out of the repo) + `dcr-tethra-vms` (Data Collection Rule, Azure Monitor agents on both VMs) | East US | pay-as-you-go | Telemetry for server-side components and VM monitoring. The desktop app sends **no** telemetry | Live |
+| a Recovery Services vault (name kept out of the repo) | East US | RS0 Standard | Daily backup of both VMs | Live |
 | `snap-tethra-vm-data-20261207` (snapshot) | East US | Standard_LRS, incremental | Safety snapshot taken before the data-disk resize | Live. **Keep for now**; see "Snapshot decision rule" |
 | Networking: `vnet-eastus-1/2`, NSGs, Standard public IPs, `tethra-vm_key` SSH key | East US | Standard | VM connectivity | Live |
 
@@ -60,7 +60,7 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | Website / downloads | Static Web App `tethra-site` | Deployed from `site/` on push. |
 | Assist (BYOK LLM) | Azure OpenAI `tethra-openai` or the Foundry project | The preset is in the catalog; the user pastes their own Azure OpenAI key into app settings. Key lives in local app settings only; never in JS, never synced. The `tethra-openai` resource itself is used by agents on `tethra-vm`, not by the app. |
 | Sync sessions, sign-in rate limits, and the post-push nudge | Redis `tethra-redis` | Optional. `TETHRA_SYNC_REDIS_URL` on `tethra-sync` (`rediss://`, port 6380, access key URL-encoded). Unset: sessions and rate limits stay in memory, and the nudge is an in-process broadcast (one server still wakes its own devices). The pub/sub payload is the cursor and the item count. The server stores a hash of the session bearer and the client address, never vault plaintext or the auth key. |
-| Device verifier | PostgreSQL `tethra-pg` | Optional. `TETHRA_SYNC_DATABASE_URL` (`sslmode=verify-full` so the certificate is checked; `sslmode=require` encrypts without checking it). Unset: `device-auth.json` on the Azure Files share. One row, the argon2 verifier. An existing file is imported once when the table is empty. Never vault plaintext. |
+| Device verifier | PostgreSQL `tethra-pg` | Optional. `TETHRA_SYNC_DATABASE_URL`. A missing `sslmode` becomes `require` (encrypted, certificate not checked). `verify-ca` and `verify-full` are accepted when the URL sets them. Unset: `device-auth.json` on the Azure Files share. One row, the argon2 verifier. An existing file is imported once when the table is empty. Never vault plaintext. |
 | Accounts, billing, entitlements (Phase 2, not built) | App Service `tethra-accounts`, PostgreSQL `tethra-pg`, Key Vault | Keep the vault promise: accounts store identity + entitlements only, never vault plaintext or keys. Redis above is already used by the sync server; an accounts API would use its own key prefix or its own cache, not the vault. |
 | Cross-device "agent needs you" alerts (not built) | Web PubSub `tethra-pubsub` | Payloads must be metadata-only (session ID, state), never terminal contents. |
 | Dogfood host | `tethra-vm` | A remote host, not app infrastructure. `tethra-win` is a personal trading VM and is unrelated to the product. |
@@ -76,7 +76,7 @@ maintainer, and don't resize, delete or downgrade anything here (see
   `TETHRA_SYNC_PORT`), `TETHRA_SYNC_CLIENT_URL`, and optional
   `TETHRA_SYNC_REDIS_URL` (sessions and sign-in rate limits; `rediss://` port
   6380), and optional `TETHRA_SYNC_DATABASE_URL` (device verifier in Postgres;
-  `sslmode=verify-full`). A blank value keeps the previous store (memory for
+  a missing `sslmode` becomes `require`). A blank value keeps the previous store (memory for
   sessions, `device-auth.json` for the verifier). Load both URLs from Key
   Vault references in `tethra-kv`, not from a file in the repo. Percent-encode
   passwords and the Redis access key (`/` `%2F`, `+` `%2B`, `=` `%3D`).
