@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { AssistBar } from "./components/AssistBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { FilesView } from "./components/FilesView";
@@ -12,6 +13,7 @@ import {
   type RailNavId,
   type RailRunningItem,
 } from "./components/LeftRail";
+import { staysInDrawer } from "./components/RailDrawer";
 import { HostAvatar, DEFAULT_HOST_COLOR } from "./components/HostAvatar";
 import { Logo } from "./components/Logo";
 import {
@@ -23,6 +25,11 @@ import {
   surfaceForSettingsSection,
   type SettingsSectionId,
 } from "./components/SettingsModal";
+import {
+  onOpenSettings,
+  openSettings as openSettingsAt,
+  settingsTarget,
+} from "./components/settings/openSettings";
 import { AgentsSurface } from "./surfaces/AgentsSurface";
 import { AssistSurface } from "./surfaces/AssistSurface";
 import { IdentitiesSurface } from "./surfaces/IdentitiesSurface";
@@ -38,18 +45,17 @@ import { Button } from "./components/ui/Button";
 import { Dialog } from "./components/ui/Dialog";
 import { ErrorBanner } from "./components/ui/Field";
 import { TooltipProvider } from "./components/ui/Tooltip";
+import { detectChromeStyle } from "./lib/chrome";
 import { cn } from "./lib/cn";
 import { BlockMenuHost } from "./terminal/BlockMenuHost";
 import { HostFormModal } from "./hosts/HostFormModal";
 import { SshConfigImportModal } from "./hosts/SshConfigImportModal";
 import { SURFACE_NAV_EXPAND_MIN_PX } from "./lib/breakpoints";
 import {
-  DEFAULTS,
   getIdleLockSecs,
   getLandingPref,
+  getPref,
   getTerminalBlocksUi,
-  getTerminalFontSize,
-  setTerminalFontSize,
 } from "./lib/prefs";
 import {
   mergeAttention,
@@ -62,6 +68,8 @@ import {
   closeTerminal,
   deleteHost,
   deleteProject,
+  discardLaunchFiles,
+  endIdleMuxSession,
   endRunningSession,
   killMuxSession,
   listAgents,
@@ -73,13 +81,14 @@ import {
   markProjectRunning,
   onCurrentWebviewCloseRequested,
   onHostKeyPrompt,
+  onHostKeyPromptOver,
   onMenuCommand,
+  onOsFileDrag,
   onSyncCompleted,
   onTerminalEvent,
   onTunnelChanged,
   onVaultLocked,
   onVaultStatus,
-  pollSessionWatches,
   setDockBadge,
   focusMainWindow,
   onAgentNotificationAction,
@@ -87,6 +96,16 @@ import {
   openLocalTerminal,
   openSftp,
   openTerminal,
+  attachTerminal,
+  muxPaneState,
+  noteShownSessions,
+  openSessions,
+  type OpenSessionsDto,
+  type PaneStateDto,
+  probeSession,
+  redrawTerminal,
+  reopenTerminal,
+  terminalClient,
   probeHostTools,
   prepareProjectByok,
   pruneStaleRunningSessions,
@@ -104,8 +123,10 @@ import {
   vaultSetIdleLockSecs,
   vaultStatus,
   writeClipboardText,
+  writeLaunchScript,
   type AssistContextPayload,
   type AgentSpecDto,
+  type ByokEnvHandleDto,
   type HostKeyPrompt,
   type HostSummaryDto,
   type NativeTerminalConfig,
@@ -118,25 +139,93 @@ import {
 } from "./lib/ipc";
 import { ProjectFormModal } from "./projects/ProjectFormModal";
 import { agentDisplayName, resolveAgentForLaunch } from "./projects/agents";
-import { projectLaunchScript, sleep } from "./projects/launch";
-import { SftpBrowser } from "./sftp/SftpBrowser";
+import { muxSessionName, projectLaunchScript, sleep } from "./projects/launch";
+import { firstPrompt, markAgentStarts, startAgent } from "./projects/startAgent";
+import { CloseQuestionDialog } from "./sessions/CloseQuestionDialog";
+import { ClosedTabToast, type TabNote } from "./sessions/ClosedTabToast";
+import { HostSessionsDialog } from "./sessions/HostSessionsDialog";
+import { MissedOutputDialog } from "./sessions/MissedOutputDialog";
+import type { CloseWish, Seen } from "./sessions/closeDecision";
+import { type OpenQuestion, TabCloser, UNDO_MS } from "./sessions/closeTabs";
 import {
-  applyTerminalPrefs,
+  countKnown,
+  forgetKnown,
+  knownSnapshot,
+  noteKnown,
+  noteTmux,
+  parseKnown,
+  replaceKnown,
+  subscribeKnown,
+} from "./sessions/keptSessions";
+import { lookInto, seemsToRun } from "./sessions/paneLook";
+import type { Place } from "./terminal/sessionQuestion";
+import { displaySafe } from "./terminal/pure/displaySafe";
+import { personActed, startActivityHeartbeat } from "./sessions/activityHeartbeat";
+import { startConnectionNudge } from "./sessions/connectionNudge";
+import { Elsewhere } from "./sessions/elsewhere";
+import { HostKeyPrompts } from "./sessions/hostKeyPrompts";
+import { type PaneActionId, paneDot } from "./sessions/paneStatus";
+import { type PaneView, paneViews, viewOf } from "./sessions/paneView";
+import { terminalTexts } from "./sessions/terminalTexts";
+import {
+  dropRecords,
+  leftOver,
+  readRecords,
+  revive,
+  startsIn,
+  workspaceRecord,
+  writeRecord,
+} from "./sessions/workspaceRecord";
+import {
+  KEPT_ROWS_MAX,
+  seedAfterReattach,
+  showDirectory,
+  type ReattachSeeding,
+} from "./sessions/reattach";
+import { type MissedOutput, type Reconnecting, reconnectInPlace } from "./sessions/reconnect";
+import {
+  type NewPane,
+  type Pane,
+  type TabState,
+  activeTabOf,
+  closedPanes,
+  focusedPane,
+  paneOfSession,
+  survivesLoss,
+  tabOfPane,
+  tabPaneIds,
+} from "./sessions/tabState";
+import { WATCH_INTERVAL_MS, WatchPoll } from "./sessions/watchPoll";
+import {
+  type OpenedSession,
+  type WorkspacePorts,
+  WorkspaceStore,
+  endsWithTab,
+} from "./sessions/workspaceStore";
+import { FilesPane } from "./sessions/FilesPane";
+import { refusedByLock, sessionIsGone } from "./sessions/connectError";
+import { noteVaultLocked, vaultIsLocked } from "./sessions/lockState";
+import {
   markAgentLaunched,
   clearTerminal,
   copyTerminalSelection,
   createTerminal,
+  deliverPlace,
   disposeTerminal,
   focusTerminal,
   getTerminalInstance,
+  endTerminalBlocks,
+  getTerminalSelectionForCopy,
+  getTuiState,
   pasteTerminalText,
   persistProjectScrollback,
-  recoverAtPromptBoundary,
   resetTerminal,
   restoreProjectScrollback,
-  scheduleFlushBlockPhases,
+  selectAllInTerminal,
+  sizeForPane,
   writeTerminal,
   writeTerminalMessage,
+  zoomTerminal,
 } from "./terminal/registry";
 import {
   bindNativeGlobalHandlers,
@@ -149,62 +238,130 @@ import {
   setNativeOverlayOccluded,
   shouldUseNativeMetal,
 } from "./terminal/nativeMetal";
+import { deliverBlockEvent } from "./terminal/blockEvents";
+import { openFind } from "./terminal/blockFind";
+import { pushNotice } from "./terminal/notices";
 import { injectShellText } from "./terminal/inject";
-import { clearScrollbackSnapshot } from "./terminal/scrollback";
+import { promptEditorCommand } from "./terminal/input/commands";
+import { wireNativeEngine } from "./terminal/nativeWiring";
+import { clearAllScrollback, clearScrollbackSnapshot } from "./terminal/scrollback";
+import { neighbourOf } from "./terminal/layout";
+import { type PaneDirection, paneStep, splitStep } from "./terminal/pure/keyTable";
+import { actionCwd, siblingCwd } from "./terminal/sessionPlace";
+import { copyChosen, rerunLastBlock } from "./terminal/blockMenuBridge";
 import {
-  lastBlockCommand,
-  queueBlockPhase,
+  hasChoice,
   sessionRunsAgentCommand,
   setBlockRerunHandler,
+  shellWasLeft,
+  wasTypedIn,
 } from "./terminal/blocks";
+import { getPromptState } from "./terminal/promptState";
 import { scheduleBlockOverlaySync } from "./terminal/blockOverlay";
+import { bindSettingsOpener } from "./terminal/features";
 import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
+import { focusSessionInput, focusSessionInputAfterEvent } from "./terminal/input/focus";
+import { noteUserBytes } from "./terminal/inputLane";
+import { setSessionMux, takePlaces } from "./terminal/missingRows";
+import { setSessionMultiplexed } from "./terminal/paste";
+import { homesOf } from "./terminal/pure/homePath";
+import { placeToShow, setSessionHome, setSessionLocal } from "./terminal/sessionPlace";
 import {
-  type LayoutNode,
-  leaf,
-  splitLeaf,
-  removeSession as removeFromLayout,
-  containsSession,
-} from "./terminal/layout";
-import {
+  ADOPTED_LIMIT_MS,
   currentWindowLabel,
+  heldByLock,
   isMainWindow,
   moveTabsToNewWindow,
+  openTransferInbox,
   openWorkspaceWindow,
-  takePendingTransfer,
-  workspaceBus,
-  type WorkspaceTab,
+  receiveTransfers,
+  sendTabs,
+  type TabSource,
+  type TerminalText,
   type WorkspaceTransfer,
 } from "./terminal/windows";
+import { CommandEcho } from "./sessions/commandEcho";
+import { LockScreen } from "./vault/LockScreen";
+import { worksWhileLocked } from "./vault/lockedCommands";
 import { VaultGate } from "./vault/VaultGate";
 
-interface Tab {
-  sessionId: string;
-  hostId: string;
-  title: string;
-  kind: "terminal" | "local" | "sftp";
-  connected: boolean;
-  /** Named tmux session on the host (persistence + restore + reconnect). */
-  muxName?: string;
-  color?: string | null;
-  remotePath?: string;
-  localPath?: string;
-  /** Last OSC 7 working directory, when reported. */
-  cwd?: string;
-  /** Last OSC 133;G git branch, when reported. */
-  gitBranch?: string;
-  /** Vault project id when this tab was opened from a project. */
-  projectId?: string;
-  /** `off` | `active` | `unavailable` — SSH agent forwarding for this session. */
-  agentForward?: string;
-  agentForwardHint?: string;
+/** A session that has been opened, with what it takes to show it. */
+interface Opened extends OpenedSession {
+  /** The native engine draws it. */
+  native: boolean;
+  /** tmux or zellij stands between the terminal and the shell. */
+  multiplexed: boolean;
+  /** The size it was opened with, in cells. */
+  size: { cols: number; rows: number };
+  /** What is left to do for a project once its terminal is there. */
+  launch?: ProjectLaunch;
+}
+
+interface ProjectLaunch {
+  project: ProjectSummaryDto;
+  agent: ReturnType<typeof resolveAgentForLaunch>["agent"];
+  migratedFrom?: string;
+  probe?: ToolsProbeDto;
+  muxOnHost: boolean;
+}
+
+const LOCAL_COLOR = "#8B8B8B";
+
+/** Where the command of the menu goes, if it is one that goes to a pane. */
+function paneDirectionOf(commandId: string): PaneDirection | undefined {
+  const [, way] = /^view\.pane_(left|right|up|down)$/.exec(commandId) ?? [];
+  return way as PaneDirection | undefined;
+}
+
+/** How long "Load missed output" is offered, counted while the terminal is seen. */
+const MISSED_OFFER_MS = 5 * 60_000;
+/** And one that only says what has happened. */
+const NEW_SHELL_NOTICE_MS = 12_000;
+
+/** An agent that is missing is over before that, and one that starts is not. */
+const AGENT_STARTS_MS = 3_000;
+
+/**
+ * A tmux session of its own for a new terminal on a host: the shell lives
+ * there, outlasts the connection and the app, and is found again by this name.
+ */
+function newMuxName(): string {
+  return `tethra-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/** What runs in a pane that is to be closed. Its host may also say that it keeps nothing. */
+function lookBeforeClosing(pane: Pane): Seen | Promise<Seen> {
+  const seen = lookInto(pane);
+  if (seen instanceof Promise) {
+    return seen.then((known) => {
+      if (!known.outlivesTab && pane.muxName) forgetKnown(pane.muxName);
+      return known;
+    });
+  }
+  return seen;
+}
+
+/** A shortcut with Command and Shift, as this system writes it. */
+function keysOf(key: string): string {
+  return detectChromeStyle() === "mac" ? `⇧⌘${key}` : `Ctrl+Shift+${key}`;
+}
+
+/** `record` without `key`: itself when that is not in it. */
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const rest = { ...record };
+  delete rest[key];
+  return rest;
 }
 
 /** Dedupe paste when macOS fires both keydown and Edit→Paste. */
 let lastTerminalPasteAt = 0;
 
 const transcriptDecoder = new TextDecoder();
+
+// Once for this window, before its first terminal.
+wireNativeEngine();
 
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<VaultStatusDto>();
@@ -218,6 +375,9 @@ export default function App(): React.JSX.Element {
 
     let unlistenStatus: (() => void) | undefined;
     let unlistenLocked: (() => void) | undefined;
+    // From now on, also while there is no workspace yet: a tab may be on its
+    // way to this window.
+    openTransferInbox();
     onVaultStatus(setStatus).then((fn) => {
       unlistenStatus = fn;
     });
@@ -243,6 +403,19 @@ export default function App(): React.JSX.Element {
     }
   }, [status?.unlocked]);
 
+  // The vault's idle lock counts from the last key press, click, scroll or
+  // paste in any window, typing in a terminal included.
+  useEffect(() => {
+    const stop = startActivityHeartbeat(window);
+    const drags = onOsFileDrag(({ type }) => {
+      if (type !== "leave") personActed();
+    });
+    return () => {
+      stop();
+      void drags.then((end) => end()).catch(() => undefined);
+    };
+  }, []);
+
   if (bootError) {
     return (
       <Splash title="Unable to open vault" kicker="Error">
@@ -264,9 +437,9 @@ export default function App(): React.JSX.Element {
       <div className="relative size-full">
         <Workspace status={status} onStatus={setStatus} />
         {!status.unlocked && (
-          <div className="absolute inset-0 z-50">
+          <LockScreen>
             <VaultGate status={status} onUnlocked={setStatus} />
-          </div>
+          </LockScreen>
         )}
       </div>
     </TooltipProvider>
@@ -307,7 +480,13 @@ function Workspace({
   onStatus: (status: VaultStatusDto) => void;
 }): React.JSX.Element {
   const [hosts, setHosts] = useState<HostSummaryDto[]>([]);
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
+  /** This computer's home directory, once it has been asked for. */
+  const localHomes = useRef<string[]>([]);
   const [projects, setProjects] = useState<ProjectSummaryDto[]>([]);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   // Session restore must not race the vault lists: a project tab restored
   // before `projects` arrived came back as a bare host shell.
   const [hostsLoaded, setHostsLoaded] = useState(false);
@@ -328,27 +507,115 @@ function Workspace({
   const ptyToRunning = useRef(new Map<string, string>());
   const runningSessionsRef = useRef(runningSessions);
   runningSessionsRef.current = runningSessions;
-  const [tabs, setTabs] = useState<Tab[]>([]);
+  /**
+   * The tabs, and the sessions behind them. Read `store.getState()` in
+   * anything that runs later than the render it was made in.
+   */
+  const ports = useRef<WorkspacePorts<Opened>>(undefined);
+  const [store] = useState(
+    () =>
+      new WorkspaceStore<Opened>({
+        open: (pane) => ports.current!.open(pane),
+        show: (pane, opened) => ports.current!.show(pane, opened),
+        shown: (pane, opened) => ports.current!.shown(pane, opened),
+        forget: (pane) => ports.current!.forget(pane),
+        over: (pane) => ports.current!.over(pane),
+        close: (kind, sessionId) => ports.current!.close(kind, sessionId),
+        endShell: (pane, onlyIdle) => ports.current!.endShell(pane, onlyIdle),
+        shellOver: (pane) => ports.current!.shellOver?.(pane),
+        runs: seemsToRun,
+        hidden: (pane) => ports.current!.hidden?.(pane),
+      }),
+  );
+  const workspace = useSyncExternalStore(store.subscribe, store.getState);
+  /** Every open pane, in the order of the tabs. */
+  const tabs = useMemo(() => paneViews(workspace), [workspace]);
+  const activeTab = useMemo(() => {
+    const pane = focusedPane(workspace);
+    return pane && viewOf(pane);
+  }, [workspace]);
+  const activeId = activeTab?.id;
+  const frontTab = activeTabOf(workspace);
+  const zoomedId = frontTab?.zoomed;
   const [appMode, setAppMode] = useState<"launcher" | "workspace">("launcher");
-  const [activeId, setActiveId] = useState<string>();
-  const [layout, setLayout] = useState<LayoutNode | null>(null);
-  const [zoomedId, setZoomedId] = useState<string>();
+  /** Asks before a tab closes in which something runs. */
+  const [closeAsked, setCloseAsked] = useState<OpenQuestion>();
+  const hostNameOf = useRef<(pane: Pane) => string | undefined>(() => undefined);
+  const [closer] = useState(
+    () =>
+      new TabCloser({
+        store,
+        look: lookBeforeClosing,
+        pref: () => getPref("closeRunning"),
+        hostName: (pane) => hostNameOf.current(pane) ?? pane.title,
+        locked: () => lockedRef.current,
+        show: setCloseAsked,
+      }),
+  );
+  const closeAskedPlace = useRef<Place>({ visible: false, active: false });
+  const closeAskedSession = useRef<string>(undefined);
+  const [tabNote, setTabNote] = useState<TabNote>();
+  const [sessionsHost, setSessionsHost] = useState<HostSummaryDto>();
+  const knownSessions = useSyncExternalStore(subscribeKnown, knownSnapshot);
+  /** The host sessions that a tab of this window shows, or may show again. */
+  const shownSessions = useMemo(
+    () =>
+      new Set(
+        [...Object.values(workspace.panes), ...closedPanes(workspace)].flatMap(
+          (pane) => pane.muxName ?? [],
+        ),
+      ),
+    [workspace],
+  );
+  const keptByHost = useMemo(
+    () => countKnown(parseKnown(knownSessions), shownSessions),
+    [knownSessions, shownSessions],
+  );
   const [findSessionId, setFindSessionId] = useState<string>();
   const [tunnelActiveBySession, setTunnelActiveBySession] = useState<
-    Record<string, number>
+    Record<string, string[]>
   >({});
   const [narrow, setNarrow] = useState(() =>
     window.matchMedia("(max-width: 767px)").matches,
   );
-  const outputHandlers = useRef(new Map<string, (event: TerminalEvent) => void>());
+  /** Projects that left the vault: what their terminals showed is not kept. */
+  const goneProjects = useRef(new Set<string>());
+  /** The size each pane's terminal had while it was connected. */
+  const paneSizes = useRef(new Map<string, { cols: number; rows: number }>());
+  /** The sizes that the panes of an earlier run had. */
+  const notedSizes = useRef(new Map<string, { cols: number; rows: number }>());
+  // Terminals that have just reattached to a tmux session and do not know yet
+  // what their pane is doing.
+  const reattachSeeds = useRef(new Map<string, ReattachSeeding>());
+  /** Terminals that go on with a new connection. What it brings goes through here for as long as it lasts. */
+  const reconnects = useRef(new Map<string, Reconnecting>());
+  /** When each session's shell was first seen. Another one is younger than that. */
+  const shellsSince = useRef(new Map<string, number>());
+  /** Sessions whose terminal has not shown anything yet: it was made for a pane without a connection. */
+  const neverDrawn = useRef(new Set<string>());
+  /** Fulfilled once this window gets the events of terminals. */
+  const hearsTerminals = useRef<Promise<void>>(undefined);
+  /**
+   * Terminals that have come from another window, and what they showed there is
+   * still to come. The size that each has in this window by now.
+   */
+  const onTheirWay = useRef(new Map<string, { cols: number; rows: number } | undefined>());
+  /** Says which sessions are open in windows of another size as well. */
+  const [elsewhere] = useState(
+    () =>
+      new Elsewhere({
+        isLive: (sessionId) => isLive(sessionId),
+        inView: (sessionId) =>
+          !lockedRef.current && document.hasFocus() && currentPane()?.sessionId === sessionId,
+      }),
+  );
+  const [missedOutput, setMissedOutput] = useState<MissedOutput & { sessionId: string }>();
   const transcripts = useRef(new Map<string, string>());
   const lastExitCodes = useRef(new Map<string, number>());
-  const [connectingHostId, setConnectingHostId] = useState<string>();
   const [openingFilesHostId, setOpeningFilesHostId] = useState<string>();
-  const [openingProjectId, setOpeningProjectId] = useState<string>();
-  const [openingLocal, setOpeningLocal] = useState(false);
   const [error, setError] = useState<string>();
   const [prompt, setPrompt] = useState<HostKeyPrompt>();
+  const [hostKeyPrompts] = useState(() => new HostKeyPrompts(setPrompt));
   const [editor, setEditor] = useState<HostSummaryDto | "new">();
   const [hostDraft, setHostDraft] = useState<HostDraft>();
   const [projectEditor, setProjectEditor] = useState<
@@ -372,10 +639,9 @@ function Workspace({
   const [railHidden, setRailHidden] = useState(
     () => localStorage.getItem("tethra.railHidden") === "1",
   );
-  /** Reconnect attempt counts per dropped session. */
-  const reconnectAttempts = useRef(new Map<string, number>());
-  /** Live hosts list for callbacks outside React render. */
-  const hostsRef = useRef<HostSummaryDto[]>([]);
+  /** The sidebar of a narrow window lies over the content, on request. */
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerFrom = useRef<HTMLElement | null>(null);
   /** Home filter: overview, hosts-only, or projects-only. */
   const [launcherSection, setLauncherSection] = useState<
     "all" | "hosts" | "projects"
@@ -392,15 +658,25 @@ function Workspace({
   const [appVersion, setAppVersion] = useState<string>();
   const [paletteOpen, setPaletteOpen] = useState(false);
 
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
-  const activeIdRef = useRef(activeId);
-  activeIdRef.current = activeId;
-  const zoomedIdRef = useRef(zoomedId);
-  zoomedIdRef.current = zoomedId;
+  /** The pane the user works in, as it is now. */
+  function currentPane(): PaneView | undefined {
+    const pane = focusedPane(store.getState());
+    return pane && viewOf(pane);
+  }
+  /** Every open pane, as it is now. */
+  function currentPanes(): PaneView[] {
+    return paneViews(store.getState());
+  }
+  /** Whether what is typed now reaches somebody. */
+  function isLive(sessionId: string): boolean {
+    return paneOfSession(store.getState(), sessionId)?.status.s === "connected";
+  }
   const menuHandlerRef = useRef<(commandId: string) => void>(() => undefined);
+  const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  const paneKeyRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  const commandEcho = useRef(new CommandEcho());
+  const lockedRef = useRef(!status.unlocked);
+  lockedRef.current = !status.unlocked;
 
   useEffect(() => {
     void initNativeMetalSupport();
@@ -410,26 +686,28 @@ function Workspace({
   }, []);
 
   useEffect(() => {
-    listHosts()
-      .then(setHosts)
-      .catch((reason: unknown) => setError(String(reason)))
-      .finally(() => setHostsLoaded(true));
-    listProjects()
-      .then(setProjects)
-      .catch((reason: unknown) => setError(String(reason)))
-      .finally(() => setProjectsLoaded(true));
     listAgents()
       .then(setAgents)
       .catch((reason: unknown) => setError(String(reason)));
+    // Without it a path is written out.
+    localHome().then(
+      (home) => (localHomes.current[0] = home),
+      () => undefined,
+    );
     void refreshRunningSessions().catch((reason: unknown) =>
       setError(String(reason)),
     );
-    let unlistenPrompt: (() => void) | undefined;
-    let unlistenSync: (() => void) | undefined;
-    onHostKeyPrompt(setPrompt).then((fn) => {
-      unlistenPrompt = fn;
-    });
-    onSyncCompleted(() => {
+    let cancelled = false;
+    const unlisten: (() => void)[] = [];
+    const keep = (fn: () => void): void => {
+      if (cancelled) fn();
+      else unlisten.push(fn);
+    };
+    void onHostKeyPrompt(hostKeyPrompts.ask).then(keep);
+    void onHostKeyPromptOver((promptId) =>
+      hostKeyPrompts.over(promptId, performance.now()),
+    ).then(keep);
+    void onSyncCompleted(() => {
       void listHosts()
         .then(setHosts)
         .catch((reason: unknown) => setError(String(reason)));
@@ -439,20 +717,18 @@ function Workspace({
       void refreshRunningSessions().catch((reason: unknown) =>
         setError(String(reason)),
       );
-    }).then((fn) => {
-      unlistenSync = fn;
-    });
+    }).then(keep);
     return () => {
-      unlistenPrompt?.();
-      unlistenSync?.();
+      cancelled = true;
+      for (const stop of unlisten) stop();
     };
   }, []);
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void onTerminalEvent((sessionId, event) => {
-      outputHandlers.current.get(sessionId)?.(event);
+    hearsTerminals.current = onTerminalEvent((sessionId, event) => {
+      store.events.deliver(sessionId, event);
     }).then((fn) => {
       if (cancelled) {
         fn();
@@ -464,22 +740,13 @@ function Workspace({
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [store]);
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void onTunnelChanged((status) => {
-      void tunnelList(status.sessionId)
-        .then((list) => {
-          if (cancelled) return;
-          const active = list.filter((t) => t.state === "active").length;
-          setTunnelActiveBySession((current) => ({
-            ...current,
-            [status.sessionId]: active,
-          }));
-        })
-        .catch(() => undefined);
+      void showTunnels(status.sessionId);
     }).then((fn) => {
       if (cancelled) {
         fn();
@@ -509,10 +776,35 @@ function Workspace({
 
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 767px)");
-    const onChange = () => setNarrow(mq.matches);
+    const onChange = () => {
+      setNarrow(mq.matches);
+      setDrawerOpen(false);
+    };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
+
+  // A list that did not come is not an empty one: the tabs would find nothing
+  // in it that they belong to, and the note of them would be gone.
+  useEffect(() => {
+    if (!status.unlocked) return;
+    const failed = (reason: unknown): void => {
+      if (!refusedByLock(reason)) setError(String(reason));
+    };
+    if (!hostsLoaded) {
+      listHosts().then((list) => {
+        setHosts(list);
+        setHostsLoaded(true);
+      }, failed);
+    }
+    if (!projectsLoaded) {
+      listProjects().then((list) => {
+        setProjects(list);
+        setProjectsLoaded(true);
+      }, failed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.unlocked]);
 
   useEffect(() => {
     if (!status.unlocked) return;
@@ -548,45 +840,80 @@ function Workspace({
     };
   }, [status.unlocked]);
 
+  /** Terminals on hosts that showed their newest rows when the vault was locked. */
+  const atBottomAtLock = useRef(new Set<string>());
+  /** Sizes that a shell behind the lock screen could not be told. */
+  const sizesAtLock = useRef(new Map<string, { cols: number; rows: number }>());
+
+  // The tabs hear of it at once, and not with the next render: the backend ends
+  // the connections right after it has said so, and those ends are no news.
   useEffect(() => {
+    const tell = (locked: boolean): void => {
+      noteVaultLocked(locked);
+      store.dispatch({ t: locked ? "lock" : "unlock" });
+    };
+    const listening = [
+      onVaultLocked(() => tell(true)),
+      onVaultStatus(({ unlocked }) => tell(!unlocked)),
+    ];
+    return () => {
+      for (const one of listening) void one.then((stop) => stop()).catch(() => undefined);
+    };
+  }, [store]);
+
+  const tabAtLock = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    noteVaultLocked(!status.unlocked);
     if (!status.unlocked) {
-      const closing = tabsRef.current.filter(
-        (tab) => tab.kind === "terminal" || tab.kind === "local",
-      );
-      void (async () => {
-        for (const tab of closing) {
-          if (tab.projectId) {
-            await persistProjectScrollback(tab.sessionId, tab.projectId);
-          }
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-        }
-      })();
-      setLayout(null);
-      setZoomedId(undefined);
+      tabAtLock.current = appMode === "workspace" ? store.getState().active : undefined;
+      // Every tab stays. Shells on this computer live on behind the lock
+      // screen, and those on hosts are waited for until the unlock.
+      store.dispatch({ t: "lock" });
       setAppMode("launcher");
-      setTabs((current) => {
-        const local = current.filter((tab) => tab.kind === "local");
-        setActiveId((active) =>
-          local.some((tab) => tab.sessionId === active)
-            ? active
-            : local[0]?.sessionId,
-        );
-        return local;
-      });
-      setPrompt(undefined);
+      hostKeyPrompts.clear();
+      closer.cancel();
+      setSessionsHost(undefined);
+      setMissedOutput(undefined);
+      setTabNote(undefined);
       setEditor(undefined);
       setImportOpen(false);
       setPendingDelete(undefined);
       setPaletteOpen(false);
       setSettingsOpen(false);
+      setDrawerOpen(false);
     } else {
-      void vaultSetIdleLockSecs(getIdleLockSecs()).catch(() => undefined);
-      if (getLandingPref() === "workspace") {
-        setAppMode("workspace");
+      store.dispatch({ t: "unlock" });
+      for (const [sessionId, { cols, rows }] of sizesAtLock.current) {
+        if (isLive(sessionId)) void resizeTerminal(sessionId, cols, rows).catch(() => undefined);
       }
+      sizesAtLock.current.clear();
+      void vaultSetIdleLockSecs(getIdleLockSecs()).catch(() => undefined);
+      // Back to the tab the lock came down on, if it is still there.
+      const { active } = store.getState();
+      const back = active !== undefined && active === tabAtLock.current;
+      if (back || getLandingPref() === "workspace") setAppMode("workspace");
     }
-  }, [status.unlocked]);
+    // Only a change of the lock is of interest, whatever the mode is then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.unlocked, store, hostKeyPrompts, closer]);
+
+  // Without a tab there is nothing to see but the launcher. Sessions that
+  // hosts keep are not touched by that.
+  const hadTabs = useRef(false);
+  useEffect(() => {
+    if (tabs.length === 0 && hadTabs.current) goLauncher();
+    hadTabs.current = tabs.length > 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs.length === 0]);
+
+  // Waiting makes no sense any more once the network is there again.
+  useEffect(() => {
+    const onOnline = () => {
+      if (!lockedRef.current) store.dispatch({ t: "networkBack" });
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [store]);
 
   function handleRailNav(nav: RailNavId): void {
     setRailNav(nav);
@@ -616,160 +943,294 @@ function Workspace({
     }
   }
 
-  // --- Session restore across app restarts -------------------------------
-  // tmux keeps the remote side alive; persist which tabs were open so a
-  // relaunch reattaches them automatically after unlock.
-  const restoredTabs = useRef(false);
+  // --- The tabs of the last run, and of a page that is gone ----------------
+  /** `asked`: what is open in the backend is on its way. */
+  const tabsBegin = useRef<"not yet" | "asked" | "done">("not yet");
+  /** The run of the app that the notes of this window are from. Unset before its tabs are back. */
+  const [run, setRun] = useState<string>();
+  /** Windows that are gone, whose tabs are here now. */
+  const goneWindows = useRef<string[]>([]);
+
+  const note =
+    run !== undefined &&
+    workspaceRecord(workspace, run, {
+      directoryOf: actionCwd,
+      sizeOf: (paneId) => paneSizes.current.get(paneId) ?? notedSizes.current.get(paneId),
+    });
+  useEffect(() => {
+    if (!status.unlocked || !note) return;
+    writeRecord(currentWindowLabel(), note);
+    dropRecords(goneWindows.current.splice(0));
+  }, [note, status.unlocked]);
+
+  const shownHere =
+    run !== undefined &&
+    [...Object.values(workspace.panes), ...closedPanes(workspace)]
+      .flatMap((pane) => pane.sessionId ?? [])
+      .join(" ");
+  useEffect(() => {
+    if (shownHere === false) return;
+    void noteShownSessions(shownHere ? shownHere.split(" ") : []).catch(() => undefined);
+  }, [shownHere]);
 
   useEffect(() => {
-    if (!status.unlocked || !restoredTabs.current) return;
-    const entries = tabsRef.current
-      .filter((t) => t.kind === "terminal" || t.kind === "local")
-      .map((t) => ({
-        hostId: t.hostId,
-        muxName: t.muxName ?? null,
-        projectId: t.projectId ?? null,
-      }));
-    localStorage.setItem("tethra.openTabs", JSON.stringify(entries));
-  }, [tabs, status.unlocked]);
-
-  useEffect(() => {
-    if (restoredTabs.current) return;
+    if (tabsBegin.current !== "not yet") return;
     if (!status.unlocked || !hostsLoaded || !projectsLoaded) return;
-    if (tabsRef.current.length > 0) {
-      restoredTabs.current = true;
-      return;
-    }
-    restoredTabs.current = true;
-    type SavedTab = {
-      hostId: string;
-      muxName?: string | null;
-      projectId?: string | null;
-    };
-    let saved: SavedTab[] = [];
-    try {
-      saved = JSON.parse(
-        localStorage.getItem("tethra.openTabs") ?? "[]",
-      ) as SavedTab[];
-    } catch {
-      return;
-    }
-    if (saved.length === 0) return;
-    void (async () => {
-      for (const entry of saved) {
-        try {
-          if (entry.projectId) {
-            // Project tabs have no per-tab muxName — the project's own
-            // tmux session is the anchor. Relaunch reattaches (`-A`) and
-            // keeps the tab bound to the project (title, agent chrome,
-            // running-session dedupe) instead of opening a bare host shell.
-            const project = projects.find((p) => p.id === entry.projectId);
-            if (project) await openProject(project);
-          } else if (entry.hostId === "local") {
-            await openLocal();
-          } else {
-            const host = hosts.find((h) => h.id === entry.hostId);
-            if (host) {
-              await connect(host, {
-                forceNew: true,
-                muxName: entry.muxName ?? undefined,
-              });
-            }
-          }
-        } catch {
-          // Failures surface through the normal error state; keep restoring.
-        }
-      }
-    })();
+    tabsBegin.current = "asked";
+    void beginTabs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status.unlocked, hostsLoaded, projectsLoaded]);
 
-  function adoptTransfer(transfer: WorkspaceTransfer): void {
-    setTabs((current) => {
-      const byId = new Map(current.map((tab) => [tab.sessionId, tab]));
-      for (const tab of transfer.tabs) {
-        byId.set(tab.sessionId, tab);
+  /**
+   * The tabs that this window had. After a relaunch each asks for its session
+   * again. When only the page has begun anew, as after its process was ended
+   * for want of memory, the sessions are still open: each tab takes its own
+   * back, and what no tab has is closed as by closing its tab.
+   */
+  async function beginTabs(): Promise<void> {
+    const label = currentWindowLabel();
+    let open: OpenSessionsDto;
+    try {
+      open = await openSessions();
+    } catch (reason) {
+      if (lockedRef.current || refusedByLock(reason)) {
+        // After the unlock. This window may not have heard of the lock yet.
+        tabsBegin.current = "not yet";
+        return;
       }
-      return [...byId.values()];
-    });
-
-    if (transfer.layoutJson) {
-      try {
-        setLayout(JSON.parse(transfer.layoutJson) as LayoutNode);
-      } catch {
-        setLayout(null);
-      }
-    } else {
-      setLayout(null);
+      open = { run: "", windows: [label], sessions: [] };
     }
+    const restore = getPref("restoreWorkspace");
+    if (!restore) clearAllScrollback();
+    // An earlier version has stored what hosts had printed as well.
+    for (const { id, location } of projectsRef.current) {
+      if (location.kind === "remote") void clearScrollbackSnapshot(id);
+    }
+    const { records, gone } = readRecords(label, open.windows);
+    const { tabs, panes, active, taken, sizes, unclaimed } = revive(records, {
+      open,
+      hosts: hostsRef.current,
+      projects: projectsRef.current,
+      restore,
+      home: localHomes.current[0],
+      localColor: LOCAL_COLOR,
+      now: Date.now(),
+    });
+    for (const { id, kind } of leftOver(unclaimed, store.getState())) ports.current?.close(kind, id);
+    // Of use where a pane cannot be measured, such as one behind a zoomed pane.
+    // Elsewhere the window decides: it may have another size than it had.
+    for (const [paneId, size] of Object.entries(sizes)) notedSizes.current.set(paneId, size);
+    const drawAgain: (() => void)[] = [];
+    for (const { paneId, sessionId, native } of taken) {
+      const pane = panes.find(({ id }) => id === paneId);
+      if (!pane || pane.kind === "sftp") continue;
+      wireTerminal(paneId, sessionId, native);
+      beginHere(pane, sessionId);
+      if (native) continue;
+      const { cols, rows } = sizes[paneId] ?? readLastPtySize();
+      getTerminalInstance(sessionId)?.resize(cols, rows);
+      seedSoon(sessionId);
+      // Where it was: the shell says it again with its next prompt.
+      if (pane.startIn) showDirectory(sessionId, pane.startIn);
+      drawAgain.push(() => {
+        void redrawTerminal(sessionId, cols, rows)
+          .catch(() => undefined)
+          .then(() => {
+            // The pane may have got its place, and its size, in between.
+            const now = paneSizes.current.get(paneId);
+            if (now && (now.cols !== cols || now.rows !== rows) && isLive(sessionId)) {
+              tellSize(paneId, sessionId, now);
+            }
+          });
+      });
+    }
+    store.dispatch({ t: "adopt", tabs, panes, active });
+    for (const draw of drawAgain) draw();
+    // A host that has no tmux said so to the page that is gone.
+    const hostsOfTaken = panes.filter(({ kind, sessionId }) => kind === "terminal" && sessionId);
+    for (const hostId of new Set(hostsOfTaken.map((pane) => pane.hostId))) {
+      void askTools(hostId, []).catch(() => undefined);
+    }
+    if (tabs.length > 0 && !lockedRef.current) enterWorkspace();
+    goneWindows.current = gone;
+    tabsBegin.current = "done";
+    setRun(open.run);
+  }
 
-    if (transfer.activeId) setActiveId(transfer.activeId);
-    if (transfer.zoomedId) setZoomedId(transfer.zoomedId);
+  /** Say on which computer a session's shell runs, and as whom. */
+  function noteWhere(sessionId: string, hostId: string, local: boolean): void {
+    setSessionLocal(sessionId, local);
+    const user = hostsRef.current.find((host) => host.id === hostId)?.username ?? "";
+    setSessionHome(sessionId, local ? localHomes.current : homesOf(user));
+  }
 
-    for (const tab of transfer.tabs) {
-      if (tab.kind === "terminal" || tab.kind === "local") {
-        wireTerminal(tab.sessionId);
-        void attachOutput(
-          tab.sessionId,
-          tab.kind === "local" ? "Local shell closed." : "Connection closed.",
-          tab.projectId ? { restoreProjectId: tab.projectId } : undefined,
-        );
+  /** Say that the shell of a session runs in tmux, and in which session of it. */
+  function noteMux(sessionId: string, { muxName, projectId }: Pane): void {
+    setSessionMultiplexed(sessionId, true);
+    setSessionMux(sessionId, muxName ?? (projectId ? muxSessionName(projectId) : null));
+  }
+
+  /** A session that is open already comes to a terminal of this window. */
+  function beginHere(pane: Pane, sessionId: string): void {
+    noteWhere(sessionId, pane.hostId, pane.kind === "local");
+    if (pane.muxName || pane.projectId) noteMux(sessionId, pane);
+    shellsSince.current.set(sessionId, Date.now());
+    void attachOutput(sessionId);
+    void showTunnels(sessionId);
+  }
+
+  function adoptTransfer(transfer: WorkspaceTransfer): void {
+    const { tabs: moved, active, type } = transfer;
+    const panes = heldByLock(transfer);
+    for (const pane of panes) {
+      const { sessionId } = pane;
+      if (pane.kind === "sftp" || !sessionId) continue;
+      // Also one without a connection: it may get its session back here.
+      wireTerminal(pane.id, sessionId);
+      beginHere(pane, sessionId);
+      if (pane.status.s !== "connected") {
+        neverDrawn.current.add(sessionId);
+        continue;
       }
+      // First what it showed before, then what comes from now on.
+      store.events.hold(sessionId);
+      onTheirWay.current.set(sessionId, undefined);
+    }
+    store.dispatch({ t: "adopt", tabs: moved, panes, active });
+    // The new window is there for this tab. The main one shows what it showed.
+    if (type === "adopt" && !lockedRef.current) enterWorkspace();
+  }
+
+  /** The other window has written down what its terminals showed. It goes first. */
+  function showTransferred({ panes }: WorkspaceTransfer, texts: Record<string, TerminalText>): void {
+    for (const { id: paneId, sessionId } of panes) {
+      if (!sessionId) continue;
+      const terminal = getTerminalInstance(sessionId);
+      const { text, places, ...before } = texts[sessionId] ?? { text: "", places: [], ...readLastPtySize() };
+      let wanted = onTheirWay.current.get(sessionId);
+      if (!onTheirWay.current.has(sessionId)) {
+        // It has no connection. One that has come meanwhile has drawn already.
+        if (!terminal || !text || isLive(sessionId) || !neverDrawn.current.delete(sessionId)) continue;
+        wanted = { cols: terminal.cols, rows: terminal.rows };
+      }
+      const goOn = (): void => {
+        const size = onTheirWay.current.get(sessionId) ?? wanted ?? before;
+        const held = onTheirWay.current.delete(sessionId);
+        terminal?.resize(size.cols, size.rows);
+        if (!held) return;
+        // Only now its program hears of the size that it has in this window.
+        tellSize(paneId, sessionId, size);
+        seedSoon(sessionId);
+        store.events.handOver(sessionId);
+      };
+      if (!terminal) {
+        goOn();
+        continue;
+      }
+      if (text) {
+        // At the width it was written for, or its lines would break elsewhere.
+        terminal.resize(before.cols, before.rows);
+        if (onTheirWay.current.has(sessionId)) onTheirWay.current.set(sessionId, wanted);
+        writeTerminal(sessionId, new TextEncoder().encode(text));
+      }
+      terminal.write("", () => {
+        if (text) takePlaces(sessionId, places ?? []);
+        goOn();
+      });
     }
   }
 
   useEffect(() => {
-    const label = currentWindowLabel();
-    const bus = workspaceBus();
-
-    bus.onmessage = (event) => {
-      const transfer = event.data as WorkspaceTransfer;
-      if (transfer.fromLabel === label) return;
-      if (transfer.type === "adopt" && transfer.toLabel === label) {
-        adoptTransfer(transfer);
-      } else if (transfer.type === "reclaim" && isMainWindow()) {
-        adoptTransfer(transfer);
-      }
-    };
-
-    const pending = takePendingTransfer(label);
-    if (pending) adoptTransfer(pending);
-
+    let stop: (() => void) | undefined;
+    let over = false;
+    void hearsTerminals.current?.then(() => {
+      if (over) return;
+      stop = receiveTransfers({
+        take: adoptTransfer,
+        marked: ({ panes }) => {
+          for (const { sessionId } of panes) if (sessionId) store.events.dropHeld(sessionId);
+        },
+        content: showTransferred,
+      });
+    });
     return () => {
-      bus.close();
+      over = true;
+      stop?.();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A tab that has come back to the agent of a project goes by what that says.
+  useEffect(() => {
+    for (const { projectId, sessionId } of Object.values(workspace.panes)) {
+      if (!projectId || !sessionId || ptyToRunning.current.has(sessionId)) continue;
+      const running = runningSessions.find((session) => session.projectId === projectId);
+      if (running) ptyToRunning.current.set(sessionId, running.id);
+    }
+  }, [runningSessions, workspace.panes]);
+
+  /** Asks which tunnels of a session are up. */
+  async function showTunnels(sessionId: string): Promise<void> {
+    const list = await tunnelList(sessionId).catch(() => undefined);
+    if (!list) return;
+    const active = list.filter((t) => t.state === "active").map((t) => t.tunnelId);
+    setTunnelActiveBySession((current) => ({ ...current, [sessionId]: active }));
+  }
+
+  /** Gives tabs of this window to another one: how they are now, and what they show. */
+  function tabsToGive(pick: () => readonly TabState[]): TabSource {
+    let given: readonly Pane[] = [];
+    return {
+      tabs: () => {
+        const tabs = pick();
+        const { panes, active } = store.getState();
+        // The other window hears of a directory only with the next prompt.
+        given = tabs.flatMap((tab) =>
+          tabPaneIds(tab).map((id) => ({ ...panes[id], startIn: startsIn(panes[id], actionCwd) })),
+        );
+        return tabs.length > 0 ? { tabs, panes: given, active } : undefined;
+      },
+      content: () => {
+        const ids = given.flatMap((pane) => (pane.kind === "sftp" ? [] : (pane.sessionId ?? [])));
+        for (const id of ids) store.events.hold(id);
+        return terminalTexts(ids);
+      },
+    };
+  }
 
   useEffect(() => {
     if (isMainWindow()) return;
 
     let unlisten: (() => void) | undefined;
+    let closing = false;
 
     void onCurrentWebviewCloseRequested(async ({ preventDefault, destroy }) => {
       preventDefault();
+      // It takes a moment to hand the tabs over, and they go only once.
+      if (closing) return;
+      closing = true;
 
-      const currentTabs = tabsRef.current;
-      const currentLayout = layoutRef.current;
-      const bus = workspaceBus();
-      bus.postMessage({
-        type: "reclaim",
-        fromLabel: currentWindowLabel(),
-        tabs: currentTabs as WorkspaceTab[],
-        layoutJson: currentLayout ? JSON.stringify(currentLayout) : null,
-        activeId: activeIdRef.current,
-        zoomedId: zoomedIdRef.current,
-      } satisfies WorkspaceTransfer);
-      bus.close();
-
-      for (const tab of currentTabs) {
-        if (tab.kind === "terminal" || tab.kind === "local") {
-          if (tab.projectId) {
-            await persistProjectScrollback(tab.sessionId, tab.projectId);
-          }
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-        }
+      const { panes } = store.getState();
+      const given =
+        Object.keys(panes).length === 0 ||
+        (await sendTabs({ type: "reclaim" }, tabsToGive(() => store.getState().tabs), ADOPTED_LIMIT_MS));
+      // From here on its tabs are noted by the main window. If that did not
+      // answer, the note of this one brings them back with the next launch.
+      setRun(undefined);
+      if (given) dropRecords([currentWindowLabel()]);
+      for (const pane of Object.values(store.getState().panes)) {
+        if (!pane.sessionId) continue;
+        // One that has connected meanwhile is not known to the main window.
+        const late = panes[pane.id]?.sessionId !== pane.sessionId;
+        if (!given || late) ports.current?.close(pane.kind, pane.sessionId);
+        if (pane.kind === "sftp") continue;
+        disposeTerminal(pane.sessionId);
+        store.events.forget(pane.sessionId);
       }
+      // A closed tab cannot come back any more. What becomes of its shell has
+      // been decided; a question that is still open has decided nothing.
+      closer.cancel();
+      for (const { id } of store.getState().closed ?? []) store.dispatch({ t: "letGo", id });
 
       await destroy();
     }).then((fn) => {
@@ -781,16 +1242,14 @@ function Workspace({
     };
   }, []);
 
-  const activeTab = useMemo(
-    () => tabs.find((tab) => tab.sessionId === activeId),
-    [activeId, tabs],
-  );
-
-  useEffect(() => {
-    hostsRef.current = hosts;
-  }, [hosts]);
-
   function toggleRail(): void {
+    // What a narrow window shows for a moment is not the choice for a wide one.
+    if (narrow) {
+      const from = document.activeElement;
+      if (!drawerOpen) drawerFrom.current = from instanceof HTMLElement ? from : null;
+      setDrawerOpen(!drawerOpen);
+      return;
+    }
     // Warp-style: ⌘B / titlebar button fully shows or hides the sidebar.
     setRailHidden((value) => {
       localStorage.setItem("tethra.railHidden", value ? "0" : "1");
@@ -798,13 +1257,19 @@ function Workspace({
     });
   }
 
+  /**
+   * Starts to listen to a session. With a project, what its last terminal
+   * showed is written first, and the new output after it. With `inPlace` the
+   * terminal has what its last connection brought, and that decides when it
+   * gets what the new one brings.
+   */
   async function attachOutput(
     sessionId: string,
-    closedMessage: string,
-    options?: { restoreProjectId?: string },
+    projectId?: string,
+    inPlace?: (deliver: (event: TerminalEvent) => void) => Reconnecting,
   ): Promise<void> {
     const pending: TerminalEvent[] = [];
-    let ready = !options?.restoreProjectId;
+    let ready = !projectId;
 
     function applyPtyAttention(
       ptyId: string,
@@ -834,10 +1299,13 @@ function Workspace({
         }
         const session = runningSessionsRef.current.find((s) => s.id === runningId);
         if (merged.state !== current[runningId]?.state && merged.state !== "running") {
+          // What a program says is not for whoever is in front of the lock screen.
+          const locked = vaultIsLocked();
           void maybeNotifyAttention({
             state: merged.state,
-            title: session?.projectName ?? "Agent",
-            body: merged.message,
+            title: locked ? "Locked" : (session?.projectName ?? "Agent"),
+            body: locked ? "Activity in a terminal" : undefined,
+            message: merged.message,
             runningSessionId: runningId,
           });
         }
@@ -847,39 +1315,21 @@ function Workspace({
 
     const handle = (event: TerminalEvent) => {
       if (event.kind === "data") {
+        reattachSeeds.current.get(sessionId)?.noteOutput();
         const bytes = decodeBase64(event.data);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
-        if (event.dropped) {
-          writeTerminalMessage(
-            sessionId,
-            "\x1b[33mSome output was dropped because rendering fell behind.\x1b[0m",
-          );
-        }
       } else if (event.kind === "block") {
-        const exitRaw = event as {
-          exit_code?: number | null;
-          exitCode?: number | null;
-        };
-        const exitCode =
-          typeof exitRaw.exitCode === "number"
-            ? exitRaw.exitCode
-            : typeof exitRaw.exit_code === "number"
-              ? exitRaw.exit_code
-              : null;
-        if (event.phase === "commandEnd" || event.phase === "promptStart") {
-          recoverAtPromptBoundary(sessionId);
-        }
-        queueBlockPhase(sessionId, event.phase, exitCode);
-        // Flush only after preceding PTY writes for this session have landed.
-        // Immediate flush raced terminal.write and parked markers on output rows.
-        scheduleFlushBlockPhases(sessionId);
+        reattachSeeds.current.get(sessionId)?.noteShellMark();
+        const exitCode = event.exit_code;
+        deliverBlockEvent(sessionId, event);
         if (typeof exitCode === "number") {
           lastExitCodes.current.set(sessionId, exitCode);
         }
         if (event.phase === "commandEnd" && typeof exitCode === "number") {
           applyPtyAttention(sessionId, {
-            state: exitCode === 0 ? "done" : "failed",
+            // Who stops a command with Ctrl+C knows that it has ended.
+            state: exitCode === 0 || exitCode === 130 ? "done" : "failed",
             message: undefined,
           }, "exit");
         } else if (
@@ -888,19 +1338,27 @@ function Workspace({
         ) {
           applyPtyAttention(sessionId, { state: "running" }, "activity");
         }
+      } else if (event.kind === "cwd" || event.kind === "branch") {
+        deliverPlace(sessionId, event);
       } else if (event.kind === "attention") {
         // Waiting banner + desktop notify share this path. Ignore silence —
         // only BEL / OSC 9 / OSC 777 (sources bel|osc) arm waiting.
         if (event.source === "silence") {
           return;
         }
+        if (event.source === "bel") {
+          const runningId = ptyToRunning.current.get(sessionId);
+          const running = runningSessionsRef.current.find((s) => s.id === runningId);
+          if (running) watchPoll.current?.rang(running.hostId, running.muxSession);
+        }
         // A bare BEL is only agent attention when an agent is actually
-        // running here (project session, or a known agent CLI in the
-        // current block). Shell bells — tab-completion, ^G — must never
+        // running here (project session, an agent the app started, or a known
+        // agent CLI in the current block). Shell bells — tab-completion, ^G — must never
         // raise the "Waiting for you" banner on a plain terminal.
         if (
           event.source === "bel" &&
           !ptyToRunning.current.has(sessionId) &&
+          !getTuiState(sessionId)?.agentLaunched &&
           !sessionRunsAgentCommand(sessionId)
         ) {
           return;
@@ -914,59 +1372,35 @@ function Workspace({
           event.source,
         );
       } else if (event.kind === "closed") {
-        setTabs((current) =>
-          current.map((tab) =>
-            tab.sessionId === sessionId ? { ...tab, connected: false } : tab,
-          ),
-        );
-        writeTerminalMessage(sessionId, `\x1b[90m${closedMessage}\x1b[0m`);
-        // Auto-reconnect: a dropped connection (sleep, wifi change) on a
-        // named-mux tab reattaches to the same tmux session — up to 3 tries.
-        const droppedTab = tabsRef.current.find(
-          (t) => t.sessionId === sessionId,
-        );
-        if (
-          droppedTab?.kind === "terminal" &&
-          droppedTab.muxName &&
-          droppedTab.hostId !== "local"
-        ) {
-          const tries = reconnectAttempts.current.get(sessionId) ?? 0;
-          if (tries < 3) {
-            reconnectAttempts.current.set(sessionId, tries + 1);
-            const delay = 1500 * (tries + 1);
-            writeTerminalMessage(
-              sessionId,
-              `\x1b[90mreconnecting in ${Math.round(delay / 1000)}s…\x1b[0m`,
-            );
-            const hostId = droppedTab.hostId;
-            const muxName = droppedTab.muxName;
-            window.setTimeout(() => {
-              const still = tabsRef.current.find(
-                (t) => t.sessionId === sessionId,
-              );
-              if (!still || still.connected) return;
-              const hostEntry = hostsRef.current.find((h) => h.id === hostId);
-              if (!hostEntry) return;
-              // Replace the dead tab with a fresh attach to the same mux.
-              void closeTab(sessionId, { keepMux: true }).then(() =>
-                connect(hostEntry, { forceNew: true, muxName }),
-              );
-            }, delay);
-          }
-        }
+        reattachSeeds.current.get(sessionId)?.cancel();
+        // Where tmux keeps the session, what ran in it goes on.
+        if (event.end.kind === "exited" && !event.end.mux_alive) endTerminalBlocks(sessionId);
+        store.dispatch({
+          t: "ended",
+          sessionId,
+          at: Date.now(),
+          end: event.end,
+          closeOnExit: getPref("closeTabOnExit"),
+          left: shellWasLeft(sessionId),
+          typed: wasTypedIn(sessionId),
+        });
       }
     };
 
-    outputHandlers.current.set(sessionId, (event) => {
+    if (inPlace) reconnects.current.set(sessionId, inPlace(handle));
+    else reconnects.current.delete(sessionId);
+    store.events.listen(sessionId, (event) => {
       if (!ready) {
         pending.push(event);
         return;
       }
-      handle(event);
+      const reconnecting = reconnects.current.get(sessionId);
+      if (reconnecting) reconnecting.take(event);
+      else handle(event);
     });
 
-    if (options?.restoreProjectId) {
-      await restoreProjectScrollback(sessionId, options.restoreProjectId);
+    if (projectId) {
+      await restoreProjectScrollback(sessionId, projectId);
       ready = true;
       for (const event of pending) {
         handle(event);
@@ -1006,7 +1440,7 @@ function Workspace({
       return;
     }
     // Never append newline — user must press Enter to run.
-    injectShellText(activeTab.sessionId, command, { run: false });
+    insertToolCommand(activeTab.sessionId, command, false);
   }
 
   // Opening a PTY at the wrong size and resizing after attach forces a full
@@ -1054,32 +1488,28 @@ function Workspace({
     };
   }
 
-  function wireTerminal(sessionId: string, useNative = false): void {
+  function wireTerminal(paneId: string, sessionId: string, useNative = false): void {
     const callbacks = {
       onInput: (data: Uint8Array) => {
+        // Nobody is there to read it, and nobody may get it later either.
+        if (!isLive(sessionId)) return;
         void sendTerminalInput(sessionId, data).catch((reason: unknown) => {
-          writeTerminalMessage(sessionId, `Input error: ${String(reason)}`);
+          // Behind the lock screen only the terminal's own answers are taken.
+          if (!lockedRef.current) writeTerminalMessage(sessionId, `Input error: ${String(reason)}`);
         });
       },
       onResize: (cols: number, rows: number) => {
-        saveLastPtySize(cols, rows);
-        if (!useNative) {
-          void resizeTerminal(sessionId, cols, rows);
-        }
+        // The notice of a lost connection takes another height than what it
+        // stands for. The next session gets the size the last one had.
+        if (!isLive(sessionId)) return;
+        if (onTheirWay.current.has(sessionId)) onTheirWay.current.set(sessionId, { cols, rows });
+        else tellSize(paneId, sessionId, { cols, rows }, useNative);
       },
       onCwd: (cwd: string) => {
-        setTabs((current) =>
-          current.map((tab) =>
-            tab.sessionId === sessionId ? { ...tab, cwd } : tab,
-          ),
-        );
+        store.dispatch({ t: "noteSession", sessionId, facts: { cwd } });
       },
       onGitBranch: (gitBranch: string) => {
-        setTabs((current) =>
-          current.map((tab) =>
-            tab.sessionId === sessionId ? { ...tab, gitBranch } : tab,
-          ),
-        );
+        store.dispatch({ t: "noteSession", sessionId, facts: { gitBranch } });
       },
     };
     if (useNative) {
@@ -1088,26 +1518,28 @@ function Workspace({
       createTerminal(sessionId, callbacks);
     }
     setBlockRerunHandler(sessionId, (command) => {
-      injectShellText(sessionId, command, { run: false });
+      insertToolCommand(sessionId, command, false);
     });
   }
 
-  /**
-   * Focus a session in the tab bar. For a single leaf, always retarget the
-   * layout. Only keep an existing layout when it's a split that already
-   * contains the session (pane focus within a split).
-   */
-  function activateSession(sessionId: string): void {
-    setActiveId(sessionId);
-    setZoomedId((current) =>
-      current && current !== sessionId ? undefined : current,
-    );
-    setLayout((current) => {
-      if (current?.type === "split" && containsSession(current, sessionId)) {
-        return current;
-      }
-      return leaf(sessionId);
-    });
+  /** The terminal has another size, and the program in it is told. */
+  function tellSize(
+    paneId: string,
+    sessionId: string,
+    { cols, rows }: { cols: number; rows: number },
+    native = false,
+  ): void {
+    paneSizes.current.set(paneId, { cols, rows });
+    saveLastPtySize(cols, rows);
+    reconnects.current.get(sessionId)?.resized({ cols, rows });
+    if (native) return;
+    if (lockedRef.current) sizesAtLock.current.set(sessionId, { cols, rows });
+    else void resizeTerminal(sessionId, cols, rows).catch(() => undefined);
+  }
+
+  /** Brings a pane and its tab to the front. A split stays as it is. */
+  function activatePane(paneId: string): void {
+    store.dispatch({ t: "focusPane", id: paneId });
   }
 
   function enterWorkspace(): void {
@@ -1118,6 +1550,8 @@ function Workspace({
     setRailNav((nav) =>
       nav === "files" || nav === "tunnels" ? "hosts" : nav,
     );
+    // So does any other page that stands in their place.
+    setActiveSurface(null);
     setAppMode("workspace");
   }
 
@@ -1127,22 +1561,31 @@ function Workspace({
       openSurface(surface);
       return;
     }
-    const prefSections: SettingsSectionId[] = [
-      "general",
-      "appearance",
-      "terminal",
-      "shell",
-      "keyboard",
-      "advanced",
-    ];
-    setSettingsSection(
-      prefSections.includes(section as SettingsSectionId)
-        ? (section as SettingsSectionId)
-        : "general",
-    );
+    showSettings(settingsTarget(section).section);
+  }
+
+  function showSettings(section: SettingsSectionId): void {
+    setSettingsSection(section);
     setActiveSurface(null);
     setSettingsOpen(true);
   }
+
+  // Something in the app asked for a row of Settings while it was closed, a
+  // notice for example. The dialog goes to the row by itself once it is open.
+  useEffect(
+    () =>
+      onOpenSettings((target) => {
+        if (!status.unlocked) return false;
+        showSettings(target.section);
+      }),
+    [status.unlocked],
+  );
+
+  // The "Settings" button of a terminal's notice leads to the row it names.
+  useEffect(() => {
+    bindSettingsOpener((row) => void openSettingsAt(row));
+    return () => bindSettingsOpener(undefined);
+  }, []);
 
   function openSurface(surface: SurfaceId): void {
     setSettingsOpen(false);
@@ -1163,18 +1606,21 @@ function Workspace({
   function goLauncher(): void {
     setAppMode("launcher");
     setAssistOpen(false);
-    setZoomedId(undefined);
+    store.dispatch({ t: "unzoom" });
     if (!activeSurface) {
       setRailNav("hosts");
     }
   }
 
-  function pasteIntoTerminal(sessionId: string, text: string): void {
+  /** Comes back when the text is at the shell, or when it is not going there. */
+  async function pasteIntoTerminal(sessionId: string, text: string): Promise<void> {
+    if (!isLive(sessionId)) return;
     // Debounce: macOS may deliver both Edit→Paste and DOM paste / keydown.
     const now = Date.now();
     if (now - lastTerminalPasteAt < 80) return;
     lastTerminalPasteAt = now;
-    void pasteTerminalText(sessionId, text);
+    // A native terminal says itself why a paste did not go through.
+    await pasteTerminalText(sessionId, text).catch(() => undefined);
   }
 
   function isEditableField(el: Element | null): boolean {
@@ -1188,6 +1634,14 @@ function Workspace({
       el instanceof HTMLTextAreaElement ||
       el.isContentEditable
     );
+  }
+
+  /** Text selected in a dialog. Copy means that, not what the terminal behind has selected. */
+  function dialogSelection(): string {
+    const selection = window.getSelection();
+    const node = selection?.anchorNode;
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest('[role="dialog"]') ? (selection?.toString() ?? "") : "";
   }
 
   function setNativeInputValue(
@@ -1209,12 +1663,91 @@ function Workspace({
     el.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  /** The tabs fill the window: no launcher and no page in their place. */
+  const panesVisible =
+    appMode === "workspace" &&
+    activeSurface === null &&
+    railNav !== "tunnels" &&
+    railNav !== "files";
+
+  /** A dialog is in front of everything else. */
+  const pageDialogOpen =
+    paletteOpen ||
+    settingsOpen ||
+    aboutOpen ||
+    Boolean(prompt) ||
+    Boolean(closeAsked) ||
+    Boolean(sessionsHost) ||
+    Boolean(editor) ||
+    Boolean(projectEditor) ||
+    Boolean(pendingDelete) ||
+    Boolean(pendingDeleteProject) ||
+    importOpen;
+  const dialogOpen = drawerOpen || pageDialogOpen;
+
+  // A dialog that opens takes the drawer's place.
+  useEffect(() => {
+    if (pageDialogOpen) setDrawerOpen(false);
+  }, [pageDialogOpen]);
+
+  // When the drawer closes, the session on screen gets the keyboard; on the
+  // other pages it goes back to where it was before the drawer opened. A
+  // dialog that has just opened keeps it.
+  const drawerWasOpen = useRef(false);
+  useEffect(() => {
+    const closed = drawerWasOpen.current && !drawerOpen;
+    drawerWasOpen.current = drawerOpen;
+    if (!closed || pageDialogOpen || !status.unlocked) return;
+    const pane = appMode === "workspace" ? currentPane() : undefined;
+    if (pane && pane.kind !== "sftp") {
+      // Once the click or key is over, and not from a field that has opened
+      // meanwhile: Find and Assist take the keyboard for themselves.
+      setTimeout(() => {
+        if (!isEditableField(document.activeElement)) focusSessionInput(pane.sessionId);
+      }, 0);
+    } else if (drawerFrom.current?.isConnected) drawerFrom.current.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawerOpen]);
+
+  /**
+   * For a command that opens a field under the drawer. The drawer closes at
+   * once, not with the next rendering: as long as it is open it takes the
+   * keyboard back from a field that asks for it.
+   */
+  function leaveDrawer(): void {
+    if (drawerOpen) flushSync(() => setDrawerOpen(false));
+  }
+
+  /** Find, in the chosen blocks where some are chosen. A bar that is open for
+   * everything already is told by the second call. */
+  function showFind(sessionId: string): void {
+    setFindSessionId(sessionId);
+    openFind(sessionId);
+  }
+
+  /**
+   * The terminal that a command or a key acts on. Not one that a page or a
+   * dialog hides: what was pasted there, cleared or run, nobody would see. Nor
+   * one under the drawer, for whatever leaves that open (`staysOpen`).
+   */
+  function terminalInView(staysOpen: boolean): PaneView | undefined {
+    const pane = status.unlocked ? currentPane() : undefined;
+    if (!pane || pane.kind === "sftp") return undefined;
+    const hidden = !panesVisible || pageDialogOpen || (drawerOpen && staysOpen);
+    return hidden ? undefined : pane;
+  }
+
   function handleMenuCommand(commandId: string): void {
-    const active = tabsRef.current.find(
-      (tab) => tab.sessionId === activeIdRef.current,
-    );
-    const terminalActive =
-      active && (active.kind === "terminal" || active.kind === "local");
+    if (!status.unlocked && !worksWhileLocked(commandId)) return;
+    if (!staysInDrawer(commandId)) setDrawerOpen(false);
+    // Behind the lock screen no session is the one the user works in.
+    const active = status.unlocked ? currentPane() : undefined;
+    const terminal = terminalInView(staysInDrawer(commandId));
+    const beside = paneDirectionOf(commandId);
+    if (beside) {
+      if (terminal) goToPaneBeside(beside);
+      return;
+    }
 
     switch (commandId) {
       case "app.settings":
@@ -1237,15 +1770,10 @@ function Workspace({
           .catch((reason: unknown) => setError(String(reason)));
         break;
       case "file.new_terminal":
-        if (active && active.kind !== "sftp" && active.hostId !== "local") {
-          const host = hosts.find((h) => h.id === active.hostId);
-          if (host) void connect(host);
-        } else if (hosts[0]) {
-          void connect(hosts[0]);
-        }
+        openTabLikeActive();
         break;
       case "file.new_local":
-        void openLocal();
+        openLocal();
         break;
       case "file.new_window":
         openNewWindow();
@@ -1258,9 +1786,15 @@ function Workspace({
         setImportOpen(true);
         break;
       case "file.close_tab":
-        if (activeIdRef.current) void closeTab(activeIdRef.current);
+        // Only what can be seen: from the launcher, a settings page or a
+        // dialog it would end a shell nobody is looking at.
+        if (active && panesVisible && !dialogOpen) closePane(active.id);
+        break;
+      case "file.reopen_tab":
+        if (!dialogOpen) reopenClosed();
         break;
       case "edit.copy": {
+        if (active && promptEditorCommand(active.sessionId, "copy")) break;
         const el = document.activeElement;
         if (document.hasFocus() && isEditableField(el)) {
           let selected = "";
@@ -1283,16 +1817,21 @@ function Workspace({
           }
         }
         const domSelection = window.getSelection()?.toString() ?? "";
-        if (domSelection && !terminalActive) {
+        if (domSelection && (!terminal || dialogSelection())) {
           void writeClipboardText(domSelection);
           break;
         }
-        if (terminalActive && active) {
-          void copyTerminalSelection(active.sessionId);
+        if (terminal) {
+          const { sessionId } = terminal;
+          // What Cmd+C does, also when the menu takes the keys first.
+          if (hasChoice(sessionId) && !domSelection && !getTerminalSelectionForCopy(sessionId)) {
+            void copyChosen(sessionId, "copyBlock");
+          } else void copyTerminalSelection(sessionId);
         }
         break;
       }
       case "edit.paste": {
+        if (active && promptEditorCommand(active.sessionId, "paste")) break;
         const el = document.activeElement;
         if (document.hasFocus() && isEditableField(el)) {
           void readClipboardText().then((text) => {
@@ -1312,12 +1851,32 @@ function Workspace({
           });
           break;
         }
-        if (terminalActive && active) {
+        if (terminal) {
           void readClipboardText().then((text) => {
             if (!text) return;
-            pasteIntoTerminal(active.sessionId, text);
+            void pasteIntoTerminal(terminal.sessionId, text);
           });
         }
+        break;
+      }
+      case "edit.select_all": {
+        // In a field it means the text there, and so it does in the prompt box
+        // once something is typed.
+        const el = document.activeElement;
+        const field =
+          el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
+        if (document.hasFocus() && field && !field.closest(".xterm")) {
+          if (field.value || isEditableField(field)) {
+            field.select();
+            break;
+          }
+        }
+        const dialog = el?.closest('[role="dialog"], [role="alertdialog"]');
+        if (dialog) {
+          window.getSelection()?.selectAllChildren(dialog);
+          break;
+        }
+        if (terminal) selectAllInTerminal(terminal.sessionId);
         break;
       }
       case "view.toggle_sidebar":
@@ -1327,53 +1886,50 @@ function Workspace({
         goLauncher();
         break;
       case "view.split_right":
-        void splitPane("horizontal");
+        if (terminal) splitPane("horizontal");
         break;
       case "view.split_down":
-        void splitPane("vertical");
+        if (terminal) splitPane("vertical");
         break;
       case "view.zoom_pane":
         toggleZoom();
         break;
+      case "view.text_bigger":
+        zoomTerminal(1);
+        break;
+      case "view.text_smaller":
+        zoomTerminal(-1);
+        break;
+      case "view.text_actual_size":
+        zoomTerminal(0);
+        break;
       case "terminal.clear":
-        if (terminalActive && active) clearTerminal(active.sessionId);
+        if (terminal) clearTerminal(terminal.sessionId);
         break;
       case "terminal.find":
-        if (terminalActive && active) setFindSessionId(active.sessionId);
+        leaveDrawer();
+        if (terminal) showFind(terminal.sessionId);
         break;
       case "terminal.reset":
-        if (terminalActive && active) resetTerminal(active.sessionId);
+        if (terminal) resetTerminal(terminal.sessionId);
         break;
       case "terminal.assist":
-        if (terminalActive) setAssistOpen(true);
+        leaveDrawer();
+        if (terminal) setAssistOpen(true);
         break;
       case "terminal.rerun_last":
-        if (terminalActive && active) {
-          const cmd = lastBlockCommand(active.sessionId);
-          if (cmd) injectShellText(active.sessionId, cmd, { run: false });
-        }
+        if (terminal) void rerunLastBlock(terminal.sessionId);
         break;
       case "go.palette":
         setPaletteOpen(true);
         break;
-      case "go.next_tab": {
-        const list = tabsRef.current;
-        if (list.length === 0) break;
-        const idx = list.findIndex(
-          (tab) => tab.sessionId === activeIdRef.current,
-        );
-        const next = list[(idx + 1) % list.length];
-        if (next) selectTab(next.sessionId);
-        break;
-      }
+      case "go.next_tab":
       case "go.prev_tab": {
-        const list = tabsRef.current;
-        if (list.length === 0) break;
-        const idx = list.findIndex(
-          (tab) => tab.sessionId === activeIdRef.current,
-        );
-        const prev = list[(idx - 1 + list.length) % list.length];
-        if (prev) selectTab(prev.sessionId);
+        const { tabs: list, active: front } = store.getState();
+        const step = commandId === "go.next_tab" ? 1 : list.length - 1;
+        const index = Math.max(0, list.findIndex((tab) => tab.id === front));
+        const next = list[(index + step) % list.length];
+        if (next) selectPane(next.focus);
         break;
       }
       case "help.docs":
@@ -1402,24 +1958,31 @@ function Workspace({
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let gone = false;
     void onMenuCommand((commandId) => {
       // Multi-window safety: macOS broadcasts menu-command globally; only the
       // currently focused window (either WKWebView or a native Metal NSView
       // inside this window) should act on Copy/Paste, Close Tab, etc.
       if (!document.hasFocus() && !isNativeMetalFocusedInWindow()) return;
+      personActed();
+      if (!commandEcho.current.accept(commandId, "menu", performance.now())) return;
       menuHandlerRef.current(commandId);
     }).then((fn) => {
-      unlisten = fn;
+      // Too late to be undone below, and a command would be carried out twice.
+      if (gone) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
     bindNativeGlobalHandlers({
-      onFocus: (sessionId) => {
-        setActiveId(sessionId);
-      },
+      onFocus: (sessionId) => activateSession(sessionId),
       onAction: (sessionId, action) => {
+        if (lockedRef.current) return;
         switch (action.kind) {
           case "assist":
             activateSession(sessionId);
@@ -1430,31 +1993,25 @@ function Workspace({
             break;
           case "splitRight":
             activateSession(sessionId);
-            menuHandlerRef.current("view.split_right");
+            runMenuShortcut("view.split_right");
             break;
           case "splitDown":
             activateSession(sessionId);
-            menuHandlerRef.current("view.split_down");
+            runMenuShortcut("view.split_down");
             break;
           case "closeTab":
             activateSession(sessionId);
-            menuHandlerRef.current("file.close_tab");
+            runMenuShortcut("file.close_tab");
             break;
           case "zoomDelta":
-            setTerminalFontSize(getTerminalFontSize() + action.delta);
-            applyTerminalPrefs();
+            zoomTerminal(action.delta > 0 ? 1 : -1);
             break;
           case "zoomReset":
-            setTerminalFontSize(DEFAULTS.fontSize);
-            applyTerminalPrefs();
+            zoomTerminal(0);
             break;
           case "switchTab": {
-            const target = tabsRef.current[action.index];
-            if (target) {
-              activateSession(target.sessionId);
-              enterWorkspace();
-              if (target.kind !== "sftp") focusTerminal(target.sessionId);
-            }
+            const target = currentPanes()[action.index];
+            if (target) selectPane(target.id);
             break;
           }
           default:
@@ -1464,13 +2021,27 @@ function Workspace({
     });
   }, []);
 
-  function selectTab(sessionId: string): void {
-    activateSession(sessionId);
-    enterWorkspace();
-    const tab = tabs.find((item) => item.sessionId === sessionId);
-    if (tab && tab.kind !== "sftp") focusTerminal(sessionId);
+  /** As activatePane, for who knows only the session. */
+  function activateSession(sessionId: string): void {
+    const pane = paneOfSession(store.getState(), sessionId);
+    if (pane) activatePane(pane.id);
   }
 
+  /** Goes to a pane, wherever in the app the user is, and gives it the keys. */
+  function selectPane(paneId: string): void {
+    const pane = store.getState().panes[paneId];
+    if (!pane) return;
+    activatePane(paneId);
+    enterWorkspace();
+    setDrawerOpen(false);
+    if (pane.kind !== "sftp") focusTerminal(viewOf(pane).sessionId);
+  }
+
+  /** As selectPane, and a pane that has lost its session gets it back or a new one. */
+  function returnToPane(paneId: string): void {
+    selectPane(paneId);
+    store.dispatch({ t: "retryNow", id: paneId });
+  }
 
   const openHostIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1493,7 +2064,7 @@ function Workspace({
         return bT - aT;
       });
     if (related[0]) {
-      void openProject(related[0]);
+      openProject(related[0]);
       return;
     }
     setError(`No project on ${host.label} yet — create one to launch an agent.`);
@@ -1512,166 +2083,460 @@ function Workspace({
         host.port === draft.port,
     );
     if (match) {
-      void connect(match);
+      connect(match);
       return;
     }
     setHostDraft(draft);
     setEditor("new");
   }
 
-  async function connect(
+  /** Opens a tab for a pane; the store gets it its session. */
+  function openTab(pane: Omit<NewPane, "id">): void {
+    store.dispatch({
+      t: "openTab",
+      tabId: crypto.randomUUID(),
+      pane: { ...pane, id: crypto.randomUUID() },
+      at: Date.now(),
+    });
+    enterWorkspace();
+  }
+
+  function connect(
     host: HostSummaryDto,
     opts?: { forceNew?: boolean; muxName?: string },
-  ): Promise<void> {
+  ): void {
+    setError(undefined);
     // Focus an already-open terminal for this host unless the caller asks
     // for a new session (tab-strip +, modifier).
     if (!opts?.forceNew) {
-      const existing = tabsRef.current.find(
-        (tab) =>
-          tab.hostId === host.id &&
-          tab.kind === "terminal" &&
-          tab.connected,
+      const open = currentPanes().filter(
+        (pane) => pane.hostId === host.id && pane.kind === "terminal",
       );
+      const existing =
+        open.find((pane) => pane.connected) ?? open.find((pane) => !pane.projectId);
       if (existing) {
-        activateSession(existing.sessionId);
-        enterWorkspace();
-        focusTerminal(existing.sessionId);
+        returnToPane(existing.id);
         return;
       }
     }
+    openTab({
+      kind: "terminal",
+      hostId: host.id,
+      title: host.label,
+      color: host.color,
+      muxName: opts?.muxName ?? newMuxName(),
+      restored: opts?.muxName !== undefined,
+    });
+  }
 
+  function openLocal(): void {
     setError(undefined);
-    setConnectingHostId(host.id);
-    const t0 = performance.now();
-    // Optimistic pane: show workspace + connecting tab before SSH returns.
-    const pendingId = `pending-${crypto.randomUUID()}`;
-    // Stable per-tab tmux session: the shell lives on the host and survives
-    // app restarts; restore/reconnect reattach by this name.
-    const muxName =
-      opts?.muxName ?? `tethra-${crypto.randomUUID().slice(0, 8)}`;
-    setTabs((current) => [
-      ...current,
-      {
-        sessionId: pendingId,
-        hostId: host.id,
-        title: host.label,
-        kind: "terminal",
-        connected: false,
-        color: host.color,
-        muxName,
-      },
-    ]);
-    activateSession(pendingId);
-    enterWorkspace();
-    const tPaint = performance.now();
-    console.info(
-      `[tethra-open] ${host.label} optimistic paint ${(tPaint - t0).toFixed(0)}ms`,
-    );
+    const front = paneInFront();
+    openTab(shellLike(front?.kind === "local" ? front : undefined));
+  }
 
+  /** The pane in front, unless a page stands there. */
+  function paneInFront(): PaneView | undefined {
+    return panesVisible ? currentPane() : undefined;
+  }
+
+  /**
+   * Another tab of what is in front: a shell on the same machine. Where nothing
+   * is in front that is this one. A connection is only ever made to a host that
+   * the user is at.
+   */
+  function openTabLikeActive(): void {
+    setError(undefined);
+    openTab(shellLike(paneInFront()));
+  }
+
+  /** A shell of its own on the machine of `pane`, in its folder; without one, here. */
+  function shellLike(pane: PaneView | undefined): Omit<NewPane, "id" | "sessionId"> {
+    const startIn = pane && folderOf(pane);
+    if (!pane || pane.hostId === "local") {
+      return { kind: "local", hostId: "local", title: "Local", color: LOCAL_COLOR, startIn };
+    }
+    const host = hosts.find((entry) => entry.id === pane.hostId);
+    return {
+      kind: "terminal",
+      hostId: pane.hostId,
+      title: host?.label ?? pane.title,
+      color: host?.color ?? pane.color,
+      muxName: newMuxName(),
+      startIn,
+    };
+  }
+
+  /**
+   * The folder that another shell on the machine of `pane` starts in: that of
+   * its project, or the one its own shell has signed for. Nothing where the
+   * user wants the home folder.
+   */
+  function folderOf(pane: PaneView): string | undefined {
+    if (getPref("newTabFolder") === "home") return undefined;
+    if (pane.projectId) return projects.find(({ id }) => id === pane.projectId)?.location.path;
+    return siblingCwd(pane.sessionId) ?? pane.startIn;
+  }
+
+  async function openSession(pane: Pane): Promise<Opened> {
+    const t0 = performance.now();
+    let nativeOpts = await resolveNativeOpenOpts();
+    let native = nativeOpts.nativeEngine;
+    const size =
+      paneSizes.current.get(pane.id) ??
+      sizeForPane(pane.id, native) ??
+      notedSizes.current.get(pane.id) ??
+      readLastPtySize();
+    if (pane.kind === "sftp") {
+      const { sessionId } = await openSftp(pane.hostId);
+      return { sessionId, native: false, multiplexed: false, size };
+    }
+    if (pane.projectId) {
+      return (
+        (await reattachProject(pane, size, nativeOpts)) ??
+        openProjectSession(pane, size, nativeOpts)
+      );
+    }
+    if (pane.kind === "local") {
+      const sessionId = await openLocalTerminal(size.cols, size.rows, pane.startIn, nativeOpts);
+      noteWhere(sessionId, pane.hostId, true);
+      return { sessionId, native, multiplexed: false, size };
+    }
+    // A pane whose connection was lost asks for the session it shows, and for
+    // the engine that draws it.
+    const last = pane.everConnected ? pane.sessionId : undefined;
+    if (last && pane.muxName) {
+      native = isNativeMetalSession(last);
+      nativeOpts = { nativeEngine: native, nativeConfig: nativeOpts.nativeConfig };
+      if (native) nativeOpts.nativeConfig ??= currentNativeTerminalConfig();
+    }
+    const opened =
+      pane.muxName && (last || pane.restored)
+        ? await reopenTerminal(last, pane.hostId, size, pane.muxName, {
+            ...nativeOpts,
+            historyRows: historyWanted(last),
+            former: pane.client,
+          })
+        : await openTerminal(
+            pane.hostId,
+            size.cols,
+            size.rows,
+            pane.muxName,
+            nativeOpts,
+            pane.startIn,
+          );
+    noteWhere(opened.sessionId, pane.hostId, false);
+    console.info(
+      `[tethra-open] ${pane.title} open_terminal ${(performance.now() - t0).toFixed(0)}ms`,
+    );
+    return {
+      sessionId: opened.sessionId,
+      facts: {
+        agentForward: opened.agentForward,
+        agentForwardHint: opened.agentForwardHint ?? undefined,
+      },
+      native,
+      // tmux keeps bracketed paste on for this terminal, whatever its pane wants.
+      multiplexed: Boolean(pane.muxName),
+      size,
+    };
+  }
+
+  /**
+   * How many of the lines that a host keeps above the screen a terminal wants
+   * that comes to its session. One that has shown the session has them.
+   */
+  function historyWanted(last: string | undefined): number {
+    if (last !== undefined && !neverDrawn.current.has(last)) return 0;
+    return Math.min(getPref("scrollback"), getPref("restoreHistoryRows"), KEPT_ROWS_MAX);
+  }
+
+  /**
+   * Which client the terminal is at its host, for the note of this window: the
+   * app may be gone before the host is asked anything about the pane.
+   */
+  async function noteClient(sessionId: string): Promise<void> {
+    const client = await terminalClient(sessionId).catch(() => null);
+    if (client) store.dispatch({ t: "noteSession", sessionId, facts: { client } });
+  }
+
+  /** What a host says about a pane, and what follows from it for its tab. */
+  async function askPane(sessionId: string): Promise<PaneStateDto> {
+    const said = await muxPaneState(sessionId);
+    if (!isLive(sessionId)) return said;
+    elsewhere.heard(sessionId, said);
+    if (said.client) {
+      store.dispatch({ t: "noteSession", sessionId, facts: { client: said.client } });
+    }
+    return said;
+  }
+
+  /**
+   * The session that the agent of a project runs in, for a pane that has shown
+   * it, in this run or an earlier one, or that comes to one which is running. Nothing is typed for that. Undefined: there
+   * is none to go back to, and the agent has to be started.
+   */
+  async function reattachProject(
+    pane: Pane,
+    size: { cols: number; rows: number },
+    nativeOpts: { nativeEngine: boolean; nativeConfig?: NativeTerminalConfig },
+  ): Promise<Opened | undefined> {
+    const { sessionId: last, projectId } = pane;
+    if (!projectId || !survivesLoss(pane) || !(last || pane.restored)) return undefined;
+    const native = last ? isNativeMetalSession(last) : nativeOpts.nativeEngine;
     try {
-      const size = readLastPtySize();
-      const nativeOpts = await resolveNativeOpenOpts();
-      const opened = await openTerminal(
-        host.id,
-        size.cols,
-        size.rows,
-        muxName,
-        nativeOpts,
-      );
-      const tOpen = performance.now();
-      console.info(
-        `[tethra-open] ${host.label} open_terminal ${(tOpen - t0).toFixed(0)}ms (ssh=${(tOpen - tPaint).toFixed(0)}ms)`,
-      );
-      const sessionId = opened.sessionId;
-      wireTerminal(sessionId, nativeOpts.nativeEngine);
-      void attachOutput(sessionId, "Connection closed.");
-      const connectedAt = new Date().toISOString();
-      setHosts((current) =>
-        current.map((entry) =>
-          entry.id === host.id
-            ? { ...entry, lastConnectedAt: connectedAt }
-            : entry,
-        ),
-      );
-      setTabs((current) =>
-        current.map((tab) =>
-          tab.sessionId === pendingId
-            ? {
-                sessionId,
-                hostId: host.id,
-                title: host.label,
-                kind: "terminal" as const,
-                connected: true,
-                muxName,
-                color: host.color,
-                agentForward: opened.agentForward,
-                agentForwardHint: opened.agentForwardHint ?? undefined,
-              }
-            : tab,
-        ),
-      );
-      activateSession(sessionId);
-      // Reattach (restore/reconnect): only nudge a fresh prompt when Warp block
-      // chrome is enabled — never send an unsolicited Enter into a live coding
-      // agent or half-typed command.
-      if (opts?.muxName && getTerminalBlocksUi()) {
-        window.setTimeout(() => {
-          void sendTerminalInput(sessionId, new Uint8Array([0x0d]), {
-            force: true,
-          }).catch(() => undefined);
-        }, 600);
-      }
-      // Probes stay off the critical path.
-      void maybeShowToolsHint(sessionId, host.id, []);
-      console.info(
-        `[tethra-open] ${host.label} ready ${(performance.now() - t0).toFixed(0)}ms`,
-      );
+      const opened = await attachTerminal(last, pane.hostId, size, muxSessionName(projectId), {
+        nativeEngine: native,
+        nativeConfig: native
+          ? (nativeOpts.nativeConfig ?? currentNativeTerminalConfig())
+          : undefined,
+        historyRows: historyWanted(last),
+        former: pane.client,
+      });
+      noteWhere(opened.sessionId, pane.hostId, false);
+      return {
+        sessionId: opened.sessionId,
+        facts: {
+          agentForward: opened.agentForward,
+          agentForwardHint: opened.agentForwardHint ?? undefined,
+        },
+        native,
+        multiplexed: true,
+        size,
+      };
     } catch (reason) {
-      setTabs((current) => current.filter((tab) => tab.sessionId !== pendingId));
-      setError(String(reason));
-      console.warn(
-        `[tethra-open] ${host.label} failed after ${(performance.now() - t0).toFixed(0)}ms`,
-        reason,
-      );
-    } finally {
-      setConnectingHostId(undefined);
+      // It has ended. Only somebody who asks for it gets another one.
+      const asked = pane.status.s === "connecting" && pane.status.attempt === 0;
+      if (asked && sessionIsGone(reason)) return undefined;
+      throw reason;
     }
   }
 
-  async function openLocal(): Promise<void> {
-    setError(undefined);
-    setOpeningLocal(true);
-    try {
-      const size = readLastPtySize();
-      const nativeOpts = await resolveNativeOpenOpts();
-      const sessionId = await openLocalTerminal(
-        size.cols,
-        size.rows,
-        undefined,
-        nativeOpts,
-      );
-      wireTerminal(sessionId, nativeOpts.nativeEngine);
-      void attachOutput(sessionId, "Local shell closed.");
-      setTabs((current) => [
-        ...current,
-        {
-          sessionId,
-          hostId: "local",
-          title: "Local",
-          kind: "local",
-          connected: true,
-          color: "#8B8B8B",
-        },
-      ]);
-      activateSession(sessionId);
-      enterWorkspace();
-
-      void maybeShowToolsHint(sessionId, undefined, []);
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setOpeningLocal(false);
+  function showSession(pane: Pane, opened: Opened): void {
+    if (pane.kind === "sftp") return;
+    const { sessionId, size } = opened;
+    const kept = sessionId === pane.sessionId;
+    // It came from another window without a connection: there is nothing on it.
+    const blank = neverDrawn.current.delete(sessionId);
+    // A program that waited for the user may have ended, and nobody was there
+    // to hear it.
+    const noLongerWaits = (): void => setPtyAttention((current) => without(current, sessionId));
+    if (!kept) {
+      wireTerminal(pane.id, sessionId, opened.native);
+      shellsSince.current.set(sessionId, Date.now());
     }
+    // What it prints is drawn for this size. A pane that is not on the page,
+    // behind a zoomed one for instance, is not measured before it is seen.
+    getTerminalInstance(sessionId)?.resize(size.cols, size.rows);
+    paneSizes.current.set(pane.id, size);
+    if (opened.multiplexed) noteMux(sessionId, pane);
+    if (kept && !opened.native && !blank) {
+      void attachOutput(sessionId, undefined, (deliver) =>
+        reconnectInPlace(sessionId, {
+          shellSince: shellsSince.current.get(sessionId) ?? Date.now(),
+          size,
+          atBottom: atBottomAtLock.current.delete(sessionId),
+          deliver,
+          isLive: () => isLive(sessionId),
+          query: askPane,
+          onNewShell: (inView) => {
+            shellsSince.current.set(sessionId, Date.now());
+            if (!inView) sayNewShell(sessionId);
+          },
+          onChanged: noLongerWaits,
+          onMissed: (missed) => offerMissedOutput(sessionId, missed),
+        }),
+      );
+      return;
+    }
+    if (kept) noLongerWaits();
+    // The native engine keeps its history by itself, under the same id, and
+    // compares the screen that tmux draws with the one it shows: see
+    // crates/terminal-metal/src/reconnect.rs.
+    if ((pane.muxName || pane.keepsSession) && (pane.restored || pane.everConnected)) {
+      // Reattach (restore/reconnect): tmux redraws the screen and replays no
+      // shell mark, so the host is asked what the pane is doing. Nothing is
+      // typed into the pane to find out: a key would run a half-typed
+      // command or answer the question a program is asking.
+      seedSoon(sessionId);
+    }
+    // What a host has printed is not stored here: it comes from the host.
+    void attachOutput(sessionId, pane.kind === "local" ? pane.projectId : undefined);
+  }
+
+  /** Asks what runs in a terminal that has come to a session, once its screen is drawn. */
+  function seedSoon(sessionId: string): void {
+    if (!getTerminalBlocksUi()) return;
+    const seeding = seedAfterReattach(sessionId, {
+      isLive: () => store.events.knows(sessionId),
+      query: askPane,
+      onSettled: () => reattachSeeds.current.delete(sessionId),
+    });
+    reattachSeeds.current.set(sessionId, seeding);
+  }
+
+  /** Says what its divider says, where tmux has drawn a new screen over that. */
+  function sayNewShell(sessionId: string): void {
+    pushNotice({
+      sessionId,
+      key: "new-shell",
+      tone: "info",
+      text: "The session was gone from the host. This is a new shell. The earlier output is above.",
+      ttlMs: NEW_SHELL_NOTICE_MS,
+    });
+  }
+
+  /** Says above the terminal what its divider says, and offers to make up for it. */
+  function offerMissedOutput(sessionId: string, missed: MissedOutput): void {
+    pushNotice({
+      sessionId,
+      key: "missed-output",
+      tone: "info",
+      text: "Output may be missing from the time without a connection.",
+      action: {
+        label: "Load missed output",
+        run: () => setMissedOutput({ sessionId, ...missed }),
+      },
+      ttlMs: MISSED_OFFER_MS,
+    });
+  }
+
+  function sessionShown(pane: Pane, opened: Opened): void {
+    // From now on the host has it, also when this app is gone.
+    if (endsWithTab(pane) && pane.muxName) noteKnown(pane.hostId, pane.muxName);
+    const connectedAt = new Date().toISOString();
+    setHosts((current) =>
+      current.map((entry) =>
+        entry.id === pane.hostId ? { ...entry, lastConnectedAt: connectedAt } : entry,
+      ),
+    );
+    if (pane.kind === "terminal") void noteClient(opened.sessionId);
+    const hears = [reattachSeeds, reconnects].some((asks) => asks.current.has(opened.sessionId));
+    if (pane.muxName && pane.restored && !hears) void askPane(opened.sessionId).catch(() => undefined);
+    if (opened.launch) {
+      void launchProject(opened.sessionId, pane, opened.launch);
+    } else if (pane.gen === 1 && isFirstOfTab(pane.id)) {
+      // Probes stay off the critical path. A split is on a machine that has
+      // been asked already.
+      void maybeShowToolsHint(
+        opened.sessionId,
+        pane.kind === "local" ? undefined : pane.hostId,
+        [],
+      );
+    }
+  }
+
+  /** Whether the pane is the one its tab was opened with. */
+  function isFirstOfTab(paneId: string): boolean {
+    const tab = tabOfPane(store.getState(), paneId);
+    return Boolean(tab && tabPaneIds(tab)[0] === paneId);
+  }
+
+  function forgetTunnels(sessionId: string): void {
+    setTunnelActiveBySession((current) => without(current, sessionId));
+  }
+
+  /** Forgets what this window knows of a session: the pane is gone, or has another one. */
+  function forgetSession(pane: Pane): void {
+    const { sessionId, projectId } = pane;
+    if (!sessionId) return;
+    if (!store.getState().panes[pane.id]) {
+      paneSizes.current.delete(pane.id);
+      notedSizes.current.delete(pane.id);
+    }
+    reattachSeeds.current.get(sessionId)?.cancel();
+    reconnects.current.get(sessionId)?.cancel();
+    reconnects.current.delete(sessionId);
+    elsewhere.forget(sessionId);
+    shellsSince.current.delete(sessionId);
+    neverDrawn.current.delete(sessionId);
+    sizesAtLock.current.delete(sessionId);
+    atBottomAtLock.current.delete(sessionId);
+    setMissedOutput((current) => (current?.sessionId === sessionId ? undefined : current));
+    transcripts.current.delete(sessionId);
+    lastExitCodes.current.delete(sessionId);
+    ptyToRunning.current.delete(sessionId);
+    forgetTunnels(sessionId);
+    setPtyAttention((current) => without(current, sessionId));
+    if (pane.kind === "sftp") return;
+    void (async () => {
+      if (pane.kind === "local" && projectId && !goneProjects.current.has(projectId)) {
+        await persistProjectScrollback(sessionId, projectId);
+      }
+      disposeTerminal(sessionId);
+    })();
+  }
+
+  ports.current = {
+    // The backend stops a host's tunnels with its last terminal.
+    over: ({ sessionId, status: { s } }) => {
+      if (!sessionId) return;
+      const view = getTerminalInstance(sessionId)?.buffer.active;
+      if (s === "paused" && view && view.viewportY === view.baseY) atBottomAtLock.current.add(sessionId);
+      forgetTunnels(sessionId);
+      elsewhere.forget(sessionId);
+      // A lock can come before the old screen has made room for the new one.
+      reconnects.current.get(sessionId)?.cancel();
+    },
+    open: openSession,
+    show: showSession,
+    shown: sessionShown,
+    forget: forgetSession,
+    // Drops this window's connection only. What the host keeps goes on.
+    close: (kind, sessionId) =>
+      void (kind === "sftp" ? closeSftp(sessionId) : closeTerminal(sessionId)).catch(
+        () => undefined,
+      ),
+    endShell: (pane, onlyIdle) => {
+      const { hostId, muxName } = pane;
+      if (!muxName) return;
+      const host = hostNameOf.current(pane) ?? displaySafe(pane.title, 60);
+      const end = onlyIdle
+        ? endIdleMuxSession(hostId, muxName).then((ended) => {
+            if (ended) forgetKnown(muxName);
+            else {
+              const text = `Session kept on ${host}. Something may still run in it.`;
+              setTabNote({ text, tone: "quiet" });
+            }
+          })
+        : endHostSession(hostId, muxName);
+      void end.catch((reason: unknown) =>
+        setTabNote({
+          text: `The session on ${host} could not be ended and may still run. ${displaySafe(String(reason), 200)}`,
+          tone: "danger",
+        }),
+      );
+    },
+    // The app may be gone before the tab cannot come back any more.
+    hidden: ({ kind, projectId, sessionId }) => {
+      if (kind === "local" && projectId && sessionId) void persistProjectScrollback(sessionId, projectId);
+    },
+    shellOver: (pane) => {
+      if (pane.muxName) forgetKnown(pane.muxName);
+      // The list of what runs on hosts would go on showing the project.
+      if (pane.kind === "terminal" && pane.projectId) void refreshRunningSessions().catch(() => undefined);
+    },
+  };
+  hostNameOf.current = (pane) =>
+    pane.kind === "local"
+      ? undefined
+      : displaySafe(hosts.find((host) => host.id === pane.hostId)?.label ?? pane.title, 60);
+
+  /** Ends a session that a host keeps. It stays known until that has worked. */
+  async function endHostSession(hostId: string, name: string): Promise<void> {
+    await killMuxSession(hostId, name);
+    forgetKnown(name);
+  }
+
+  /** What a host has. Whether it has tmux is remembered. */
+  async function askTools(
+    hostId: string | undefined,
+    agentCommands: string[],
+  ): Promise<ToolsProbeDto> {
+    const probe = await probeHostTools(hostId, agentCommands);
+    // An answer that was cut short names no system either.
+    if (hostId !== undefined && probe.uname) noteTmux(hostId, probe.hasTmux);
+    return probe;
   }
 
   async function maybeShowToolsHint(
@@ -1680,7 +2545,7 @@ function Workspace({
     agentCommands: string[],
   ): Promise<void> {
     try {
-      const probe = await probeHostTools(hostId, agentCommands);
+      const probe = await askTools(hostId, agentCommands);
       if (shouldShowToolsHint(probe)) {
         setMuxHint({ probe, sessionId });
       }
@@ -1694,157 +2559,185 @@ function Workspace({
     command: string,
     run: boolean,
   ): void {
+    if (!isLive(sessionId)) return;
     injectShellText(sessionId, command, { run });
   }
 
-  async function openProject(project: ProjectSummaryDto): Promise<void> {
+  function openProject(project: ProjectSummaryDto): void {
     setError(undefined);
-    setOpeningProjectId(project.id);
-    try {
-      const agents = await listAgents();
-      const { agent, migratedFrom } = resolveAgentForLaunch(
-        agents,
-        project.defaultAgent,
+    // Focus an already-open tab for this project.
+    const existing = currentPanes().find((pane) => pane.projectId === project.id);
+    if (existing) {
+      returnToPane(existing.id);
+      return;
+    }
+    if (returnToClosed((pane) => pane.projectId === project.id)) return;
+    const { location } = project;
+    const host =
+      location.kind === "remote"
+        ? hosts.find((entry) => entry.id === location.hostId)
+        : undefined;
+    if (location.kind === "remote" && !host) {
+      setError("Project host is missing from the vault.");
+      return;
+    }
+    openTab({
+      kind: host ? "terminal" : "local",
+      hostId: host?.id ?? "local",
+      title: project.name,
+      color: host ? host.color : LOCAL_COLOR,
+      projectId: project.id,
+      // Its agent runs at the host already: this tab goes to it.
+      ...(host && runningSessionsRef.current.some((session) => session.projectId === project.id)
+        ? { restored: true, keepsSession: true }
+        : {}),
+    });
+  }
+
+  async function openProjectSession(
+    pane: Pane,
+    size: { cols: number; rows: number },
+    nativeOpts: { nativeEngine: boolean; nativeConfig?: NativeTerminalConfig },
+  ): Promise<Opened> {
+    const project = projects.find((entry) => entry.id === pane.projectId);
+    if (!project) throw new Error("Project is missing from the vault.");
+    const { location } = project;
+    const known = await listAgents();
+    const { agent, migratedFrom } = resolveAgentForLaunch(known, project.defaultAgent);
+    if (migratedFrom && agent) {
+      setAgentNotice(
+        `${migratedFrom} is deprecated — launching ${agent.name}. Updated this project’s default agent.`,
       );
-      if (migratedFrom && agent) {
-        setAgentNotice(
-          `${migratedFrom} is deprecated — launching ${agent.name}. Updated this project’s default agent.`,
-        );
-        void updateProject(project.id, {
-          name: project.name,
-          location: project.location,
-          defaultAgent: agent.id,
-          assistKeyId: project.assistKeyId,
+      void updateProject(project.id, {
+        name: project.name,
+        location: project.location,
+        defaultAgent: agent.id,
+        assistKeyId: project.assistKeyId,
+      })
+        .then((saved) => {
+          setProjects((current) => {
+            const index = current.findIndex((item) => item.id === saved.id);
+            if (index === -1) return [...current, saved];
+            const next = [...current];
+            next[index] = saved;
+            return next;
+          });
         })
-          .then((saved) => {
-            setProjects((current) => {
-              const index = current.findIndex((item) => item.id === saved.id);
-              if (index === -1) return [...current, saved];
-              const next = [...current];
-              next[index] = saved;
-              return next;
-            });
-          })
-          .catch(() => undefined);
-      } else {
-        setAgentNotice(undefined);
+        .catch(() => undefined);
+    } else {
+      setAgentNotice(undefined);
+    }
+
+    const native = nativeOpts.nativeEngine;
+    let sessionId: string;
+    let facts: Opened["facts"];
+    // What the last terminal of this pane showed, for the one that follows it.
+    if (pane.kind === "local" && pane.sessionId) {
+      await persistProjectScrollback(pane.sessionId, project.id);
+    }
+    if (location.kind === "local") {
+      sessionId = await openLocalTerminal(size.cols, size.rows, location.path, nativeOpts);
+    } else {
+      const opened = await openTerminal(pane.hostId, size.cols, size.rows, undefined, nativeOpts);
+      sessionId = opened.sessionId;
+      facts = {
+        agentForward: opened.agentForward,
+        agentForwardHint: opened.agentForwardHint ?? undefined,
+      };
+    }
+    noteWhere(sessionId, location.kind === "local" ? "local" : location.hostId, location.kind === "local");
+
+    // Probe the real machine (local or remote) — never the wrong OS. After
+    // the terminal is open: a host that cannot be reached is asked only once.
+    const agentCmds =
+      agent?.command?.trim() && agent.id !== "shell" ? [agent.command.trim()] : [];
+    const probe = await probeHostTools(
+      location.kind === "remote" ? location.hostId : undefined,
+      agentCmds,
+    ).catch(() => undefined);
+    const muxOnHost = Boolean(probe?.hasTmux || probe?.hasZellij);
+    // The launch script starts a persistent agent inside tmux or zellij.
+    const multiplexed = Boolean(agent?.persistent && muxOnHost);
+    return {
+      sessionId,
+      facts: { ...facts, keepsSession: multiplexed && location.kind === "remote" },
+      native,
+      multiplexed,
+      size,
+      launch: { project, agent, migratedFrom, probe, muxOnHost },
+    };
+  }
+
+  /** Types what starts the project's agent, or goes back to the one that runs. */
+  async function launchProject(
+    sessionId: string,
+    pane: Pane,
+    { project, agent, migratedFrom, probe, muxOnHost }: ProjectLaunch,
+  ): Promise<void> {
+    // The tab may be closed or the vault locked between any two steps: then
+    // nothing is typed any more, and no agent starts without its key.
+    const goesOn = (): boolean => isLive(sessionId) && !lockedRef.current;
+    try {
+      // The host was asked by a shell that has not read the user's own files:
+      // an agent that it did not find may start all the same.
+      const lacking = probe?.missing.filter((tool) => tool.id === "tmux") ?? [];
+      if (probe && shouldShowToolsHint({ ...probe, missing: lacking })) {
+        setMuxHint({ probe: { ...probe, missing: lacking }, sessionId });
       }
 
-      // Focus an already-open tab for this project.
-      const existing = tabsRef.current.find(
-        (tab) => tab.projectId === project.id,
-      );
-      if (existing) {
-        activateSession(existing.sessionId);
-        enterWorkspace();
-        if (existing.kind !== "sftp") focusTerminal(existing.sessionId);
-        return;
-      }
-
-      // Probe the real machine (local or remote) — never the wrong OS.
-      const probeHostId =
-        project.location.kind === "remote"
-          ? project.location.hostId
-          : undefined;
-      const agentCmds =
-        agent?.command?.trim() && agent.id !== "shell"
-          ? [agent.command.trim()]
-          : [];
-      const probe = await probeHostTools(probeHostId, agentCmds).catch(
-        () => undefined,
-      );
-      const muxOnHost = Boolean(probe?.hasTmux || probe?.hasZellij);
-
-      let sessionId: string;
-      let agentForward: string | undefined;
-      let agentForwardHint: string | undefined;
-      let hostId: string;
-      let color: string | null | undefined;
-      let kind: Tab["kind"];
-      let cwdAlreadySet = false;
-
-      const initialSize = readLastPtySize();
-      const nativeOpts = await resolveNativeOpenOpts();
-      if (project.location.kind === "local") {
-        sessionId = await openLocalTerminal(
-          initialSize.cols,
-          initialSize.rows,
-          project.location.path,
-          nativeOpts,
-        );
-        hostId = "local";
-        color = "#8B8B8B";
-        kind = "local";
-        cwdAlreadySet = true;
-      } else {
-        const host = hosts.find(
-          (entry) =>
-            project.location.kind === "remote" &&
-            entry.id === project.location.hostId,
-        );
-        if (!host) {
-          throw new Error("Project host is missing from the vault.");
-        }
-        const opened = await openTerminal(
-          host.id,
-          initialSize.cols,
-          initialSize.rows,
-          undefined,
-          nativeOpts,
-        );
-        sessionId = opened.sessionId;
-        agentForward = opened.agentForward;
-        agentForwardHint = opened.agentForwardHint ?? undefined;
-        hostId = host.id;
-        color = host.color;
-        kind = "terminal";
-      }
-
-      wireTerminal(sessionId, nativeOpts.nativeEngine);
-      await attachOutput(sessionId, "Connection closed.", {
-        restoreProjectId: project.id,
-      });
-      setTabs((current) => [
-        ...current,
-        {
-          sessionId,
-          hostId,
-          title: project.name,
-          kind,
-          connected: true,
-          color,
-          projectId: project.id,
-          agentForward,
-          agentForwardHint,
+      const keys: { handle: ByokEnvHandleDto | null } = { handle: null };
+      const started = await startAgent({
+        goesOn,
+        prompt: () =>
+          firstPrompt(() => !goesOn() || getPromptState(sessionId).phase === "prompt"),
+        writeKeys: async () => {
+          try {
+            keys.handle = await prepareProjectByok(project.id);
+          } catch (reason) {
+            // It goes on: the way back to an agent that runs needs no key.
+            if (goesOn()) setError(`The key of this project could not be used: ${String(reason)}`);
+          }
+          return keys.handle?.envPath;
         },
-      ]);
-      activateSession(sessionId);
-      enterWorkspace();
-
-      if (probe && shouldShowToolsHint(probe)) {
-        setMuxHint({ probe, sessionId });
-      }
-
-      await sleep(450);
-      const byok = await prepareProjectByok(project.id).catch(() => null);
-      const script = projectLaunchScript({
-        projectId: project.id,
-        path: project.location.path,
-        agent,
-        remote: project.location.kind === "remote",
-        platform: probe?.platform,
-        muxAvailable: muxOnHost,
-        cwdAlreadySet,
-        byokEnvPath: byok?.envPath,
+        script: (byokEnvPath) =>
+          projectLaunchScript({
+            projectId: project.id,
+            path: project.location.path,
+            agent,
+            remote: project.location.kind === "remote",
+            platform: probe?.platform,
+            muxAvailable: muxOnHost,
+            cwdAlreadySet: project.location.kind === "local",
+            byokEnvPath,
+          }),
+        writeScript: (script) => writeLaunchScript(project.id, script),
+        type: async (text) => {
+          noteUserBytes(sessionId);
+          // The agent CLI is the session's command. Tell the terminal layer
+          // so chrome + prompt panel stand down, and before the shell has the
+          // line: it can answer before this call returns.
+          if (agent) markAgentStarts(sessionId, text);
+          try {
+            await sendTerminalInput(sessionId, new TextEncoder().encode(text), {
+              force: true,
+            });
+          } catch (reason) {
+            markAgentLaunched(sessionId, false);
+            throw reason;
+          }
+        },
+        discard: discardLaunchFiles,
       });
-      if (script) {
-        await sendTerminalInput(sessionId, new TextEncoder().encode(script), {
-          force: true,
+      if (!started) return;
+      // The session on the host is as old as this, not as the shell around it.
+      shellsSince.current.set(sessionId, Date.now());
+      if (probe && probe.missing.length > lacking.length && shouldShowToolsHint(probe)) {
+        // Where the agent is missing, the shell is back at its prompt at once.
+        void sleep(AGENT_STARTS_MS).then(() => {
+          if (goesOn() && getPromptState(sessionId).phase === "prompt") setMuxHint({ probe, sessionId });
         });
       }
-      // The agent CLI is the session's command — no shell, no OSC 133 ever.
-      // Tell the terminal layer so chrome + prompt panel stand down now.
-      if (agent) markAgentLaunched(sessionId);
+      const byok = keys.handle;
       if (byok?.keyLabel) {
         setAgentNotice(
           (migratedFrom
@@ -1863,17 +2756,10 @@ function Workspace({
         return next;
       });
 
-      if (
-        project.location.kind === "remote" &&
-        agent?.persistent &&
-        hostId !== "local"
-      ) {
-        const marked = await markProjectRunning(
-          project.id,
-          hostId,
-          agent.id,
-        );
-        ptyToRunning.current.set(sessionId, marked.id);
+      if (project.location.kind === "remote" && agent?.persistent) {
+        const marked = await markProjectRunning(project.id, pane.hostId, agent.id);
+        // A session that has ended meanwhile runs on without this terminal.
+        if (isLive(sessionId)) ptyToRunning.current.set(sessionId, marked.id);
         setSessionAttention((current) => ({
           ...current,
           [marked.id]: current[marked.id] ?? { state: "running" },
@@ -1888,20 +2774,16 @@ function Workspace({
       }
     } catch (reason) {
       setError(String(reason));
-    } finally {
-      setOpeningProjectId(undefined);
     }
   }
 
-  async function reattachSession(
-    session: RunningSessionSummaryDto,
-  ): Promise<void> {
+  function reattachSession(session: RunningSessionSummaryDto): void {
     const project = projects.find((entry) => entry.id === session.projectId);
     if (!project) {
       setError("Project for that running session is missing from the vault.");
       return;
     }
-    await openProject(project);
+    openProject(project);
   }
 
   async function refreshRunningSessions(): Promise<void> {
@@ -1919,12 +2801,13 @@ function Workspace({
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void onAgentNotificationAction((runningSessionId) => {
+      personActed();
       const session = runningSessionsRef.current.find(
         (s) => s.id === runningSessionId,
       );
       if (!session) return;
       void focusMainWindow().catch(() => undefined);
-      void reattachSession(session);
+      reattachSession(session);
     }).then((fn) => {
       if (cancelled) {
         fn();
@@ -1967,23 +2850,26 @@ function Workspace({
     void setDockBadge(badge).catch(() => undefined);
   }, [status.unlocked, runningSessions, sessionAttention]);
 
+  const watchPoll = useRef<WatchPoll>(undefined);
   useEffect(() => {
-    if (!status.unlocked || runningSessions.length === 0) return;
-
-    let cancelled = false;
-    async function poll(): Promise<void> {
-      const byHost = new Map<string, string[]>();
-      for (const session of runningSessionsRef.current) {
-        const list = byHost.get(session.hostId) ?? [];
-        list.push(session.muxSession);
-        byHost.set(session.hostId, list);
-      }
-      for (const [hostId, muxSessions] of byHost) {
-        if (cancelled) return;
-        const watches = await pollSessionWatches(hostId, muxSessions).catch(
-          () => [],
-        );
-        if (cancelled || watches.length === 0) continue;
+    if (!status.unlocked) return;
+    // While a live terminal shows a session, its own BEL/OSC path owns the
+    // signal. A tab that has lost its connection no longer does.
+    const hasTab = (runningId: string, connected: boolean): boolean =>
+      currentPanes().some(
+        (tab) =>
+          tab.connected === connected &&
+          ptyToRunning.current.get(tab.sessionId) === runningId,
+      );
+    const poll = new WatchPoll({
+      sessions: () =>
+        runningSessionsRef.current.map(({ id, hostId, muxSession }) => ({
+          hostId,
+          muxSession,
+          attached: hasTab(id, true),
+          lost: hasTab(id, false),
+        })),
+      report: (hostId, watches) => {
         setSessionAttention((current) => {
           let next = current;
           for (const watch of watches) {
@@ -1991,12 +2877,6 @@ function Workspace({
               (s) => s.muxSession === watch.muxSession && s.hostId === hostId,
             );
             if (!session) continue;
-            // Skip detached poll while this session is actively attached —
-            // attached BEL/OSC path owns the signal.
-            const attached = [...ptyToRunning.current.entries()].some(
-              ([, runningId]) => runningId === session.id,
-            );
-            if (attached) continue;
             if (!watch.watchSupported) {
               const merged = mergeAttention(
                 next[session.id],
@@ -2032,16 +2912,43 @@ function Workspace({
           }
           return next;
         });
-      }
-    }
-
-    void poll();
-    const timer = window.setInterval(() => void poll(), 5_000);
+      },
+    });
+    watchPoll.current = poll;
+    const timer = window.setInterval(() => poll.round(), WATCH_INTERVAL_MS);
     return () => {
-      cancelled = true;
       window.clearInterval(timer);
+      poll.stop();
+      watchPoll.current = undefined;
     };
-  }, [status.unlocked, runningSessions]);
+  }, [status.unlocked]);
+
+  // A session that has just started or ended, or whose terminal has, does not
+  // wait for the timer.
+  useEffect(() => {
+    watchPoll.current?.round();
+  }, [status.unlocked, runningSessions, tabs]);
+
+  useEffect(
+    () =>
+      startConnectionNudge(window, {
+        sessions: () =>
+          currentPanes()
+            .filter((tab) => tab.kind === "terminal" && tab.connected)
+            .map((tab) => tab.sessionId),
+        probe: async (sessionId) => {
+          const answer = await probeSession(sessionId);
+          // Somebody may have opened the session elsewhere meanwhile.
+          const front = currentPane();
+          if (answer === "alive" && front?.sessionId === sessionId && front.muxName) {
+            void askPane(sessionId).catch(() => undefined);
+          }
+          return answer;
+        },
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   async function killRunningSession(
     session: RunningSessionSummaryDto,
@@ -2060,12 +2967,9 @@ function Workspace({
       if (runningId === session.id) ptyToRunning.current.delete(ptyId);
     }
     try {
-      const openTab = tabsRef.current.find(
-        (tab) => tab.projectId === session.projectId,
-      );
-      if (openTab) {
-        await closeTab(openTab.sessionId);
-      }
+      const open = currentPanes().find((tab) => tab.projectId === session.projectId);
+      // It is ended here and now: there is nothing to bring back.
+      if (open) store.dispatch({ t: "closePanes", ids: [open.id] });
       // Vault marker first so relaunch never resurrects a killed session.
       await endRunningSession(session.id);
       await killMuxSession(session.hostId, session.muxSession).catch(
@@ -2085,25 +2989,24 @@ function Workspace({
         openSftp(host.id),
         localHome(),
       ]);
-      setTabs((current) => [
-        ...current,
-        {
-          sessionId: opened.sessionId,
-          hostId: host.id,
-          title: `${host.label} files`,
-          kind: "sftp",
-          connected: true,
-          color: host.color,
-          remotePath: opened.remotePath,
-          localPath: home,
-        },
-      ]);
-      activateSession(opened.sessionId);
+      if (lockedRef.current) {
+        // The lock came first: there is no tab for it any more.
+        void closeSftp(opened.sessionId).catch(() => undefined);
+        return;
+      }
+      openTab({
+        sessionId: opened.sessionId,
+        hostId: host.id,
+        title: `${host.label} files`,
+        kind: "sftp",
+        color: host.color,
+        remotePath: opened.remotePath,
+        localPath: home,
+      });
       // The Files picker renders while railNav is "files" — leave it, or it
       // stays stacked over the browser it just opened and the user has to
       // close it manually to see anything.
       setRailNav("hosts");
-      enterWorkspace();
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -2111,217 +3014,165 @@ function Workspace({
     }
   }
 
-  async function splitPane(
-    orientation: "horizontal" | "vertical",
-  ): Promise<void> {
-    if (
-      !activeTab ||
-      (activeTab.kind !== "terminal" && activeTab.kind !== "local")
-    ) {
-      return;
-    }
-
+  /** A second terminal on the same machine, beside the one the user works in. */
+  function splitPane(orientation: "horizontal" | "vertical"): void {
+    const beside = currentPane();
+    if (!beside || beside.kind === "sftp") return;
     setError(undefined);
-    try {
-      let sessionId: string;
-      let newTab: Tab;
+    enterWorkspace();
+    store.dispatch({
+      t: "splitPane",
+      besideId: beside.id,
+      orientation,
+      splitId: crypto.randomUUID(),
+      at: Date.now(),
+      pane: { ...shellLike(beside), id: crypto.randomUUID() },
+    });
+  }
 
-      const splitSize = readLastPtySize();
-      const nativeOpts = await resolveNativeOpenOpts();
-      if (activeTab.kind === "terminal") {
-        const opened = await openTerminal(
-          activeTab.hostId,
-          splitSize.cols,
-          splitSize.rows,
-          undefined,
-          nativeOpts,
-        );
-        sessionId = opened.sessionId;
-        const host = hosts.find((entry) => entry.id === activeTab.hostId);
-        newTab = {
-          sessionId,
-          hostId: activeTab.hostId,
-          title: host?.label ?? activeTab.title,
-          kind: "terminal",
-          connected: true,
-          color: host?.color ?? activeTab.color,
-          agentForward: opened.agentForward,
-          agentForwardHint: opened.agentForwardHint ?? undefined,
-        };
-      } else {
-        sessionId = await openLocalTerminal(
-          splitSize.cols,
-          splitSize.rows,
-          undefined,
-          nativeOpts,
-        );
-        newTab = {
-          sessionId,
-          hostId: "local",
-          title: "Local",
-          kind: "local",
-          connected: true,
-          color: "#8B8B8B",
-        };
-      }
-
-      wireTerminal(sessionId, nativeOpts.nativeEngine);
-      void attachOutput(
-        sessionId,
-        activeTab.kind === "local" ? "Local shell closed." : "Connection closed.",
-      );
-      setTabs((current) => [...current, newTab]);
-      setLayout((current) =>
-        splitLeaf(
-          current ?? leaf(activeTab.sessionId),
-          activeTab.sessionId,
-          sessionId,
-          orientation,
-        ),
-      );
-      setActiveId(sessionId);
-    } catch (reason) {
-      setError(String(reason));
-    }
+  /** Gives the keys to the pane beside the one that has them, if there is one. */
+  function goToPaneBeside(direction: PaneDirection): void {
+    const tab = activeTabOf(store.getState());
+    const next = tab && neighbourOf(tab.layout, tab.focus, direction);
+    if (!next) return;
+    activatePane(next);
+    const { sessionId, kind } = viewOf(store.getState().panes[next]);
+    if (kind !== "sftp") focusSessionInputAfterEvent(sessionId);
   }
 
   function toggleZoom(): void {
-    if (!activeId) return;
-    const layoutIsSplit = (layout ?? leaf(activeId)).type === "split";
-    if (!zoomedId && !layoutIsSplit) return;
-    setZoomedId((current) => (current === activeId ? undefined : activeId));
+    store.dispatch({ t: "toggleZoom" });
   }
 
   function openNewWindow(): void {
     void openWorkspaceWindow();
   }
 
+  /** Moves the tab in front, with all its panes, to a window of its own. */
   async function moveActiveToNewWindow(): Promise<void> {
-    if (!activeTab) return;
-
-    const tab = activeTab;
-    await moveTabsToNewWindow({
-      tabs: [tab as WorkspaceTab],
-      layoutJson: JSON.stringify(leaf(tab.sessionId)),
-      activeId: tab.sessionId,
-      zoomedId: zoomedId === tab.sessionId ? tab.sessionId : undefined,
-    });
-
-    setTabs((current) => {
-      const index = current.findIndex(
-        (entry) => entry.sessionId === tab.sessionId,
-      );
-      const next = current.filter((entry) => entry.sessionId !== tab.sessionId);
-      if (activeId === tab.sessionId) {
-        setActiveId(next[Math.max(0, index - 1)]?.sessionId);
-      }
-      return next;
-    });
-    setLayout((current) =>
-      current ? removeFromLayout(current, tab.sessionId) : null,
-    );
-    if (zoomedId === tab.sessionId) setZoomedId(undefined);
-
-    if (tab.kind === "terminal" || tab.kind === "local") {
-      if (tab.projectId) {
-        await persistProjectScrollback(tab.sessionId, tab.projectId);
-      }
-      disposeTerminal(tab.sessionId);
-      outputHandlers.current.delete(tab.sessionId);
+    const tabId = activeTabOf(store.getState())?.id;
+    const tab = (): TabState | undefined => store.getState().tabs.find(({ id }) => id === tabId);
+    if (!tabId) return;
+    setTabNote(undefined);
+    const native = (): boolean =>
+      tabPaneIds(tab()!).some((id) => isNativeMetalSession(store.getState().panes[id].sessionId ?? ""));
+    if (native()) {
+      setTabNote({ text: "A tab that the Metal engine draws stays in its window.", tone: "quiet" });
+      return;
+    }
+    const before = new Map<string, string | undefined>();
+    const moved = await moveTabsToNewWindow(
+      tabsToGive(() => {
+        const now = tab();
+        if (!now) return [];
+        for (const id of tabPaneIds(now)) before.set(id, store.getState().panes[id].sessionId);
+        return [now];
+      }),
+    ).catch(() => false);
+    if (!moved) {
+      if (tab()) setTabNote({ text: "The new window did not answer. The tab has stayed here.", tone: "danger" });
+      return;
+    }
+    const after = store.getState();
+    store.dispatch({ t: "handOver", tabId });
+    for (const [id, sessionId] of before) {
+      // It connected while the other window took it, which knows nothing of
+      // that and connects by itself.
+      const late = after.panes[id];
+      if (late?.sessionId && late.sessionId !== sessionId) ports.current?.close(late.kind, late.sessionId);
     }
   }
 
-  async function closeTab(
-    sessionId: string,
-    opts?: { keepMux?: boolean },
-  ): Promise<void> {
-    setTunnelActiveBySession((current) => {
-      if (!(sessionId in current)) return current;
-      const next = { ...current };
-      delete next[sessionId];
-      return next;
-    });
-    const tab = tabs.find((entry) => entry.sessionId === sessionId);
-    // A deliberate close ends the shell: kill the tab's named tmux session
-    // (plain host tabs only — project/agent sessions detach and keep running).
-    if (
-      !opts?.keepMux &&
-      tab?.kind === "terminal" &&
-      tab.muxName &&
-      !tab.projectId &&
-      !ptyToRunning.current.get(sessionId)
-    ) {
-      void killMuxSession(tab.hostId, tab.muxName).catch(() => undefined);
+  /**
+   * Closes one pane, and its tab with the last one. For ten seconds it can be
+   * brought back; after that the shell of a plain host tab ends if it was idle.
+   * What runs is asked about, and what nobody can see goes on (closeDecision.ts).
+   * A project's session detaches and keeps running: it is ended in the list of
+   * running ones.
+   */
+  function closePane(paneId: string, wish?: CloseWish): void {
+    setTabNote(undefined);
+    void closer.close([paneId], wish);
+  }
+
+  /** Brings back what was closed last, or what `id` names, with its sessions. */
+  function reopenClosed(id?: string): void {
+    const { closed } = store.getState();
+    if (!closed?.some((entry) => id === undefined || entry.id === id)) {
+      setTabNote({
+        text: `A closed tab can be reopened for ${UNDO_MS / 1_000} seconds. New Local Tab is now ${keysOf("N")}.`,
+        tone: "quiet",
+      });
+      return;
     }
-    reconnectAttempts.current.delete(sessionId);
-    const index = tabs.findIndex((entry) => entry.sessionId === sessionId);
-    const nextTabs = tabs.filter((entry) => entry.sessionId !== sessionId);
-    setLayout((current) =>
-      current ? removeFromLayout(current, sessionId) : null,
-    );
-    if (zoomedId === sessionId) setZoomedId(undefined);
-    setTabs(nextTabs);
-    if (activeId === sessionId) {
-      setActiveId(nextTabs[Math.max(0, index - 1)]?.sessionId);
-    }
-    // Closing the last tab returns to Launcher; sessions (tmux) stay alive.
-    if (nextTabs.length === 0) {
-      goLauncher();
-    }
-    outputHandlers.current.delete(sessionId);
-    transcripts.current.delete(sessionId);
-    lastExitCodes.current.delete(sessionId);
-    ptyToRunning.current.delete(sessionId);
-    setPtyAttention((current) => {
-      if (!(sessionId in current)) return current;
-      const next = { ...current };
-      delete next[sessionId];
-      return next;
-    });
-    if (tab?.kind === "terminal" || tab?.kind === "local") {
-      if (tab.projectId) {
-        await persistProjectScrollback(sessionId, tab.projectId);
+    setTabNote(undefined);
+    store.dispatch({ t: "reopen", id });
+    const pane = focusedPane(store.getState());
+    if (pane) selectPane(pane.id);
+  }
+
+  /**
+   * Brings back the tab of a pane that was closed a moment ago, for somebody
+   * who opens the same thing again: a second terminal beside the hidden one
+   * would show an older scrollback, and both could end up in view.
+   */
+  function returnToClosed(isIt: (pane: Pane) => boolean): boolean {
+    const held = closedPanes(store.getState()).find(isIt);
+    if (!held) return false;
+    setTabNote(undefined);
+    store.dispatch({ t: "reopen", pane: held.id });
+    returnToPane(held.id);
+    return true;
+  }
+
+  /** What the notice of a pane without a session offers. */
+  function noticeAction(pane: PaneView, action: PaneActionId): void {
+    switch (action) {
+      case "retry":
+      case "restart":
+      case "reattach":
+        store.dispatch({ t: "retryNow", id: pane.id });
+        break;
+      case "endSession":
+        if (pane.muxName) {
+          void endHostSession(pane.hostId, pane.muxName).catch((reason: unknown) =>
+            setError(String(reason)),
+          );
+        }
+        store.dispatch({ t: "closePanes", ids: [pane.id] });
+        break;
+      case "editHost": {
+        const host = hosts.find((entry) => entry.id === pane.hostId);
+        if (host) setEditor(host);
+        else setError("This host is no longer in the vault.");
+        break;
       }
-      disposeTerminal(sessionId);
-      // Detach only: drop the UI / PTY client. Remote tmux (and Running marker)
-      // stay alive so the sidebar can reattach. Kill is sidebar × only.
-      await closeTerminal(sessionId).catch(() => undefined);
-    } else {
-      await closeSftp(sessionId).catch(() => undefined);
+      case "close":
+        closePane(pane.id);
+        break;
     }
   }
 
   async function answerPrompt(accepted: boolean): Promise<void> {
-    if (!prompt) return;
-    const id = prompt.promptId;
-    setPrompt(undefined);
-    await respondHostKey(id, accepted).catch((reason: unknown) => {
-      setError(String(reason));
-    });
+    const answered = hostKeyPrompts.answer(accepted, performance.now());
+    await Promise.all(
+      answered.map(({ promptId }) =>
+        respondHostKey(promptId, accepted).catch((reason: unknown) => {
+          setError(String(reason));
+        }),
+      ),
+    );
   }
 
+  /**
+   * Only the order to lock. The keys go first, and the connections are closed
+   * after that: nothing here may wait for a host before the vault is locked.
+   * What becomes of the tabs is the same however the vault came to be locked.
+   */
   async function lockNow(): Promise<void> {
     setError(undefined);
     try {
-      for (const tab of tabs) {
-        if (tab.kind === "terminal" || tab.kind === "local") {
-          if (tab.projectId) {
-            await persistProjectScrollback(tab.sessionId, tab.projectId);
-          }
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-          await closeTerminal(tab.sessionId).catch(() => undefined);
-        } else if (tab.kind === "sftp") {
-          await closeSftp(tab.sessionId).catch(() => undefined);
-        }
-      }
-      const localTabs = tabs.filter((tab) => tab.kind === "local");
-      setTabs(localTabs);
-      setLayout(null);
-      setZoomedId(undefined);
-      setActiveId(localTabs[0]?.sessionId);
-      const next = await vaultLock();
-      onStatus(next);
+      onStatus(await vaultLock());
     } catch (reason) {
       setError(String(reason));
     }
@@ -2334,36 +3185,17 @@ function Workspace({
     try {
       await deleteHost(host.id);
       setHosts((current) => current.filter((item) => item.id !== host.id));
-      const related = tabs.filter((tab) => tab.hostId === host.id);
-      for (const tab of related) {
-        if (tab.kind === "terminal") {
-          if (tab.projectId) {
-            await persistProjectScrollback(tab.sessionId, tab.projectId);
-          }
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-          await closeTerminal(tab.sessionId).catch(() => undefined);
-        } else {
-          await closeSftp(tab.sessionId).catch(() => undefined);
+      // Its shells on the host are none of the vault's business.
+      for (const { id, panes } of store.getState().closed ?? []) {
+        if (panes.some((pane) => pane.hostId === host.id)) {
+          store.dispatch({ t: "letGo", id, shells: "keep" });
         }
       }
-      const nextTabs = tabs.filter((tab) => tab.hostId !== host.id);
-      setTabs(nextTabs);
-      if (related.some((tab) => tab.sessionId === activeId)) {
-        setActiveId(nextTabs[0]?.sessionId);
-      }
-      setLayout((current) => {
-        if (!current) return null;
-        let next: LayoutNode | null = current;
-        for (const tab of related) {
-          next = removeFromLayout(next, tab.sessionId);
-          if (!next) break;
-        }
-        return next;
+      store.dispatch({
+        t: "closePanes",
+        ids: currentPanes().filter((pane) => pane.hostId === host.id).map((pane) => pane.id),
       });
-      if (nextTabs.length === 0) {
-        goLauncher();
-      }
+      replaceKnown(host.id, []);
     } catch (reason) {
       setError(String(reason));
     }
@@ -2379,32 +3211,12 @@ function Workspace({
       setRunningSessions((current) =>
         current.filter((item) => item.projectId !== project.id),
       );
+      goneProjects.current.add(project.id);
       await clearScrollbackSnapshot(project.id);
-      const related = tabs.filter((tab) => tab.projectId === project.id);
-      for (const tab of related) {
-        if (tab.kind === "terminal" || tab.kind === "local") {
-          disposeTerminal(tab.sessionId);
-          outputHandlers.current.delete(tab.sessionId);
-          await closeTerminal(tab.sessionId).catch(() => undefined);
-        }
-      }
-      const nextTabs = tabs.filter((tab) => tab.projectId !== project.id);
-      setTabs(nextTabs);
-      if (related.some((tab) => tab.sessionId === activeId)) {
-        setActiveId(nextTabs[0]?.sessionId);
-      }
-      setLayout((current) => {
-        if (!current) return null;
-        let next: LayoutNode | null = current;
-        for (const tab of related) {
-          next = removeFromLayout(next, tab.sessionId);
-          if (!next) break;
-        }
-        return next;
+      store.dispatch({
+        t: "closePanes",
+        ids: currentPanes().filter((pane) => pane.projectId === project.id).map((pane) => pane.id),
       });
-      if (nextTabs.length === 0) {
-        goLauncher();
-      }
     } catch (reason) {
       setError(String(reason));
     }
@@ -2430,22 +3242,43 @@ function Workspace({
     }
   }, [activeTab, assistOpen]);
 
+  // Also once the question is gone: then the keyboard goes back to its tab.
+  if (closeAsked) closeAskedSession.current = closeAsked.sessionId;
+  {
+    const inUse = panesVisible && activeTab?.sessionId === closeAskedSession.current;
+    closeAskedPlace.current = { visible: inUse, active: inUse };
+  }
+
+  // A word about a closed tab is of no use for long. One that a session goes
+  // on although it was to end stays until it is dismissed.
+  useEffect(() => {
+    if (tabNote?.tone !== "quiet") return;
+    const timer = window.setTimeout(() => setTabNote(undefined), UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [tabNote]);
+
+  /** Sessions that the list of a host leaves out: they have a tab, or a project. */
+  const openElsewhere = useMemo(
+    () =>
+      new Set([
+        ...Object.values(workspace.panes).flatMap((pane) => pane.muxName ?? []),
+        ...projects.map((project) => muxSessionName(project.id)),
+      ]),
+    [workspace.panes, projects],
+  );
+
+  /** A tab for a session that its host has kept. */
+  function reattachHostSession(host: HostSummaryDto, name: string): void {
+    if (returnToClosed((pane) => pane.muxName === name)) return;
+    connect(host, { forceNew: true, muxName: name });
+  }
+
   const nativeOccluded =
-    appMode !== "workspace" ||
-    activeSurface !== null ||
-    railNav === "tunnels" ||
-    railNav === "files" ||
-    paletteOpen ||
-    settingsOpen ||
-    aboutOpen ||
-    Boolean(prompt) ||
-    Boolean(editor) ||
-    Boolean(projectEditor) ||
-    Boolean(pendingDelete) ||
-    Boolean(pendingDeleteProject) ||
-    importOpen ||
+    !status.unlocked ||
+    !panesVisible ||
+    dialogOpen ||
     Boolean(muxHint) ||
-    Boolean(activeTab?.kind === "sftp" && layout?.type !== "split");
+    activeTab?.kind === "sftp";
 
   useEffect(() => {
     return () => {
@@ -2460,7 +3293,6 @@ function Workspace({
     if (
       !nativeOccluded &&
       activeTab &&
-      activeTab.kind !== "sftp" &&
       !findSessionId &&
       isNativeMetalSession(activeTab.sessionId)
     ) {
@@ -2468,163 +3300,184 @@ function Workspace({
     }
   }, [nativeOccluded, activeTab, findSessionId]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && assistOpen) {
+  /** A shortcut that is also in the menu bar does exactly what the menu does. */
+  function runMenuShortcut(commandId: string): void {
+    if (!commandEcho.current.accept(commandId, "keys", performance.now())) return;
+    menuHandlerRef.current(commandId);
+  }
+
+  function handleAppKey(event: KeyboardEvent): void {
+    // What opens a field of its own closes the drawer first. All else acts on
+    // what is in view now.
+    const terminal = terminalInView(false);
+    const inView = terminalInView(true);
+    if (event.key === "Escape" && assistOpen) {
+      event.preventDefault();
+      setAssistOpen(false);
+      if (terminal) focusSessionInputAfterEvent(terminal.sessionId);
+      return;
+    }
+    if (event.key === "Escape" && zoomedId) {
+      event.preventDefault();
+      store.dispatch({ t: "unzoom" });
+      return;
+    }
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    // On macOS, app shortcuts MUST use ⌘ (metaKey) and NEVER Ctrl (ctrlKey)
+    // so Ctrl+C / Ctrl+V / Ctrl+W / Ctrl+K / Ctrl+B / Ctrl+I always reach
+    // shells, tmux, vim, and coding agents untouched.
+    const appMod = isMac
+      ? event.metaKey && !event.ctrlKey && !event.altKey
+      : event.ctrlKey && !event.metaKey && !event.altKey;
+    if (!appMod) return;
+    // Cmd/Ctrl+Escape toggles Launcher ↔ Workspace (never kills sessions).
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setAppMode((mode) => {
+        if (mode === "workspace") return "launcher";
+        return store.getState().tabs.length > 0 ? "workspace" : "launcher";
+      });
+      setAssistOpen(false);
+      store.dispatch({ t: "unzoom" });
+      return;
+    }
+    if (event.key.toLowerCase() === "b") {
+      event.preventDefault();
+      toggleRail();
+      return;
+    }
+    {
+      // ⌘1…⌘9 jump straight to the nth session.
+      const digit = Number.parseInt(event.key, 10);
+      if (digit >= 1 && digit <= 9) {
+        const target = currentPanes().filter((entry) => entry.kind !== "sftp")[digit - 1];
+        if (target) {
+          event.preventDefault();
+          selectPane(target.id);
+          return;
+        }
+      }
+    }
+    if (event.key.toLowerCase() === "f") {
+      const inTerminal = terminal && !isEditableField(document.activeElement);
+      if (!inTerminal) return;
+      // macOS: ⌘F. Win/Linux: Ctrl+Shift+F (plain Ctrl+F stays with the shell).
+      const wantFind = isMac ? !event.shiftKey : event.shiftKey;
+      if (wantFind) {
         event.preventDefault();
-        setAssistOpen(false);
+        leaveDrawer();
+        showFind(terminal.sessionId);
         return;
       }
-      if (event.key === "Escape" && zoomedIdRef.current) {
+    }
+    if (event.key.toLowerCase() === "c") {
+      const selected = dialogSelection();
+      // macOS: ⌘C. Win/Linux: Ctrl+Shift+C (plain Ctrl+C sends SIGINT).
+      const wantCopy = isMac ? !event.shiftKey : event.shiftKey;
+      if ((selected || inView) && !isEditableField(document.activeElement) && wantCopy) {
         event.preventDefault();
-        setZoomedId(undefined);
+        if (selected) void writeClipboardText(selected);
+        else if (inView) void copyTerminalSelection(inView.sessionId);
         return;
       }
-      const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
-      // On macOS, app shortcuts MUST use ⌘ (metaKey) and NEVER Ctrl (ctrlKey)
-      // so Ctrl+C / Ctrl+V / Ctrl+W / Ctrl+K / Ctrl+B / Ctrl+I always reach
-      // shells, tmux, vim, and coding agents untouched.
-      const appMod = isMac
-        ? event.metaKey && !event.ctrlKey && !event.altKey
-        : event.ctrlKey && !event.metaKey && !event.altKey;
-      if (!appMod) return;
-      // Cmd/Ctrl+Escape toggles Launcher ↔ Workspace (never kills sessions).
-      if (event.key === "Escape") {
+    }
+    if (event.key.toLowerCase() === "v") {
+      const inTerminal = inView && !isEditableField(document.activeElement);
+      // macOS: ⌘V. Win/Linux: Ctrl+Shift+V (plain Ctrl+V stays with shell/agent).
+      const wantPaste = isMac ? !event.shiftKey : event.shiftKey;
+      if (inTerminal && wantPaste) {
         event.preventDefault();
-        setAppMode((mode) => {
-          if (mode === "workspace") return "launcher";
-          return tabsRef.current.length > 0 ? "workspace" : "launcher";
+        void readClipboardText().then((text) => {
+          if (text) void pasteIntoTerminal(inView.sessionId, text);
         });
-        setAssistOpen(false);
-        setZoomedId(undefined);
         return;
       }
-      if (event.key.toLowerCase() === "b") {
+    }
+    if (event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        if (inView) clearTerminal(inView.sessionId);
+      } else {
+        setPaletteOpen(true);
+      }
+    }
+    if (event.key === ",") {
+      event.preventDefault();
+      openSettings("general");
+    }
+    if (event.key.toLowerCase() === "w") {
+      event.preventDefault();
+      runMenuShortcut("file.close_tab");
+    }
+    if (event.key.toLowerCase() === "t") {
+      // Ctrl+T, which it would be elsewhere, is the shell's.
+      if (event.shiftKey || isMac) {
         event.preventDefault();
-        toggleRail();
-        return;
+        runMenuShortcut(event.shiftKey ? "file.reopen_tab" : "file.new_terminal");
       }
-      {
-        // ⌘1…⌘9 jump straight to the nth session.
-        const digit = Number.parseInt(event.key, 10);
-        if (digit >= 1 && digit <= 9) {
-          const sessionTabs = tabsRef.current.filter(
-            (entry) => entry.kind === "terminal" || entry.kind === "local",
-          );
-          const target = sessionTabs[digit - 1];
-          if (target) {
-            event.preventDefault();
-            selectTab(target.sessionId);
-            return;
-          }
-        }
-      }
-      if (event.key.toLowerCase() === "f" && status.unlocked) {
-        const tab = tabsRef.current.find(
-          (entry) => entry.sessionId === activeIdRef.current,
-        );
-        const inTerminal =
-          tab &&
-          (tab.kind === "terminal" || tab.kind === "local") &&
-          !isEditableField(document.activeElement);
-        if (!inTerminal) return;
-        // macOS: ⌘F. Win/Linux: Ctrl+Shift+F (plain Ctrl+F stays with the shell).
-        const wantFind = isMac ? !event.shiftKey : event.shiftKey;
-        if (wantFind) {
-          event.preventDefault();
-          setFindSessionId(tab.sessionId);
-          return;
-        }
-      }
-      if (event.key.toLowerCase() === "c" && status.unlocked) {
-        const tab = tabsRef.current.find(
-          (entry) => entry.sessionId === activeIdRef.current,
-        );
-        const inTerminal =
-          tab &&
-          (tab.kind === "terminal" || tab.kind === "local") &&
-          !isEditableField(document.activeElement);
-        // macOS: ⌘C. Win/Linux: Ctrl+Shift+C (plain Ctrl+C sends SIGINT).
-        const wantCopy = isMac ? !event.shiftKey : event.shiftKey;
-        if (inTerminal && wantCopy) {
-          event.preventDefault();
-          void copyTerminalSelection(tab.sessionId);
-          return;
-        }
-      }
-      if (event.key.toLowerCase() === "v" && status.unlocked) {
-        const tab = tabsRef.current.find(
-          (entry) => entry.sessionId === activeIdRef.current,
-        );
-        const inTerminal =
-          tab &&
-          (tab.kind === "terminal" || tab.kind === "local") &&
-          !isEditableField(document.activeElement);
-        // macOS: ⌘V. Win/Linux: Ctrl+Shift+V (plain Ctrl+V stays with shell/agent).
-        const wantPaste = isMac ? !event.shiftKey : event.shiftKey;
-        if (inTerminal && wantPaste) {
-          event.preventDefault();
-          void readClipboardText().then((text) => {
-            if (text) pasteIntoTerminal(tab.sessionId, text);
-          });
-          return;
-        }
-      }
-      if (event.key.toLowerCase() === "k" && status.unlocked) {
+    }
+    if (event.key.toLowerCase() === "n" && event.shiftKey) {
+      event.preventDefault();
+      runMenuShortcut("file.new_local");
+    }
+    if (event.key.toLowerCase() === "i") {
+      if (terminal) {
         event.preventDefault();
-        if (event.shiftKey) {
-          const tab = tabsRef.current.find(
-            (entry) => entry.sessionId === activeIdRef.current,
-          );
-          if (tab && (tab.kind === "terminal" || tab.kind === "local")) {
-            clearTerminal(tab.sessionId);
-          }
-        } else {
-          setPaletteOpen(true);
-        }
+        leaveDrawer();
+        setAssistOpen(true);
       }
-      if (event.key === "," && status.unlocked) {
-        event.preventDefault();
-        openSettings("general");
-      }
-      if (event.key.toLowerCase() === "w" && status.unlocked) {
-        event.preventDefault();
-        if (activeIdRef.current) void closeTab(activeIdRef.current);
-      }
-      if (event.key.toLowerCase() === "i" && status.unlocked) {
-        const tab = tabsRef.current.find(
-          (entry) => entry.sessionId === activeIdRef.current,
-        );
-        if (tab && (tab.kind === "terminal" || tab.kind === "local")) {
-          event.preventDefault();
-          setAssistOpen(true);
-        }
-      }
-      if (event.key === "\\") {
-        event.preventDefault();
-        if (event.shiftKey) {
-          void splitPane("vertical");
-        } else {
-          void splitPane("horizontal");
-        }
-      }
-      if (event.key === "Enter" && event.shiftKey) {
-        event.preventDefault();
-        toggleZoom();
-      }
+    }
+    if (event.key === "Enter" && event.shiftKey) {
+      event.preventDefault();
+      runMenuShortcut("view.zoom_pane");
+    }
+  }
+  keyHandlerRef.current = handleAppKey;
+
+  /**
+   * The keys of the panes of a tab. They are looked at before the terminal and
+   * the prompt box are asked, which know other uses for an arrow with
+   * modifiers; where no terminal is in view they are whoever's they were.
+   */
+  function handlePaneKey(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.isComposing || !terminalInView(false)) return;
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    const step = paneStep(event, isMac);
+    const split = splitStep(event, isMac);
+    if (!step && !split) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat && split) return;
+    runMenuShortcut(step ? `view.pane_${step}` : `view.split_${split}`);
+  }
+  paneKeyRef.current = handlePaneKey;
+
+  useEffect(() => {
+    // The lock screen takes no shortcut of the app behind it.
+    if (!status.unlocked) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Always the handler of the last render: it knows the tabs of now.
+      keyHandlerRef.current(event);
     };
+    const onPaneKey = (event: KeyboardEvent) => paneKeyRef.current(event);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [status.unlocked, assistOpen]);
+    window.addEventListener("keydown", onPaneKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onPaneKey, true);
+    };
+  }, [status.unlocked]);
 
   const inWorkspace = appMode === "workspace";
+  // The native terminal is drawn over the page, also over what lies on top of it.
+  const nativeInFront =
+    inWorkspace &&
+    Boolean(frontTab) &&
+    tabPaneIds(frontTab!).some((id) => isNativeMetalSession(workspace.panes[id]?.sessionId ?? ""));
 
+  // Every terminal of a host shows the same tunnels.
   const activeTunnelCount = useMemo(
-    () =>
-      Object.values(tunnelActiveBySession).reduce(
-        (sum, count) => sum + count,
-        0,
-      ),
+    () => new Set(Object.values(tunnelActiveBySession).flat()).size,
     [tunnelActiveBySession],
   );
 
@@ -2640,7 +3493,7 @@ function Workspace({
           : undefined;
         const runningId = ptyToRunning.current.get(tab.sessionId);
         return {
-          sessionId: tab.sessionId,
+          sessionId: tab.id,
           title:
             tab.kind === "local"
               ? "Local"
@@ -2683,7 +3536,7 @@ function Workspace({
       const runningId = ptyToRunning.current.get(tab.sessionId);
       if (runningId) openRunningIds.add(runningId);
       items.push({
-        key: `open:${tab.sessionId}`,
+        key: `open:${tab.id}`,
         kind: tab.kind === "sftp" ? "files" : "terminal",
         label:
           tab.kind === "sftp"
@@ -2692,11 +3545,19 @@ function Workspace({
               ? `${project.name} · ${host.label}`
               : (project?.name ?? host?.label ?? tab.title),
         hostId: tab.hostId,
-        openSessionId: tab.sessionId,
+        openSessionId: tab.id,
+        titleSessionId: tab.kind === "sftp" ? undefined : tab.sessionId,
+        directory: tab.kind === "sftp" ? undefined : placeToShow(tab.sessionId, tab.cwd),
         runningId,
         attentionState:
-          (runningId ? sessionAttention[runningId]?.state : undefined) ??
-          ptyAttention[tab.sessionId]?.state,
+          tab.kind === "sftp"
+            ? undefined
+            : paneDot(
+                tab,
+                (runningId ? sessionAttention[runningId]?.state : undefined) ??
+                  ptyAttention[tab.sessionId]?.state,
+              ),
+        offline: tab.status.s === "detached" || tab.status.s === "ended",
       });
     }
 
@@ -2720,27 +3581,16 @@ function Workspace({
     return items;
   }, [tabs, hosts, projects, runningSessions, sessionAttention, ptyAttention]);
 
-  // Tab selection is source of truth for what to show. Layout only wins when
-  // it's a real split that still contains the active session.
-  const effectiveLayout = (() => {
-    if (layout?.type === "split" && activeId && containsSession(layout, activeId)) {
-      return layout;
-    }
-    if (activeId) return leaf(activeId);
-    if (layout?.type === "leaf") return layout;
-    if (tabs[0]) return leaf(tabs[0].sessionId);
-    return null;
-  })();
-  const layoutIsSplit = effectiveLayout?.type === "split";
-  const ptyTabs = tabs.filter(
-    (tab) => tab.kind === "terminal" || tab.kind === "local",
-  );
-  const canZoom = Boolean(
-    zoomedId || (effectiveLayout && effectiveLayout.type === "split"),
-  );
+  const canZoom = Boolean(zoomedId) || frontTab?.layout.type === "split";
+  const connecting = tabs.filter((tab) => tab.status.s === "connecting");
+  const connectingHostId = connecting.find(
+    (tab) => tab.kind === "terminal" && !tab.projectId,
+  )?.hostId;
+  const openingProjectId = connecting.find((tab) => tab.projectId)?.projectId;
+  const openingLocal = connecting.some((tab) => tab.kind === "local" && !tab.projectId);
 
   function renderTerminalSession(
-    tab: (typeof tabs)[number],
+    tab: PaneView,
     focused: boolean,
     visible: boolean,
   ): React.JSX.Element {
@@ -2755,16 +3605,14 @@ function Workspace({
       : undefined;
     return (
       <SessionView
+        key={tab.sessionId}
         pane
-        sessionId={tab.sessionId}
+        of={tab}
         host={
           tab.hostId !== "local"
             ? hosts.find((h) => h.id === tab.hostId)
             : undefined
         }
-        cwd={tab.cwd}
-        gitBranch={tab.gitBranch}
-        connected={tab.connected}
         active={focused}
         visible={visible}
         color={tab.color ?? DEFAULT_HOST_COLOR}
@@ -2788,9 +3636,10 @@ function Workspace({
           )
         }
         onPaste={(text) => pasteIntoTerminal(tab.sessionId, text)}
-        onSplitRight={() => void splitPane("horizontal")}
-        onSplitDown={() => void splitPane("vertical")}
-        onClose={() => void closeTab(tab.sessionId)}
+        onSplitRight={() => splitPane("horizontal")}
+        onSplitDown={() => splitPane("vertical")}
+        onClose={() => closePane(tab.id)}
+        onNoticeAction={(action) => noticeAction(tab, action)}
         onAssist={() => {
           activateSession(tab.sessionId);
           setAssistOpen(true);
@@ -2812,32 +3661,23 @@ function Workspace({
         appVersion={appVersion}
         activeTunnelCount={activeTunnelCount}
         onOpenPalette={() => setPaletteOpen(true)}
-        onSelectTab={selectTab}
-        onCloseTab={(sessionId) => void closeTab(sessionId)}
+        onSelectTab={selectPane}
+        onCloseTab={closePane}
         onCloseOtherTabs={(keepId) => {
-          for (const tab of tabsRef.current) {
-            if (tab.sessionId !== keepId) void closeTab(tab.sessionId);
-          }
+          const kept = tabOfPane(store.getState(), keepId);
+          const stays = new Set(kept ? tabPaneIds(kept) : []);
+          void closer.close(
+            currentPanes().filter((pane) => !stays.has(pane.id)).map((pane) => pane.id),
+          );
         }}
-        onMoveTabToNewWindow={(sessionId) => {
-          activateSession(sessionId);
+        onMoveTabToNewWindow={(paneId) => {
+          activatePane(paneId);
           void moveActiveToNewWindow();
         }}
-        onNewTab={() => {
-          const active = activeId
-            ? tabsRef.current.find((tab) => tab.sessionId === activeId)
-            : undefined;
-          const hostId = active?.hostId;
-          const host =
-            hostId && hostId !== "local"
-              ? hosts.find((entry) => entry.id === hostId)
-              : hosts[0];
-          if (host) void connect(host, { forceNew: true });
-          else void openLocal();
-        }}
-        onOpenLocal={() => void openLocal()}
-        onSplitRight={() => void splitPane("horizontal")}
-        onSplitDown={() => void splitPane("vertical")}
+        onNewTab={openTabLikeActive}
+        onOpenLocal={() => openLocal()}
+        onSplitRight={() => splitPane("horizontal")}
+        onSplitDown={() => splitPane("vertical")}
         onToggleZoom={() => toggleZoom()}
         onNewWindow={() => openNewWindow()}
         onMoveToNewWindow={() => void moveActiveToNewWindow()}
@@ -2851,17 +3691,22 @@ function Workspace({
           setLauncherSection("all");
           goLauncher();
         }}
-        railHidden={railHidden}
+        railHidden={narrow ? !drawerOpen : railHidden}
         onToggleRail={toggleRail}
       />
 
       <UpdateBanner />
 
       <div className="flex min-h-0 flex-1">
-        {!railHidden && (
+        {(narrow || !railHidden) && (
           <LeftRail
             variant={inWorkspace ? "sessions" : "nav"}
             collapsed={inWorkspace ? false : railCollapsed}
+            drawer={
+              narrow
+                ? { open: drawerOpen, onClose: () => setDrawerOpen(false) }
+                : undefined
+            }
             vaultStatus={status}
             syncStatus={syncInfo}
             hostCount={hosts.length}
@@ -2895,25 +3740,14 @@ function Workspace({
             onSettings={() => openSettings("general")}
             onOpenRunning={(item) => {
               if (item.openSessionId) {
-                selectTab(item.openSessionId);
+                selectPane(item.openSessionId);
                 return;
               }
               const session = runningSessions.find((s) => s.id === item.runningId);
-              if (session) void reattachSession(session);
+              if (session) reattachSession(session);
             }}
-            onCloseSession={(sessionId) => void closeTab(sessionId)}
-            onNewSession={() => {
-              const active = activeId
-                ? tabsRef.current.find((tab) => tab.sessionId === activeId)
-                : undefined;
-              const hostId = active?.hostId;
-              const host =
-                hostId && hostId !== "local"
-                  ? hosts.find((entry) => entry.id === hostId)
-                  : hosts[0];
-              if (host) void connect(host, { forceNew: true });
-              else void openLocal();
-            }}
+            onCloseSession={closePane}
+            onNewSession={openTabLikeActive}
           />
         )}
 
@@ -2931,9 +3765,16 @@ function Workspace({
                 setHosts([]);
                 setProjects([]);
                 setRunningSessions([]);
-                setTabs([]);
-                setActiveId(undefined);
-                setLayout(null);
+                // The projects of the vault that was here before are gone,
+                // and what their terminals showed with them.
+                for (const { id } of projects) goneProjects.current.add(id);
+                for (const { id } of store.getState().closed ?? []) {
+                  store.dispatch({ t: "letGo", id, shells: "keep" });
+                }
+                store.dispatch({
+                  t: "closePanes",
+                  ids: currentPanes().map((pane) => pane.id),
+                });
                 setAppMode("launcher");
                 void vaultStatus()
                   .then(onStatus)
@@ -2967,15 +3808,16 @@ function Workspace({
           ) : (
             <>
               {/* Keep session panes mounted across home round-trips so xterm
-                  scrollback survives. Hide with invisible — never unmount. */}
-              {tabs.length > 0 && effectiveLayout ? (
+                  scrollback survives. Out of sight they are inert: Tab must not
+                  lead into a shell that nobody sees. */}
+              {tabs.length > 0 ? (
                 <div
                   className={cn(
                     "flex min-h-0 min-w-0 flex-1 flex-col",
                     !inWorkspace &&
                       "pointer-events-none absolute inset-0 z-0 opacity-0",
                   )}
-                  aria-hidden={!inWorkspace}
+                  inert={!inWorkspace}
                 >
                   {assistOpen &&
                     inWorkspace &&
@@ -2988,7 +3830,11 @@ function Workspace({
                           reloadToken={assistKeysEpoch}
                           onInsert={insertAssistCommand}
                           onOpenSettings={() => openSurface("assist")}
-                          onClose={() => setAssistOpen(false)}
+                          onClose={() => {
+                            setAssistOpen(false);
+                            const pane = currentPane();
+                            if (pane) focusSessionInputAfterEvent(pane.sessionId);
+                          }}
                         />
                       );
                     })()}
@@ -3007,121 +3853,72 @@ function Workspace({
 
                   <section className="relative min-h-0 flex-1">
                     {zoomedId && inWorkspace && (
-                      <div className="pointer-events-none absolute top-2 right-2 z-30 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
-                        Zoomed — Esc to exit
+                      <div className="pointer-events-none absolute top-2 left-1/2 z-30 -translate-x-1/2 rounded border border-line bg-elevated/90 px-2 py-0.5 text-micro text-fg-muted">
+                        Zoomed — {detectChromeStyle() === "mac" ? "⇧⌘↩" : "Ctrl+Shift+Enter"} to exit
                       </div>
                     )}
 
-                    {/* Persistent PTY pool: every terminal stays mounted across
-                        home ↔ session and tab switches (sftp). Hide with
-                        opacity (not visibility:hidden — that breaks xterm
-                        paint on WKWebView). Split layouts still use
-                        SplitPanes below for geometry. */}
-                    {ptyTabs.map((tab) => {
-                      const ownedBySplit =
-                        layoutIsSplit &&
-                        effectiveLayout != null &&
-                        containsSession(effectiveLayout, tab.sessionId);
-                      if (ownedBySplit) return null;
-                      const focused = tab.sessionId === activeId;
-                      const show =
-                        inWorkspace &&
-                        focused &&
-                        (tab.kind === "terminal" || tab.kind === "local") &&
-                        activeTab?.sessionId === tab.sessionId;
+                    {/* Every tab with a terminal stays mounted, across home and
+                        other tabs. Hidden with opacity, because
+                        visibility:hidden stops xterm from painting on
+                        WKWebView, and inert, so nothing in it has the keys. */}
+                    {workspace.tabs.map((tab) => {
+                      if (workspace.panes[tab.focus]?.kind === "sftp") return null;
+                      const show = inWorkspace && tab.id === frontTab?.id;
                       return (
                         <div
-                          key={tab.sessionId}
+                          key={tab.id}
                           className={cn(
                             "absolute inset-0",
-                            show
-                              ? "z-10"
-                              : "pointer-events-none absolute inset-0 -z-10 opacity-0",
+                            show ? "z-10" : "pointer-events-none -z-10 opacity-0",
                           )}
-                          aria-hidden={!show}
+                          inert={!show}
                         >
-                          {renderTerminalSession(
-                            tab,
-                            show && focused,
-                            show,
-                          )}
+                          <SplitPanes
+                            layout={tab.layout}
+                            focusedId={tab.focus}
+                            zoomedId={tab.zoomed}
+                            narrow={narrow}
+                            onFocus={activatePane}
+                            onRatioChange={(splitId, ratio) =>
+                              store.dispatch({ t: "resizeSplit", splitId, ratio })
+                            }
+                            renderPane={(paneId, focused) => {
+                              const pane = workspace.panes[paneId];
+                              return pane
+                                ? renderTerminalSession(viewOf(pane), focused && show, show)
+                                : null;
+                            }}
+                          />
                         </div>
                       );
                     })}
 
-                    {layoutIsSplit && effectiveLayout ? (
-                      <SplitPanes
-                        layout={effectiveLayout}
-                        focusedId={activeId}
-                        zoomedId={zoomedId}
-                        narrow={narrow}
-                        onFocus={setActiveId}
-                        onLayoutChange={setLayout}
-                        renderPane={(sessionId, focused) => {
-                          const tab = tabs.find(
-                            (entry) => entry.sessionId === sessionId,
-                          );
-                          if (!tab) return null;
-                          if (tab.kind === "sftp") {
-                            return (
-                              <SftpBrowser
-                                key={tab.sessionId}
-                                pane
-                                sessionId={tab.sessionId}
-                                initialRemotePath={tab.remotePath ?? "."}
-                                initialLocalPath={tab.localPath ?? "/"}
-                                active={focused && inWorkspace}
-                              />
-                            );
-                          }
-                          return renderTerminalSession(
-                            tab,
-                            focused && inWorkspace,
-                            inWorkspace,
-                          );
-                        }}
-                      />
-                    ) : null}
-
-                    {inWorkspace && activeTab?.kind === "sftp" ? (
-                      <div className="absolute inset-0 z-20">
-                        <SftpBrowser
-                          key={activeTab.sessionId}
-                          pane
-                          sessionId={activeTab.sessionId}
-                          initialRemotePath={activeTab.remotePath ?? "."}
-                          initialLocalPath={activeTab.localPath ?? "/"}
-                          active
+                    {/* They stay mounted as well: a browser keeps its folders
+                        when another tab is in front and when it connects
+                        again. */}
+                    {tabs.map((tab) => {
+                      if (tab.kind !== "sftp") return null;
+                      const show = inWorkspace && tab.id === activeId;
+                      return (
+                        <FilesPane
+                          key={tab.id}
+                          of={tab}
+                          place={hosts.find((host) => host.id === tab.hostId)?.label ?? tab.title}
+                          show={show}
+                          onNoticeAction={(action) => noticeAction(tab, action)}
                         />
-                      </div>
-                    ) : null}
+                      );
+                    })}
                   </section>
 
-                  {agentNotice && inWorkspace && (
-                    <button
-                      type="button"
-                      onClick={() => setAgentNotice(undefined)}
-                      className="absolute right-4 bottom-16 z-20 max-w-96 cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-black/50"
-                    >
-                      {agentNotice}
-                    </button>
-                  )}
-
-                  {error && tabs.length > 0 && inWorkspace && (
-                    <button
-                      onClick={() => setError(undefined)}
-                      className="absolute right-4 bottom-4 z-20 max-w-96 cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro text-danger shadow-lg shadow-black/50"
-                    >
-                      {error}
-                    </button>
-                  )}
                 </div>
               ) : null}
 
               {!inWorkspace ? (
                 <Launcher
                   section={launcherSection}
-                  onOpenLocal={() => void openLocal()}
+                  onOpenLocal={() => openLocal()}
                   hosts={hosts}
                   projects={projects}
                   runningSessions={runningSessions}
@@ -3131,15 +3928,17 @@ function Workspace({
                   connectingHostId={connectingHostId}
                   openingFilesHostId={openingFilesHostId}
                   openingProjectId={openingProjectId}
-                  onConnect={(host, opts) => void connect(host, opts)}
+                  onConnect={(host, opts) => connect(host, opts)}
                   onFiles={(host) => void openFiles(host)}
                   onAgent={openAgentOnHost}
                   onEditHost={setEditor}
                   onDeleteHost={setPendingDelete}
-                  onOpenProject={(project) => void openProject(project)}
+                  onOpenProject={(project) => openProject(project)}
                   onEditProject={setProjectEditor}
                   onDeleteProject={setPendingDeleteProject}
-                  onReattach={(session) => void reattachSession(session)}
+                  onReattach={(session) => reattachSession(session)}
+                  keptByHost={keptByHost}
+                  onSessions={setSessionsHost}
                   onEndSession={(session) => void killRunningSession(session)}
                   onAddHost={() => {
                     setHostDraft(undefined);
@@ -3147,7 +3946,7 @@ function Workspace({
                   }}
                   onAddProject={() => setProjectEditor("new")}
                   onImport={() => setImportOpen(true)}
-                  onLocal={() => void openLocal()}
+                  onLocal={() => openLocal()}
                   onQuickConnect={handleQuickConnect}
                   onCreateGroup={(name, hostIds) => {
                     void (async () => {
@@ -3165,7 +3964,7 @@ function Workspace({
                   }}
                   agentLabel={(id) => agentDisplayName(agents, id)}
                 />
-              ) : tabs.length === 0 || !effectiveLayout ? (
+              ) : tabs.length === 0 ? (
                 <div className="grid size-full place-items-center gap-2 p-8 text-ui text-fg-muted">
                   <span>No open tabs.</span>
                   <button
@@ -3179,10 +3978,69 @@ function Workspace({
               ) : null}
             </>
           )}
+
+          <div
+            data-notices
+            className={cn(
+              "flex flex-col items-end gap-2",
+              nativeInFront
+                ? "shrink-0 has-[button]:border-t has-[button]:border-line has-[button]:px-4 has-[button]:py-2"
+                : "pointer-events-none absolute right-4 bottom-16 z-30 w-96 max-w-[calc(100%-2rem)]",
+            )}
+          >
+            {agentNotice && inWorkspace && (
+              <button
+                type="button"
+                onClick={() => setAgentNotice(undefined)}
+                className="pointer-events-auto max-w-full cursor-pointer rounded-md border border-accent/40 bg-elevated px-3 py-2 text-left text-micro text-fg shadow-lg shadow-shade/85"
+              >
+                {agentNotice}
+              </button>
+            )}
+            <ClosedTabToast
+              closed={workspace.closed}
+              note={tabNote}
+              hostName={(pane) => hostNameOf.current(pane)}
+              reopenKeys={keysOf("T")}
+              onReopen={reopenClosed}
+              onEnd={(id) => store.dispatch({ t: "letGo", id, shells: "end" })}
+              onDismissNote={() => setTabNote(undefined)}
+            />
+            {error && tabs.length > 0 && inWorkspace && (
+              <button
+                type="button"
+                title="Dismiss"
+                onClick={() => setError(undefined)}
+                className="pointer-events-auto max-w-full cursor-pointer rounded-md border border-danger/40 bg-elevated px-3 py-2 text-left text-micro wrap-anywhere text-danger shadow-lg shadow-shade/85"
+              >
+                {error}
+              </button>
+            )}
+          </div>
         </main>
       </div>
 
       <BlockMenuHost />
+
+      <CloseQuestionDialog open={closeAsked} place={closeAskedPlace} />
+
+      {sessionsHost && (
+        <HostSessionsDialog
+          key={sessionsHost.id}
+          host={sessionsHost}
+          elsewhere={openElsewhere}
+          onReattach={(name) => {
+            setSessionsHost(undefined);
+            reattachHostSession(sessionsHost, name);
+          }}
+          onEnd={(name) => endHostSession(sessionsHost.id, name)}
+          onClose={() => setSessionsHost(undefined)}
+        />
+      )}
+
+      {missedOutput && (
+        <MissedOutputDialog missed={missedOutput} onClose={() => setMissedOutput(undefined)} />
+      )}
 
       <CommandPalette
         open={paletteOpen}
@@ -3194,16 +4052,23 @@ function Workspace({
         inWorkspace={inWorkspace}
         hasWorkspaceTabs={tabs.length > 0}
         onOpenChange={setPaletteOpen}
-        onConnect={(host) => void connect(host)}
+        onConnect={(host) => connect(host)}
         onFiles={(host) => void openFiles(host)}
-        onOpenProject={(project) => void openProject(project)}
-        onReattach={(session) => void reattachSession(session)}
-        onLocal={() => void openLocal()}
+        onOpenProject={(project) => openProject(project)}
+        onReattach={(session) => reattachSession(session)}
+        onSessions={setSessionsHost}
+        canClose={Boolean(activeTab) && panesVisible}
+        canKeep={Boolean(activeTab?.muxName && !activeTab.projectId && activeTab.kind === "terminal")}
+        canReopen={Boolean(workspace.closed)}
+        onCloseTab={(wish) => activeId && closePane(activeId, wish)}
+        onReopenTab={() => reopenClosed()}
+        onLocal={() => openLocal()}
         onGoLauncher={goLauncher}
         onGoWorkspace={enterWorkspace}
-        onSplitRight={() => void splitPane("horizontal")}
-        onSplitDown={() => void splitPane("vertical")}
+        onSplitRight={() => splitPane("horizontal")}
+        onSplitDown={() => splitPane("vertical")}
         onToggleZoom={() => toggleZoom()}
+        onGoToPane={frontTab?.layout.type === "split" ? goToPaneBeside : undefined}
         onNewWindow={() => openNewWindow()}
         onMoveToNewWindow={() => void moveActiveToNewWindow()}
         onAddHost={() => {
@@ -3280,6 +4145,10 @@ function Workspace({
         }
       >
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-md border border-line bg-base px-3 py-2.5 text-micro">
+          <dt className="text-fg-subtle">Host</dt>
+          <dd className="m-0 break-words text-fg" data-selectable>
+            {hosts.find((host) => host.id === prompt?.hostId)?.label ?? "Not in the vault"}
+          </dd>
           <dt className="text-fg-subtle">Algorithm</dt>
           <dd className="m-0 font-mono text-fg" data-selectable>
             {prompt?.algorithm}

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Shows glyphs.txt on the alternate screen until a key is pressed: boxes, trees,
+# blocks, shades and separators, the sheet that scripts/glyph-rig measures.
+printf '\033[?1049h\033[?25l\033[H'
+cat "$HOME/glyphs.txt"
+stty -icanon -echo
+dd bs=1 count=1 >/dev/null 2>&1
+stty icanon echo
+printf '\033[?25h\033[?1049l'

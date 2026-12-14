@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "argon2 0.5.3",
  "async-trait",
@@ -1081,6 +1081,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
@@ -4323,7 +4324,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4333,12 +4334,14 @@ dependencies = [
 
 [[package]]
 name = "platform-desktop"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "bytes",
  "dirs",
  "keyring",
+ "mio 0.8.11",
+ "nix 0.28.0",
  "platform",
  "portable-pty",
  "thiserror 2.0.19",
@@ -4348,7 +4351,7 @@ dependencies = [
 
 [[package]]
 name = "platform-ios"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6628,11 +6631,12 @@ dependencies = [
 
 [[package]]
 name = "terminal-metal"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
  "block2",
+ "core",
  "dispatch2",
  "objc2",
  "objc2-app-kit",
@@ -6644,6 +6648,7 @@ dependencies = [
  "objc2-quartz-core",
  "parking_lot",
  "serde",
+ "serde_json",
  "tracing",
  "unicode-width 0.2.0",
  "uuid",
@@ -6651,12 +6656,15 @@ dependencies = [
 
 [[package]]
 name = "tethra"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
  "core",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "platform",
  "platform-desktop",
  "serde",
@@ -6682,7 +6690,7 @@ dependencies = [
 
 [[package]]
 name = "tethra-sync-server"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "argon2 0.5.3",
  "axum",

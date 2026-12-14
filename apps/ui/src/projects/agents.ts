@@ -45,12 +45,3 @@ export function agentDisplayName(
   const { agent } = resolveAgentForLaunch(agents, agentId);
   return agent?.name ?? agentId;
 }
-
-/** Prefer successor id when the stored agent is deprecated. */
-export function resolvedAgentId(
-  agents: AgentSpecDto[],
-  preferredId: string | null | undefined,
-): string | undefined {
-  const { agent } = resolveAgentForLaunch(agents, preferredId);
-  return agent?.id;
-}

@@ -1,0 +1,131 @@
+# Tethra starts bash with --rcfile naming this file. It reads what bash would
+# have read by itself, in the same order, and loads the app's hook.
+
+# What the app hands to this shell alone. It leaves the environment here,
+# before a file of the user's runs: neither those files nor any program this
+# shell starts get to see it. Of the key's 64 digits the marks use the first
+# 32; anything that is not such a key is none.
+__tethra_hookfile=${TETHRA_BASH_HOOK:-}
+__tethra_login=${TETHRA_BASH_LOGIN:-}
+__tethra_remove=${TETHRA_HOOK_RM:-}
+__tethra_key=${TETHRA_MARK_KEY:-}
+__tethra_row=${TETHRA_PROMPT_ROW:-}
+# Set when this shell takes the place of one whose last command is still open.
+__tethra_takes=${TETHRA_TAKES_OVER:-}
+unset TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW TETHRA_TAKES_OVER
+# The other digits are the line editor's of a zsh that takes this one's place.
+__tethra_rest=
+export -n __tethra_key __tethra_rest __tethra_row __tethra_takes
+case ${#__tethra_key}:$__tethra_key in
+  64:*[!0123456789abcdef]*) __tethra_key= ;;
+  64:*) __tethra_rest=${__tethra_key:32} __tethra_key=${__tethra_key:0:32} ;;
+  *) __tethra_key= ;;
+esac
+# The mark of a shell that has the hook. An app that was started from a tab
+# has it from that tab, and it would keep the hook of 0.5.1 out of a shell.
+unset TETHRA_SHELL_INTEGRATION
+
+# On a host the files were made for this shell alone, which has read this one.
+# They go before a file of the user's can end this shell or go on as another.
+# The shell keeps their texts, for one that takes its place; here it keeps the
+# name of the directory.
+__tethra_hooktext=
+__tethra_dir=${__tethra_hookfile%/*}
+__tethra_texts=()
+case $__tethra_remove$__tethra_hookfile in 1*/tethra-si.*/tethra.bash)
+  { __tethra_texts=("$(<"$__tethra_dir/.zshenv")" "$(<"$__tethra_dir/tethra.zsh")"
+    "$(<"$__tethra_dir/bashrc")" "$(<"$__tethra_hookfile")"); } 2>/dev/null
+  __tethra_hooktext=${__tethra_texts[3]}
+  command rm -f -- "$__tethra_dir"/{.zshenv,tethra.zsh,bashrc,tethra.bash} 2>/dev/null
+  command rmdir -- "$__tethra_dir" 2>/dev/null
+  __tethra_dir= ;;
+esac
+unset __tethra_remove
+
+# Loads the hook, once, without the user's aliases in its functions and
+# without the options that would end the shell at a test that says no, or put
+# what the hook sets into the environment.
+__tethra_load() {
+  unset -f __tethra_load
+  local aliases= options=$-
+  shopt -q expand_aliases && aliases=1
+  shopt -u expand_aliases
+  set +aeux
+  if [ -n "$__tethra_hooktext" ]; then
+    __tethra_read
+  elif [ -r "$__tethra_hookfile" ]; then
+    . "$__tethra_hookfile"
+  fi
+  unset -f __tethra_read
+  unset __tethra_hookfile __tethra_hooktext __tethra_key __tethra_row
+  [ -n "$aliases" ] && shopt -s expand_aliases
+  case $options in *a*) set -a ;; esac
+  case $options in *u*) set -u ;; esac
+  case $options in *x*) set -x ;; esac
+  case $options in *e*) set -e ;; esac
+  return 0
+}
+# A function of its own, which is what the hook returns from.
+__tethra_read() { eval "$__tethra_hooktext"; }
+# The hook binds a few keys. They go over the user's inputrc, which the first
+# `bind` makes bash read and which a start-up file may name, and under the
+# keys the start-up files bind themselves. So the hook is loaded before their
+# first `bind`, and after all of them if they have none.
+bind() {
+  unset -f bind
+  __tethra_load
+  bind "$@"
+}
+# When the user's files have run. One of them may have replaced
+# PROMPT_COMMAND, if the hook was loaded before that. The DEBUG trap they
+# leave is taken in by the hook at the first prompt.
+__tethra_boot() {
+  unset -f __tethra_boot
+  unset __tethra_login
+  # Where neither the host nor the account names a character set, readline
+  # takes a letter outside ASCII for single bytes. The terminal is UTF-8.
+  if [ -z "${LC_ALL+x}${LC_CTYPE+x}${LANG+x}" ]; then
+    local name
+    # With `pipefail` this fails although a name is found.
+    name=$(command locale -a 2>/dev/null | command grep -iE -m 1 '^(C|en_US)\.utf-?8$') || :
+    if [ -n "$name" ]; then
+      export LC_CTYPE="$name"
+      # It looks at the character set once, when a start-up file binds a key.
+      builtin bind 'set input-meta on' 2>/dev/null
+      builtin bind 'set output-meta on' 2>/dev/null
+      builtin bind 'set convert-meta off' 2>/dev/null
+    fi
+  fi
+  if [ -n "${__tethra_hookfile+waiting}" ]; then
+    # The user may have a function of that name by now.
+    case $(declare -f bind) in *__tethra_load*) unset -f bind ;; esac
+    __tethra_load
+  fi
+  if declare -F __tethra_order >/dev/null; then __tethra_order; fi
+}
+
+# A login names the account. A tab started without that name meets system
+# files that read $USER, and `set -u` then prints an error at every prompt.
+if [ -z "${USER+x}" ]; then
+  USER=$(command id -un 2>/dev/null) || USER=
+  export USER
+fi
+
+if [ -n "$__tethra_login" ]; then
+  # With an --rcfile bash is never a login shell: what one does is done here.
+  # The trap does a little more than it should: it also runs when the tab is
+  # closed, where a login shell leaves its logout file out.
+  logout() { exit "$@"; }
+  trap '[ -r ~/.bash_logout ] && . ~/.bash_logout' EXIT
+  [ -r /etc/profile ] && . /etc/profile
+  if [ -r ~/.bash_profile ]; then
+    . ~/.bash_profile
+  elif [ -r ~/.bash_login ]; then
+    . ~/.bash_login
+  elif [ -r ~/.profile ]; then
+    . ~/.profile
+  fi
+elif [ -r ~/.bashrc ]; then
+  . ~/.bashrc
+fi
+__tethra_boot

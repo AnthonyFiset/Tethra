@@ -3,37 +3,91 @@ import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { cn } from "../lib/cn";
 import {
   clearTerminalSearch,
+  findInTerminal,
   findTerminalNext,
   findTerminalPrevious,
-  focusTerminal,
+  limitTerminalSearch,
   onTerminalSearchResults,
 } from "./registry";
+import { chosenPlace, chosenRows, setFindOpener, type FindPlace } from "./blockFind";
+import { subscribeBlockChanges } from "./blocks";
+import { focusSessionInput } from "./input/focus";
 
 interface TerminalFindBarProps {
   sessionId: string;
   open: boolean;
   onClose: () => void;
+  /** Opens the bar. The menu of a block has Find only where this is given. */
+  onOpen?: () => void;
 }
 
 export function TerminalFindBar({
   sessionId,
   open,
   onClose,
+  onOpen,
 }: TerminalFindBarProps): React.JSX.Element | null {
+  const barRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // The chosen blocks that Find is limited to. null: it looks everywhere.
+  const [place, setPlace] = useState<FindPlace | null>(null);
+  const placeKey = place?.key;
   const [query, setQuery] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [resultIndex, setResultIndex] = useState(-1);
   const [resultCount, setResultCount] = useState(0);
 
+  const closeRef = useRef(onClose);
+  const openRef = useRef(onOpen);
+  useEffect(() => {
+    closeRef.current = onClose;
+    openRef.current = onOpen;
+  });
+
+  // Opened with a block chosen, the bar is for that block, also when it was
+  // open already and is asked for from the block's menu.
+  useEffect(() => {
+    setPlace(open ? chosenPlace(sessionId) : null);
+  }, [open, sessionId]);
+
+  const opens = onOpen !== undefined;
+  useEffect(() => {
+    if (!opens) return;
+    return setFindOpener(sessionId, () => {
+      openRef.current?.();
+      setPlace(chosenPlace(sessionId));
+      inputRef.current?.focus();
+    });
+  }, [opens, sessionId]);
+
+  // It goes with the choice to another block, and ends when the choice does.
+  useEffect(() => {
+    if (!open || placeKey === undefined) return;
+    return subscribeBlockChanges(sessionId, () => {
+      const now = chosenPlace(sessionId);
+      if (now) {
+        setPlace((was) => (was?.key === now.key && was.label === now.label ? was : now));
+        return;
+      }
+      // What ended it may have taken the keyboard already.
+      const typing = barRef.current?.contains(document.activeElement) ?? false;
+      closeRef.current();
+      if (typing) focusSessionInput(sessionId);
+    });
+  }, [open, placeKey, sessionId]);
+
   useEffect(() => {
     if (!open) return;
+    limitTerminalSearch(sessionId, placeKey === undefined ? null : () => chosenRows(sessionId));
     const unlisten = onTerminalSearchResults(sessionId, (index, count) => {
       setResultIndex(index);
       setResultCount(count);
     });
-    return unlisten;
-  }, [open, sessionId]);
+    return () => {
+      unlisten();
+      limitTerminalSearch(sessionId, null);
+    };
+  }, [open, placeKey, sessionId]);
 
   useEffect(() => {
     if (!open) {
@@ -55,18 +109,15 @@ export function TerminalFindBar({
       setResultCount(0);
       return;
     }
-    findTerminalNext(sessionId, query, {
-      caseSensitive,
-      incremental: true,
-    });
-  }, [query, caseSensitive, open, sessionId]);
+    findInTerminal(sessionId, query, caseSensitive);
+  }, [query, caseSensitive, open, placeKey, sessionId]);
 
   if (!open) return null;
 
   function close(): void {
     clearTerminalSearch(sessionId);
     onClose();
-    focusTerminal(sessionId);
+    focusSessionInput(sessionId);
   }
 
   function next(): void {
@@ -86,7 +137,9 @@ export function TerminalFindBar({
 
   return (
     <div
-      className="absolute top-2 right-2 z-40 flex items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-black/40"
+      ref={barRef}
+      // Below a pinned header (blockChrome.ts says how far it reaches).
+      className="absolute top-2 right-2 z-40 mt-(--block-pinned-h) flex max-w-[calc(100%-16px)] items-center gap-1 rounded-md border border-line-strong bg-elevated px-1.5 py-1 shadow-lg shadow-shade/65"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -94,21 +147,42 @@ export function TerminalFindBar({
           close();
           return;
         }
-        if (event.key === "Enter") {
+        // On a button of the bar, Enter presses that button.
+        if (event.key === "Enter" && event.target === inputRef.current) {
           event.preventDefault();
           event.stopPropagation();
-          if (event.shiftKey) prev();
-          else next();
+          // Up, from the newest match to older ones.
+          if (event.shiftKey) next();
+          else prev();
         }
       }}
     >
+      {place ? (
+        <span className="flex h-7 max-w-48 min-w-16 shrink-[2] items-center gap-0.5 rounded bg-active pl-2 text-ui text-fg">
+          <span className="truncate font-mono text-micro" title={`Only in: ${place.label}`}>
+            {place.label}
+          </span>
+          <button
+            type="button"
+            title="Search everything"
+            aria-label={`Only in ${place.label}. Search everything`}
+            onClick={() => {
+              setPlace(null);
+              inputRef.current?.focus();
+            }}
+            className="grid size-7 shrink-0 cursor-pointer place-items-center rounded text-fg-muted hover:bg-hover hover:text-fg"
+          >
+            <X size={12} />
+          </button>
+        </span>
+      ) : null}
       <input
         ref={inputRef}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="Find"
-        aria-label="Find in terminal"
-        className="h-7 w-40 rounded border border-line bg-base px-2 text-ui text-fg outline-none focus:border-accent"
+        placeholder={place ? "Find in block" : "Find"}
+        aria-label={place ? `Find in ${place.label}` : "Find in terminal"}
+        className="h-7 w-40 min-w-0 shrink rounded border border-line bg-base px-2 text-ui text-fg outline-none focus:border-accent"
       />
       <span
         className={cn(
@@ -120,7 +194,7 @@ export function TerminalFindBar({
       </span>
       <button
         type="button"
-        title="Previous (Shift+Enter)"
+        title="Previous (Enter)"
         aria-label="Previous match"
         onClick={prev}
         className="grid size-7 cursor-pointer place-items-center rounded text-fg-muted hover:bg-hover hover:text-fg"
@@ -129,7 +203,7 @@ export function TerminalFindBar({
       </button>
       <button
         type="button"
-        title="Next (Enter)"
+        title="Next (Shift+Enter)"
         aria-label="Next match"
         onClick={next}
         className="grid size-7 cursor-pointer place-items-center rounded text-fg-muted hover:bg-hover hover:text-fg"

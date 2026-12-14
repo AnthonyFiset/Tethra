@@ -1,4 +1,12 @@
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Keyboard,
   Monitor,
@@ -11,48 +19,47 @@ import {
 import { updateCheck } from "../lib/ipc";
 import type { SurfaceId } from "../surfaces/SurfaceShell";
 import { useChrome } from "../lib/ChromeContext";
-import { modKeyLabel, shiftModLabel, type ChromeStyle } from "../lib/chrome";
+import {
+  modKeyLabel,
+  paneModLabel,
+  shiftModLabel,
+  splitKeyLabels,
+  type ChromeStyle,
+} from "../lib/chrome";
 import {
   DEFAULTS,
+  PREFS,
   getChromeOpacity,
   getDefaultShell,
-    getLandingPref,
+  getLandingPref,
   getLoginShell,
   getMaterialPref,
-  getTerminalBell,
   getTerminalBlocksUi,
   getTerminalCopyOnSelect,
   getTerminalCursorBlink,
   getTerminalCursorStyle,
-  getTerminalEnginePref,
-  getTerminalFontFamily,
-  getTerminalFontSize,
   getTerminalLigatures,
-  getTerminalLineHeight,
-  getTerminalOpacity,
   getTerminalScrollback,
-    resetTerminalPrefs,
+  resetPref,
+  resetTerminalPrefs,
   setChromeOpacity,
   setDefaultShell,
-    setLandingPref,
+  setLandingPref,
   setLoginShell,
   setMaterialPref,
-  setTerminalBell,
+  setPref,
   setTerminalBlocksUi,
   setTerminalCopyOnSelect,
   setTerminalCursorBlink,
   setTerminalCursorStyle,
-  setTerminalEnginePref,
-  setTerminalFontFamily,
   setTerminalFontSize,
   setTerminalLigatures,
   setTerminalLineHeight,
-  setTerminalOpacity,
   setTerminalScrollback,
+  usePref,
   type CursorStylePref,
   type LandingPref,
   type MaterialPref,
-  type TerminalEnginePref,
 } from "../lib/prefs";
 import { cn } from "../lib/cn";
 import {
@@ -62,20 +69,24 @@ import {
 import type { MaterialCapabilities } from "../lib/ipc";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
-import { ErrorBanner, Field } from "./ui/Field";
 import { applyTerminalPrefs } from "../terminal/registry";
-import { isNativeMetalAvailable } from "../terminal/nativeMetal";
+import { TERMINAL_CAPS } from "../terminal/capabilities";
+import { ContrastRow } from "./settings/ContrastRow";
+import { EngineRow } from "./settings/EngineRow";
+import { AppearanceRow } from "./settings/AppearanceRow";
+import { FontRows } from "./settings/FontRow";
+import { FileEditorRow } from "./settings/FileEditorRow";
+import { ThemeFilesRow } from "./settings/ThemeFilesRow";
+import {
+  attachSettingsDialog,
+  missingRow,
+  type SettingsSectionId,
+  type SettingsTarget,
+} from "./settings/openSettings";
+import { ChoiceRow, FlagRow, PrefRow, RowTarget, SELECT, ToggleRow } from "./settings/rows";
+import { ThemePicker } from "./settings/ThemePicker";
 
-export type SettingsSectionId =
-  | "general"
-  | "appearance"
-  | "terminal"
-  | "shell"
-  | "keyboard"
-  | "advanced";
-
-/** Former settings sections that are now first-class surfaces. */
-export type MigratedSettingsSection = "vault" | "sync" | "ai" | "agents";
+export type { SettingsSectionId } from "./settings/openSettings";
 
 export function surfaceForSettingsSection(
   section: string,
@@ -103,19 +114,19 @@ const SECTIONS: Array<{
     id: "general",
     label: "General",
     icon: <Settings2 size={14} />,
-    keywords: "startup landing updates vault sync assist agents identities",
+    keywords: "startup landing restore tabs updates vault sync assist agents identities",
   },
   {
     id: "appearance",
     label: "Appearance",
     icon: <Palette size={14} />,
-    keywords: "theme sidebar density chrome",
+    keywords: "light dark mode match system theme file warp iterm2 kitty ghostty text contrast sidebar chrome window material opacity",
   },
   {
     id: "terminal",
     label: "Terminal",
     icon: <TerminalSquare size={14} />,
-    keywords: "font size ligature cursor scrollback copy",
+    keywords: "font family size weight line height ligature cursor scrollback copy paste clipboard links option alt meta key close tab exit history",
   },
   {
     id: "shell",
@@ -137,24 +148,6 @@ const SECTIONS: Array<{
   },
 ];
 
-/** Map palette search terms → settings section. */
-export function settingsSectionForQuery(
-  query: string,
-): SettingsSectionId | undefined {
-  const q = query.trim().toLowerCase();
-  if (!q) return undefined;
-  for (const entry of SECTIONS) {
-    if (
-      entry.label.toLowerCase().includes(q) ||
-      entry.keywords.includes(q) ||
-      entry.id.includes(q)
-    ) {
-      return entry.id;
-    }
-  }
-  return undefined;
-}
-
 export const SETTINGS_PALETTE_ENTRIES = SECTIONS.map((entry) => ({
   id: entry.id,
   label: entry.label,
@@ -168,7 +161,7 @@ function SectionHeading({
 }): React.JSX.Element {
   const entry = SECTIONS.find((item) => item.id === section);
   return (
-    <h3 className="mt-0 mb-5 border-b border-line pb-3 text-[15px] font-semibold text-fg">
+    <h3 className="m-0 shrink-0 border-b border-line px-5 pt-4 pb-3 text-[15px] font-semibold text-fg">
       {entry?.label ?? "Settings"}
     </h3>
   );
@@ -195,11 +188,29 @@ export function SettingsModal({
 }: SettingsModalProps): React.JSX.Element | null {
   const chrome = useChrome();
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+  const [target, setTarget] = useState<SettingsTarget>();
   const pageShell = chrome !== "mac";
 
-  useEffect(() => {
+  // Both run before paint and in this order, so that Settings opened for a
+  // row shows that row at once, in its own section.
+  useLayoutEffect(() => {
     if (open) setSection(initialSection);
+    else setTarget(undefined);
   }, [open, initialSection]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    return attachSettingsDialog((next) => {
+      setSection(next.section);
+      setTarget(next);
+    });
+  }, [open]);
+
+  const leaveTarget = useCallback(() => setTarget(undefined), []);
+  const rowTarget = useMemo(
+    () => ({ target, leave: leaveTarget }),
+    [target, leaveTarget],
+  );
 
   useEffect(() => {
     if (!open || !pageShell) return;
@@ -216,16 +227,21 @@ export function SettingsModal({
   if (!open) return null;
 
   const body = (
-    <SettingsBody
-      section={section}
-      setSection={setSection}
-      sidebarCollapsed={sidebarCollapsed}
-      onSidebarCollapsedChange={onSidebarCollapsedChange}
-      onOpenSurface={onOpenSurface}
-      appVersion={appVersion}
-      chrome={chrome}
-      tall={pageShell}
-    />
+    <RowTarget.Provider value={rowTarget}>
+      <SettingsBody
+        section={section}
+        setSection={(id) => {
+          setSection(id);
+          leaveTarget();
+        }}
+        sidebarCollapsed={sidebarCollapsed}
+        onSidebarCollapsedChange={onSidebarCollapsedChange}
+        onOpenSurface={onOpenSurface}
+        appVersion={appVersion}
+        chrome={chrome}
+        tall={pageShell}
+      />
+    </RowTarget.Provider>
   );
 
   if (pageShell) {
@@ -242,7 +258,7 @@ export function SettingsModal({
             type="button"
             aria-label="Close settings"
             onClick={onClose}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover hover:text-fg"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-fg-subtle transition-colors hover:bg-hover active:bg-active hover:text-fg"
           >
             <X size={16} />
           </button>
@@ -288,22 +304,46 @@ function SettingsBody({
   chrome: ChromeStyle;
   tall: boolean;
 }): React.JSX.Element {
+  const { target, leave } = useContext(RowTarget);
+  const rows = useRef<HTMLDivElement>(null);
+
+  // The rows on screen have answered by now: the effects of children run
+  // first. A request for a row that is not among them ends here, at its
+  // section, instead of waiting for the row. The same when the section
+  // changes under a request, as it does when the app shell asks for one:
+  // the row would otherwise answer the next time its section is shown.
+  useLayoutEffect(() => {
+    const node = rows.current;
+    if (!target || !node) return;
+    const shown = Array.from(
+      node.querySelectorAll<HTMLElement>("[data-settings-row]"),
+      (row) => row.dataset.settingsRow ?? "",
+    );
+    if (missingRow(target, shown)) leave();
+  }, [target, leave, section]);
+
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-h-0 max-md:flex-col">
       <nav
         aria-label="Settings sections"
-        className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-line bg-surface p-2"
+        className={cn(
+          "flex w-44 shrink-0 flex-col gap-0.5 border-r border-line bg-surface p-2",
+          "max-md:w-full max-md:flex-row max-md:flex-wrap max-md:border-r-0 max-md:border-b",
+          // Clear of the dialog's close button.
+          !tall && "max-md:pr-12",
+        )}
       >
         {SECTIONS.map((entry) => (
           <button
             key={entry.id}
             type="button"
+            aria-current={section === entry.id ? "page" : undefined}
             onClick={() => setSection(entry.id)}
             className={cn(
-              "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
+              "flex shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
               section === entry.id
                 ? "bg-active text-fg"
-                : "text-fg-muted hover:bg-hover/60 hover:text-fg",
+                : "text-fg-muted hover:bg-hover/60 active:bg-active hover:text-fg",
             )}
           >
             <span
@@ -317,34 +357,48 @@ function SettingsBody({
           </button>
         ))}
       </nav>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Above what scrolls, so that nothing passes under the dialog's close button. */}
         <SectionHeading section={section} />
-        {section === "general" && (
-          <GeneralSection
-            appVersion={appVersion}
-            onOpenSurface={onOpenSurface}
-          />
-        )}
-        {section === "appearance" && (
-          <AppearanceSection
-            sidebarCollapsed={sidebarCollapsed}
-            onSidebarCollapsedChange={onSidebarCollapsedChange}
-            chrome={chrome}
-          />
-        )}
-        {section === "terminal" && <TerminalSection />}
-        {section === "shell" && <ShellSection />}
-        {section === "keyboard" && <KeyboardSection chrome={chrome} />}
-        {section === "advanced" && (
-          <AdvancedSection
-            onResetSidebar={() => onSidebarCollapsedChange(false)}
-            appVersion={appVersion}
-          />
-        )}
+        {/* Another element for each, so that a section begins at its first row
+            and not as far down as the one before was read. */}
+        <div key={section} ref={rows} className="min-h-0 flex-1 scroll-y-5 py-5 pl-5">
+          {section === "general" && (
+            <GeneralSection
+              appVersion={appVersion}
+              onOpenSurface={onOpenSurface}
+            />
+          )}
+          {section === "appearance" && (
+            <AppearanceSection
+              sidebarCollapsed={sidebarCollapsed}
+              onSidebarCollapsedChange={onSidebarCollapsedChange}
+              chrome={chrome}
+            />
+          )}
+          {section === "terminal" && <TerminalSection chrome={chrome} />}
+          {section === "shell" && <ShellSection />}
+          {section === "keyboard" && <KeyboardSection chrome={chrome} />}
+          {section === "advanced" && (
+            <AdvancedSection
+              onResetSidebar={() => onSidebarCollapsedChange(false)}
+              appVersion={appVersion}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
 }
+
+/**
+ * The look of a control whose action is running. Such a control is marked
+ * `aria-disabled` and ignores a second go; it is never `disabled`, because a
+ * disabled control gives up the keyboard focus. The focus would fall to the
+ * page behind Settings, and the next key press would be typed into the
+ * terminal there.
+ */
+const WORKING = "pointer-events-none opacity-45";
 
 function GeneralSection({
   appVersion,
@@ -377,7 +431,7 @@ function GeneralSection({
           <button
             key={id}
             type="button"
-            className="flex w-full cursor-pointer items-center justify-between border-b border-line px-4 py-2.5 text-left text-ui text-fg transition-colors last:border-b-0 hover:bg-hover"
+            className="flex w-full cursor-pointer items-center justify-between border-b border-line px-4 py-2.5 text-left text-ui text-fg transition-colors last:border-b-0 focus-visible:-outline-offset-2 hover:bg-hover active:bg-active"
             onClick={() => onOpenSurface(id)}
           >
             {label}
@@ -386,12 +440,14 @@ function GeneralSection({
         ))}
       </div>
       <PrefRow
+        row="general.landing"
         title="Default landing"
         detail="Where the main window opens after unlock"
         defaultLabel="Launcher"
       >
         <select
-          className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+          aria-label="Default landing"
+          className={SELECT}
           value={landing}
           onChange={(event) => {
             const next = event.target.value as LandingPref;
@@ -403,14 +459,25 @@ function GeneralSection({
           <option value="workspace">Last workspace</option>
         </select>
       </PrefRow>
+      {TERMINAL_CAPS.restoreWorkspace && (
+        <FlagRow
+          row="general.restoreTabs"
+          title="Open the last tabs again"
+          detail="With their order and splits, when Tethra starts. A tab on a host with tmux goes on with what ran in it. A local one gets a new shell in the directory it was in."
+          pref="restoreWorkspace"
+        />
+      )}
       <PrefRow
+        row="general.updates"
         title="Check for updates"
         detail={appVersion ? `Current ${appVersion}` : "Ask the sync host"}
       >
         <Button
           variant="subtle"
-          disabled={busy}
+          aria-disabled={busy || undefined}
+          className={cn(busy && WORKING)}
           onClick={() => {
+            if (busy) return;
             setBusy(true);
             setUpdateMsg(undefined);
             void updateCheck()
@@ -448,9 +515,6 @@ function AppearanceSection({
   const [chromeOpacity, setChromeOpacityState] = useState(() =>
     getChromeOpacity(),
   );
-  const [terminalOpacity, setTerminalOpacityState] = useState(() =>
-    getTerminalOpacity(),
-  );
   const [caps, setCaps] = useState<MaterialCapabilities>();
   const [statusMsg, setStatusMsg] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -479,13 +543,19 @@ function AppearanceSection({
 
   return (
     <div className="flex flex-col gap-4">
+      <AppearanceRow />
+      <ThemePicker />
+      <ThemeFilesRow />
+      <ContrastRow />
       <PrefRow
+        row="appearance.sidebar"
         title="Sidebar"
         detail="Expanded shows labels; rail is icon-only"
         defaultLabel="Expanded"
       >
         <select
-          className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+          aria-label="Sidebar"
+          className={SELECT}
           value={sidebarCollapsed ? "rail" : "expanded"}
           onChange={(event) => {
             onSidebarCollapsedChange(event.target.value === "rail");
@@ -495,18 +565,24 @@ function AppearanceSection({
           <option value="rail">Rail</option>
         </select>
       </PrefRow>
-      <PrefRow title="Chrome style" detail="Resolved from the host OS">
+      <PrefRow
+        row="appearance.chrome"
+        title="Chrome style"
+        detail="Resolved from the host OS"
+      >
         <span className="font-mono text-micro text-fg-muted uppercase">
           {chrome}
         </span>
       </PrefRow>
       <PrefRow
+        row="appearance.material"
         title="Window material"
         detail={
-          caps?.note ??
-          "Opaque keeps the WebGL terminal solid. Vibrant is chrome-only translucency."
+          (chrome === "mac" ? undefined : caps?.note) ??
+          "What shows through the sidebar and the title bar. The terminal is always solid."
         }
         defaultLabel="Opaque"
+        atDefault={material === DEFAULTS.material}
         onReset={() => {
           setChromeOpacityState(DEFAULTS.chromeOpacity);
           setChromeOpacity(DEFAULTS.chromeOpacity);
@@ -514,10 +590,12 @@ function AppearanceSection({
         }}
       >
         <select
-          className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+          aria-label="Window material"
+          className={cn(SELECT, busy && WORKING)}
           value={material}
-          disabled={busy}
+          aria-disabled={busy || undefined}
           onChange={(event) => {
+            if (busy) return;
             void commitMaterial(event.target.value as MaterialPref);
           }}
         >
@@ -530,71 +608,59 @@ function AppearanceSection({
         </select>
       </PrefRow>
       {(material === "custom" || material === "vibrant" || material === "acrylic") && (
-        <>
-          <PrefRow
-            title="Chrome opacity"
-            detail="Sidebar, titlebar, launcher — not the terminal"
-            defaultLabel={`${DEFAULTS.chromeOpacity}%`}
-            onReset={() => {
-              setChromeOpacityState(DEFAULTS.chromeOpacity);
-              setChromeOpacity(DEFAULTS.chromeOpacity);
+        <PrefRow
+          row="appearance.chromeOpacity"
+          title="Chrome opacity"
+          detail="Sidebar, title bar and launcher. The terminal is always solid."
+          defaultLabel={`${DEFAULTS.chromeOpacity}%`}
+          atDefault={chromeOpacity === DEFAULTS.chromeOpacity}
+          onReset={() => {
+            setChromeOpacityState(DEFAULTS.chromeOpacity);
+            setChromeOpacity(DEFAULTS.chromeOpacity);
+            void applyWindowMaterial(material);
+          }}
+        >
+          <input
+            aria-label="Chrome opacity"
+            type="range"
+            min={85}
+            max={100}
+            value={chromeOpacity}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setChromeOpacityState(next);
+              setChromeOpacity(next);
               void applyWindowMaterial(material);
             }}
-          >
-            <input
-              type="range"
-              min={85}
-              max={100}
-              value={chromeOpacity}
-              onChange={(event) => {
-                const next = Number(event.target.value);
-                setChromeOpacityState(next);
-                setChromeOpacity(next);
-                void applyWindowMaterial(material);
-              }}
-            />
-            <span className="w-10 text-right font-mono text-micro text-fg-muted">
-              {chromeOpacity}%
-            </span>
-          </PrefRow>
-          <PrefRow
-            title="Terminal opacity"
-            detail="Kept opaque for WebGL stability (reserved)"
-            defaultLabel="100%"
-          >
-            <input
-              type="range"
-              min={85}
-              max={100}
-              value={terminalOpacity}
-              disabled
-              onChange={(event) => {
-                const next = Number(event.target.value);
-                setTerminalOpacityState(next);
-                setTerminalOpacity(next);
-              }}
-            />
-            <span className="w-10 text-right font-mono text-micro text-fg-muted">
-              {terminalOpacity}%
-            </span>
-          </PrefRow>
-        </>
+          />
+          <span className="w-10 text-right font-mono text-micro text-fg-muted">
+            {chromeOpacity}%
+          </span>
+        </PrefRow>
       )}
       {statusMsg && (
         <p className="m-0 text-micro text-fg-muted">{statusMsg}</p>
       )}
-      <p className="m-0 text-micro text-fg-subtle">
-        On Windows the accent follows the system color. macOSPrivateApi is
-        enabled for vibrancy (signed .dmg distribution, not Mac App Store).
-      </p>
+      {chrome === "win" && (
+        <p className="m-0 text-micro text-fg-subtle">
+          The accent follows the Windows accent color.
+        </p>
+      )}
     </div>
   );
 }
 
-function TerminalSection(): React.JSX.Element {
-  const [fontSize, setFontSize] = useState(() => getTerminalFontSize());
-  const [fontFamily, setFontFamily] = useState(() => getTerminalFontFamily());
-  const [lineHeight, setLineHeight] = useState(() => getTerminalLineHeight());
+const CURSOR_NAMES: Record<CursorStylePref, string> = {
+  bar: "Bar",
+  block: "Block",
+  underline: "Underline",
+};
+
+function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element {
+  // Read from the store, not kept here: the store rounds what it is given to
+  // its step, and zoom changes the size while Settings is open.
+  const fontSize = usePref("fontSize");
+  const lineHeight = usePref("lineHeight");
   const [ligatures, setLigatures] = useState(() => getTerminalLigatures());
   const [cursorBlink, setCursorBlink] = useState(() =>
     getTerminalCursorBlink(),
@@ -603,15 +669,11 @@ function TerminalSection(): React.JSX.Element {
     getTerminalCursorStyle(),
   );
   const [scrollback, setScrollback] = useState(() => getTerminalScrollback());
+  const historyRows = usePref("restoreHistoryRows");
   const [copyOnSelect, setCopyOnSelect] = useState(() =>
     getTerminalCopyOnSelect(),
   );
   const [blocksUi, setBlocksUi] = useState(() => getTerminalBlocksUi());
-  const [enginePref, setEnginePref] = useState<TerminalEnginePref>(() =>
-    getTerminalEnginePref(),
-  );
-  const [bell, setBell] = useState(() => getTerminalBell());
-  const metalAvailable = isNativeMetalAvailable();
 
   function apply(): void {
     applyTerminalPrefs();
@@ -619,102 +681,55 @@ function TerminalSection(): React.JSX.Element {
 
   return (
     <div className="flex flex-col gap-4">
-      {metalAvailable && (
-        <PrefRow
-          title="Terminal engine"
-          detail="Native Metal GPU renders directly via CoreText & CAMetalLayer (applies to new tabs)"
-          defaultLabel="Auto (Metal)"
-          onReset={() => {
-            setEnginePref(DEFAULTS.terminalEngine);
-            setTerminalEnginePref(DEFAULTS.terminalEngine);
-          }}
-        >
-          <select
-            className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
-            value={enginePref}
-            onChange={(event) => {
-              const next = event.target.value as TerminalEnginePref;
-              setEnginePref(next);
-              setTerminalEnginePref(next);
-            }}
-          >
-            <option value="auto">Auto (Native Metal GPU)</option>
-            <option value="native-metal">Native Metal (GPU)</option>
-            <option value="xterm">xterm.js (WebView)</option>
-          </select>
-        </PrefRow>
-      )}
+      <EngineRow />
+      <FontRows />
       <PrefRow
-        title="Font family"
-        detail="Monospace stack for the terminal"
-        defaultLabel={DEFAULTS.fontFamily}
-        onReset={() => {
-          setFontFamily(DEFAULTS.fontFamily);
-          setTerminalFontFamily(DEFAULTS.fontFamily);
-          apply();
-        }}
-      >
-        <select
-          className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
-          value={fontFamily}
-          onChange={(event) => {
-            setFontFamily(event.target.value);
-            setTerminalFontFamily(event.target.value);
-            apply();
-          }}
-        >
-          <option value="JetBrains Mono Variable">JetBrains Mono</option>
-          <option value="SF Mono">SF Mono</option>
-          <option value="Menlo">Menlo</option>
-          <option value="Cascadia Code">Cascadia Code</option>
-          <option value="Consolas">Consolas</option>
-        </select>
-      </PrefRow>
-      <PrefRow
+        row="terminal.fontSize"
         title="Font size"
-        detail="Live terminals update immediately"
+        detail="Open terminals follow at once."
         defaultLabel={`${DEFAULTS.fontSize}px`}
+        atDefault={fontSize === DEFAULTS.fontSize}
         onReset={() => {
-          setFontSize(DEFAULTS.fontSize);
           setTerminalFontSize(DEFAULTS.fontSize);
           apply();
         }}
       >
         <input
           type="range"
-          min={10}
-          max={20}
+          aria-label="Font size"
+          min={PREFS.fontSize.min}
+          max={PREFS.fontSize.max}
+          step={PREFS.fontSize.step}
           value={fontSize}
           onChange={(event) => {
-            const next = Number(event.target.value);
-            setFontSize(next);
-            setTerminalFontSize(next);
+            setTerminalFontSize(Number(event.target.value));
             apply();
           }}
         />
-        <span className="w-8 text-right font-mono text-micro text-fg-muted">
-          {fontSize}
+        <span className="w-10 text-right font-mono text-micro text-fg-muted">
+          {fontSize}px
         </span>
       </PrefRow>
       <PrefRow
+        row="terminal.lineHeight"
         title="Line height"
-        detail="Spacing between terminal rows"
-        defaultLabel={String(DEFAULTS.lineHeight)}
+        detail="The height of a row, as a multiple of the font's own."
+        defaultLabel={DEFAULTS.lineHeight.toFixed(2)}
+        atDefault={lineHeight === DEFAULTS.lineHeight}
         onReset={() => {
-          setLineHeight(DEFAULTS.lineHeight);
           setTerminalLineHeight(DEFAULTS.lineHeight);
           apply();
         }}
       >
         <input
           type="range"
-          min={100}
-          max={160}
+          aria-label="Line height"
+          min={PREFS.lineHeight.min * 100}
+          max={PREFS.lineHeight.max * 100}
+          step={PREFS.lineHeight.step * 100}
           value={Math.round(lineHeight * 100)}
           onChange={(event) => {
-            const next = Number(event.target.value) / 100;
-            setLineHeight(next);
-            setTerminalLineHeight(next);
+            setTerminalLineHeight(Number(event.target.value) / 100);
             apply();
           }}
         />
@@ -723,8 +738,9 @@ function TerminalSection(): React.JSX.Element {
         </span>
       </PrefRow>
       <ToggleRow
+        row="terminal.ligatures"
         title="Ligatures"
-        detail="Coding ligatures in JetBrains Mono"
+        detail="Draws pairs such as => and != as one sign, in a font that has them."
         defaultOn={DEFAULTS.ligatures}
         checked={ligatures}
         onChange={(on) => {
@@ -734,9 +750,15 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <PrefRow
+        row="terminal.cursor"
         title="Cursor style"
-        detail="Block, underline, or bar"
-        defaultLabel={DEFAULTS.cursorStyle}
+        detail={
+          TERMINAL_CAPS.promptCaretStyle
+            ? "In the terminal and in the prompt box."
+            : "In the terminal. The prompt box always has a bar."
+        }
+        defaultLabel={CURSOR_NAMES[DEFAULTS.cursorStyle]}
+        atDefault={cursorStyle === DEFAULTS.cursorStyle}
         onReset={() => {
           setCursorStyle(DEFAULTS.cursorStyle);
           setTerminalCursorStyle(DEFAULTS.cursorStyle);
@@ -744,7 +766,8 @@ function TerminalSection(): React.JSX.Element {
         }}
       >
         <select
-          className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+          aria-label="Cursor style"
+          className={SELECT}
           value={cursorStyle}
           onChange={(event) => {
             const next = event.target.value as CursorStylePref;
@@ -753,14 +776,17 @@ function TerminalSection(): React.JSX.Element {
             apply();
           }}
         >
-          <option value="bar">Bar</option>
-          <option value="block">Block</option>
-          <option value="underline">Underline</option>
+          {Object.entries(CURSOR_NAMES).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </PrefRow>
       <ToggleRow
+        row="terminal.cursorBlink"
         title="Cursor blink"
-        detail="Blinking cursor"
+        detail="In the terminal and in the prompt box."
         defaultOn={DEFAULTS.cursorBlink}
         checked={cursorBlink}
         onChange={(on) => {
@@ -770,9 +796,11 @@ function TerminalSection(): React.JSX.Element {
         }}
       />
       <PrefRow
+        row="terminal.scrollback"
         title="Scrollback"
         detail="Lines retained above the viewport"
         defaultLabel={`${DEFAULTS.scrollback.toLocaleString()} lines`}
+        atDefault={scrollback === DEFAULTS.scrollback}
         onReset={() => {
           setScrollback(DEFAULTS.scrollback);
           setTerminalScrollback(DEFAULTS.scrollback);
@@ -780,7 +808,8 @@ function TerminalSection(): React.JSX.Element {
         }}
       >
         <select
-          className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
+          aria-label="Scrollback"
+          className={SELECT}
           value={scrollback}
           onChange={(event) => {
             const next = Number(event.target.value);
@@ -796,6 +825,7 @@ function TerminalSection(): React.JSX.Element {
         </select>
       </PrefRow>
       <ToggleRow
+        row="terminal.copyOnSelect"
         title="Copy on select"
         detail="Copy selection to the clipboard automatically"
         defaultOn={DEFAULTS.copyOnSelect}
@@ -806,9 +836,27 @@ function TerminalSection(): React.JSX.Element {
           apply();
         }}
       />
+      {TERMINAL_CAPS.confirmPaste && (
+        <FlagRow
+          row="terminal.confirmPaste"
+          title="Confirm before pasting several lines"
+          detail="Asks when the lines could run as they arrive. Hidden control characters and very large pastes always ask."
+          pref="confirmMultilinePaste"
+        />
+      )}
+      {TERMINAL_CAPS.osc52 && (
+        <ChoiceRow
+          row="terminal.clipboard"
+          title="Programs can use the clipboard"
+          detail="Lets programs, including ones over SSH and in tmux, copy to the clipboard. Reading it stays off unless you choose it."
+          pref="osc52"
+          labels={{ off: "Never", write: "Copy only", readWrite: "Copy and read" }}
+        />
+      )}
       <ToggleRow
-        title="Command bar & block headers"
-        detail="Warp-style bottom input box and OSC 133 block overlays (off = direct terminal)"
+        row="terminal.blocks"
+        title="Prompt box and block headers"
+        detail="A box to write commands in and a header over each command. Off, you type straight into the terminal."
         defaultOn={DEFAULTS.blocksUi}
         checked={blocksUi}
         onChange={(on) => {
@@ -817,34 +865,151 @@ function TerminalSection(): React.JSX.Element {
           apply();
         }}
       />
-      <ToggleRow
-        title="Audible bell"
-        detail="Stored preference — visual BEL handling comes with notifications"
-        defaultOn={DEFAULTS.bell}
-        checked={bell}
-        onChange={(on) => {
-          setBell(on);
-          setTerminalBell(on);
-        }}
-      />
-      <p className="m-0 text-micro text-fg-subtle">
-        Option-as-Meta is on for macOS readline / agent keybindings.
-      </p>
+      {TERMINAL_CAPS.blockSpacing && (
+        <ChoiceRow
+          row="terminal.blockSpacing"
+          title="Space between commands"
+          detail="An empty row above each prompt, unless yours has one already. New tabs use it, and only with block headers on; open ones stay as they are."
+          pref="blockSpacing"
+          labels={{ comfortable: "One row", compact: "None" }}
+        />
+      )}
+      {TERMINAL_CAPS.outputPlace && (
+        <ChoiceRow
+          row="terminal.outputPlace"
+          title="Where short output stands"
+          detail="Output that does not fill the window. At the top is how terminals without a prompt box do it."
+          pref="outputPlace"
+          labels={{ box: "Next to the prompt box", top: "At the top" }}
+        />
+      )}
+      {TERMINAL_CAPS.inputSuggestions && (
+        <FlagRow
+          row="terminal.suggestions"
+          title="Suggest commands in the prompt box"
+          detail="From those you ran in the same tab and, in zsh, from the shell's own history, which the list of commands shows as well. The Right arrow takes one. They are kept in memory until the tab closes; a command that begins with a space is not."
+          pref="inputSuggestions"
+        />
+      )}
+      {TERMINAL_CAPS.inputCompletionMenu && (
+        <FlagRow
+          row="terminal.completions"
+          title="Show completions as a list"
+          detail="Tab opens what the shell has to choose from above the prompt box. For now in zsh 5.9 and later; elsewhere, and when this is off, Tab does what it does in your shell."
+          pref="inputCompletionMenu"
+        />
+      )}
+      {TERMINAL_CAPS.blockStickyHeader && (
+        <FlagRow
+          row="terminal.stickyHeader"
+          title="Keep a long command's header in view"
+          detail="While you scroll through its output, the command stays at the top."
+          pref="blockStickyHeader"
+        />
+      )}
+      {/* Elsewhere the key is Alt, and Alt is Meta already. */}
+      {TERMINAL_CAPS.optionKey && chrome === "mac" && (
+        <ChoiceRow
+          row="terminal.optionKey"
+          title="Option key"
+          detail="Meta sends shortcuts to shells and agents, such as Option+B for one word back, and still types what your keyboard has only there, like @ or |. Characters types symbols and accents."
+          pref="optionKey"
+          labels={{
+            meta: "Meta",
+            compose: "Characters",
+            leftMeta: "Left is Meta, right types characters",
+            rightMeta: "Right is Meta, left types characters",
+          }}
+        />
+      )}
+      {TERMINAL_CAPS.linkOpen && (
+        <ChoiceRow
+          row="terminal.links"
+          title="Open links with"
+          detail="Web addresses in the output open in your browser. Any other link is copied."
+          pref="linkOpen"
+          labels={{
+            cmdClick: chrome === "mac" ? "Command-click" : "Ctrl-click",
+            click: "Click",
+          }}
+        />
+      )}
+      {TERMINAL_CAPS.fileEditor && <FileEditorRow />}
+      {TERMINAL_CAPS.newTabFolder && (
+        <ChoiceRow
+          row="terminal.newTabFolder"
+          title="New tabs and splits start in"
+          detail="The folder of the tab in front is used on its own machine only: here, or on the same host. A tab that comes back keeps the folder it had."
+          pref="newTabFolder"
+          labels={{ current: "The folder of the tab in front", home: "The home folder" }}
+        />
+      )}
+      {TERMINAL_CAPS.closeTabOnExit && (
+        <ChoiceRow
+          row="terminal.closeTabOnExit"
+          title="Close a tab when its shell exits"
+          detail="Leaving the shell yourself counts as a clean exit. A tab whose shell ends with an error stays, so its last lines can be read. A lost connection never closes a tab."
+          pref="closeTabOnExit"
+          labels={{ clean: "After a clean exit", always: "Always", never: "Never" }}
+        />
+      )}
+      {TERMINAL_CAPS.closeRunning && (
+        <ChoiceRow
+          row="terminal.closeRunning"
+          title="When a tab with a running program is closed"
+          detail="Only a host with tmux can keep it running. Elsewhere, Tethra asks instead. What it cannot see on a host is never ended."
+          pref="closeRunning"
+          labels={{ ask: "Ask", detach: "Keep it running", end: "End it" }}
+        />
+      )}
+      {TERMINAL_CAPS.restoreHistoryRows && (
+        <PrefRow
+          row="terminal.history"
+          title="History in a tab that comes back"
+          detail="Lines that tmux has kept on the host, above the screen of the tab"
+          defaultLabel={`${DEFAULTS.restoreHistoryRows.toLocaleString()} lines`}
+          atDefault={historyRows === DEFAULTS.restoreHistoryRows}
+          onReset={() => resetPref("restoreHistoryRows")}
+        >
+          <select
+            aria-label="History in a tab that comes back"
+            className={SELECT}
+            value={historyRows}
+            onChange={(event) => setPref("restoreHistoryRows", Number(event.target.value))}
+          >
+            <option value={0}>None</option>
+            <option value={1000}>1,000</option>
+            <option value={5000}>5,000</option>
+          </select>
+        </PrefRow>
+      )}
+      {TERMINAL_CAPS.screenReaderMode && (
+        <FlagRow
+          row="terminal.screenReader"
+          title="Screen reader support"
+          detail="Lets a screen reader such as VoiceOver read the terminal's rows and speak new output. Output takes a little longer to appear."
+          pref="screenReaderMode"
+        />
+      )}
+      {TERMINAL_CAPS.bell && (
+        <ChoiceRow
+          row="terminal.bell"
+          title="Bell"
+          detail="What happens when a program rings it."
+          pref="bellMode"
+          labels={{ off: "Nothing", visual: "Flash", sound: "Sound" }}
+        />
+      )}
       <Button
         variant="ghost"
         onClick={() => {
           resetTerminalPrefs();
-          setFontSize(DEFAULTS.fontSize);
-          setFontFamily(DEFAULTS.fontFamily);
-          setLineHeight(DEFAULTS.lineHeight);
           setLigatures(DEFAULTS.ligatures);
           setCursorBlink(DEFAULTS.cursorBlink);
           setCursorStyle(DEFAULTS.cursorStyle);
           setScrollback(DEFAULTS.scrollback);
           setCopyOnSelect(DEFAULTS.copyOnSelect);
           setBlocksUi(DEFAULTS.blocksUi);
-          setEnginePref(DEFAULTS.terminalEngine);
-          setBell(DEFAULTS.bell);
           apply();
         }}
       >
@@ -861,15 +1026,18 @@ function ShellSection(): React.JSX.Element {
   return (
     <div className="flex flex-col gap-4">
       <PrefRow
+        row="shell.default"
         title="Default local shell"
         detail="Empty uses $SHELL / system default. Applies to new local terminals."
         defaultLabel="System"
+        atDefault={shell === DEFAULTS.defaultShell}
         onReset={() => {
           setShell(DEFAULTS.defaultShell);
           setDefaultShell(DEFAULTS.defaultShell);
         }}
       >
         <input
+          aria-label="Default local shell"
           className="h-8 w-48 rounded-md border border-line bg-base px-2 font-mono text-ui text-fg"
           value={shell}
           placeholder="/bin/zsh"
@@ -880,6 +1048,7 @@ function ShellSection(): React.JSX.Element {
         />
       </PrefRow>
       <ToggleRow
+        row="shell.login"
         title="Login shell"
         detail="Pass -l when spawning the local shell"
         defaultOn={DEFAULTS.loginShell}
@@ -905,6 +1074,7 @@ function KeyboardSection({
 }): React.JSX.Element {
   const mod = modKeyLabel(chrome);
   const shiftMod = shiftModLabel(chrome);
+  const split = splitKeyLabels(chrome);
   const [query, setQuery] = useState("");
   const rows = [
     ["Command palette", `${mod}K`],
@@ -914,13 +1084,26 @@ function KeyboardSection({
     ["Launcher ↔ Workspace", chrome === "mac" ? "⌘Esc" : "Ctrl+Esc"],
     ["Clear terminal", `${shiftMod}K`],
     ["Find in terminal", chrome === "mac" ? "⌘F" : "Ctrl+Shift+F"],
+    ["Commands of this session", chrome === "mac" ? "⌘R" : "Ctrl+Shift+R"],
     ["Close tab", `${mod}W`],
-    ["New tab", `${mod}T`],
-    ["Split right", chrome === "mac" ? "⌘\\" : "Ctrl+\\"],
-    ["Split down", chrome === "mac" ? "⇧⌘\\" : "Ctrl+Shift+\\"],
+    // Elsewhere Ctrl+T is the shell's.
+    ...(chrome === "mac" ? [["New tab", "⌘T"]] : []),
+    ["New local tab", `${shiftMod}N`],
+    ["Split right", `${split.right} or ${mod}\\`],
+    ["Split down", `${split.down} or ${shiftMod}\\`],
+    ["Go to the pane beside", `${paneModLabel(chrome)}arrow`],
     ["Zoom pane", chrome === "mac" ? "⇧⌘↩" : "Ctrl+Shift+Enter"],
     ["Copy", chrome === "mac" ? "⌘C" : "Ctrl+Shift+C"],
     ["Paste", chrome === "mac" ? "⌘V" : "Ctrl+Shift+V"],
+    ["Open a link", chrome === "mac" ? "⌘ click" : "Ctrl+click"],
+    ...(chrome === "mac"
+      ? [
+          ["Select all", "⌘A"],
+          ["Bigger text", "⌘+"],
+          ["Smaller text", "⌘-"],
+          ["Text at its standard size", "⌘0"],
+        ]
+      : []),
   ];
   const filtered = rows.filter(([label, shortcut]) => {
     const q = query.trim().toLowerCase();
@@ -934,6 +1117,7 @@ function KeyboardSection({
       <input
         value={query}
         onChange={(event) => setQuery(event.target.value)}
+        aria-label="Search shortcuts"
         placeholder="Search shortcuts"
         className="h-8 cursor-pointer rounded-lg border border-line-strong bg-surface px-2.5 text-ui text-fg outline-none transition-colors hover:bg-hover focus:border-accent"
       />
@@ -966,7 +1150,11 @@ function AdvancedSection({
 }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-4">
-      <PrefRow title="Reset sidebar" detail="Expand the sidebar and clear rail mode">
+      <PrefRow
+        row="advanced.sidebar"
+        title="Reset sidebar"
+        detail="Expand the sidebar and clear rail mode"
+      >
         <Button variant="subtle" onClick={onResetSidebar}>
           Reset
         </Button>
@@ -988,6 +1176,7 @@ function AdvancedSection({
         </div>
       </div>
       <PrefRow
+        row="advanced.diagnostics"
         title="Export diagnostics"
         detail="Copies version and platform info to the clipboard"
       >
@@ -1007,86 +1196,5 @@ function AdvancedSection({
         </Button>
       </PrefRow>
     </div>
-  );
-}
-
-function PrefRow({
-  title,
-  detail,
-  defaultLabel,
-  onReset,
-  children,
-}: {
-  title: string;
-  detail: string;
-  defaultLabel?: string;
-  onReset?: () => void;
-  children: React.ReactNode;
-}): React.JSX.Element {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-elevated px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-ui font-medium text-fg">{title}</div>
-        <div className="text-micro text-fg-subtle">{detail}</div>
-        {defaultLabel && (
-          <button
-            type="button"
-            disabled={!onReset}
-            onClick={onReset}
-            className={cn(
-              "mt-0.5 text-micro",
-              onReset
-                ? "cursor-pointer text-accent hover:underline"
-                : "text-fg-subtle",
-            )}
-          >
-            Default: {defaultLabel}
-            {onReset ? " · Reset" : ""}
-          </button>
-        )}
-      </div>
-      <div className="flex items-center gap-2">{children}</div>
-    </div>
-  );
-}
-
-function ToggleRow({
-  title,
-  detail,
-  defaultOn,
-  checked,
-  onChange,
-}: {
-  title: string;
-  detail: string;
-  defaultOn: boolean;
-  checked: boolean;
-  onChange: (on: boolean) => void;
-}): React.JSX.Element {
-  return (
-    <PrefRow
-      title={title}
-      detail={detail}
-      defaultLabel={defaultOn ? "On" : "Off"}
-      onReset={() => onChange(defaultOn)}
-    >
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          "relative h-6 w-10 cursor-pointer rounded-full border transition-colors",
-          checked ? "border-accent bg-accent" : "border-line-strong bg-active",
-        )}
-      >
-        <span
-          className={cn(
-            "absolute top-0.5 size-4 rounded-full bg-fg transition-transform",
-            checked ? "left-5" : "left-0.5",
-          )}
-        />
-      </button>
-    </PrefRow>
   );
 }

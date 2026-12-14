@@ -1,6 +1,7 @@
-import { getVersion } from "@tauri-apps/api/app";
+import { getVersion, setTheme } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen as listenInPage, type UnlistenFn } from "@tauri-apps/api/event";
+import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   WebviewWindow,
@@ -22,7 +23,6 @@ import type { HostSummaryDto } from "./generated/HostSummaryDto";
 import type { IdentityDeleteResultDto } from "./generated/IdentityDeleteResultDto";
 import type { IdentityProbeDto } from "./generated/IdentityProbeDto";
 import type { IdentitySummaryDto } from "./generated/IdentitySummaryDto";
-import type { MuxEnsureResultDto } from "./generated/MuxEnsureResultDto";
 import type { MissingToolDto } from "./generated/MissingToolDto";
 import type { NativeSearchResultDto } from "./generated/NativeSearchResultDto";
 import type { ProjectLocationDto } from "./generated/ProjectLocationDto";
@@ -39,7 +39,9 @@ import type { TerminalEvent } from "./generated/TerminalEvent";
 import type { TerminalEventEnvelope } from "./generated/TerminalEventEnvelope";
 import type { TestProviderResultDto } from "./generated/TestProviderResultDto";
 import type { ToolsProbeDto } from "./generated/ToolsProbeDto";
-import { getDefaultShell, getLoginShell } from "./prefs";
+import { oneAfterAnother } from "./inOrder";
+import { listenUntilStopped, stopForGood } from "./listening";
+import { getDefaultShell, getLoginShell, getPromptRow } from "./prefs";
 import type { UpdateInfoDto } from "./generated/UpdateInfoDto";
 import type { TransferEvent } from "./generated/TransferEvent";
 import type { TunnelDefinitionDto } from "./generated/TunnelDefinitionDto";
@@ -60,7 +62,6 @@ export type {
   IdentitySummaryDto,
   MissingToolDto,
   NativeSearchResultDto,
-  MuxEnsureResultDto,
   ProjectLocationDto,
   ProjectSummaryDto,
   ProviderPresetDto,
@@ -104,6 +105,11 @@ export interface HostMutation {
   useDefaultKeys?: boolean;
 }
 
+/** As Tauri's, and the listener can be taken away at any moment. */
+function listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<UnlistenFn> {
+  return listenUntilStopped<{ payload: T }>((each) => listenInPage<T>(event, each), handler);
+}
+
 export function vaultStatus(): Promise<VaultStatusDto> {
   return invoke<VaultStatusDto>("vault_status");
 }
@@ -138,10 +144,6 @@ export function vaultChangePassword(
 
 export function vaultLock(): Promise<VaultStatusDto> {
   return invoke<VaultStatusDto>("vault_lock");
-}
-
-export function vaultGetIdleLockSecs(): Promise<number> {
-  return invoke<number>("vault_get_idle_lock_secs");
 }
 
 export function vaultSetIdleLockSecs(secs: number): Promise<number> {
@@ -245,11 +247,7 @@ export interface ProjectMutation {
   assistKeyId?: string | null;
 }
 
-export type ByokEnvHandleDto = {
-  envPath: string;
-  varNames: string[];
-  keyLabel: string;
-};
+export type ByokEnvHandleDto = import("./generated/ByokEnvHandleDto").ByokEnvHandleDto;
 
 export function listProjects(): Promise<ProjectSummaryDto[]> {
   return invoke<ProjectSummaryDto[]>("list_projects");
@@ -385,19 +383,6 @@ export function assistExplain(
   });
 }
 
-export function detectLocalMux(): Promise<MuxEnsureResultDto> {
-  return invoke<MuxEnsureResultDto>("detect_local_mux");
-}
-
-export function installLocalMux(): Promise<MuxEnsureResultDto> {
-  return invoke<MuxEnsureResultDto>("install_local_mux");
-}
-
-/** @deprecated Prefer detectLocalMux — no longer auto-installs on open. */
-export function ensureLocalMux(): Promise<MuxEnsureResultDto> {
-  return invoke<MuxEnsureResultDto>("ensure_local_mux");
-}
-
 export function probeHostTools(
   hostId: string | undefined,
   commands: string[],
@@ -406,10 +391,6 @@ export function probeHostTools(
     hostId,
     commands,
   });
-}
-
-export function terminalSessionAlive(sessionId: string): Promise<boolean> {
-  return invoke<boolean>("terminal_session_alive", { sessionId });
 }
 
 export function killMuxSession(
@@ -510,7 +491,11 @@ export type NativeTerminalUiEvent =
   | { kind: "resized"; sessionId: string; cols: number; rows: number }
   | { kind: "cwd"; sessionId: string; cwd: string }
   | { kind: "gitBranch"; sessionId: string; branch: string }
-  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction }
+  /** The session's view stopped drawing; its terminal state is intact. */
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -518,14 +503,18 @@ export function openTerminal(
   rows: number,
   muxSession?: string,
   opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  /** The folder of the host that its shell starts in, if there is one. */
+  cwd?: string,
 ): Promise<OpenTerminalResultDto> {
   return invoke<OpenTerminalResultDto>("open_terminal", {
+    cwd: cwd ?? null,
     hostId,
     cols,
     rows,
     muxSession: muxSession ?? null,
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
+    promptRow: getPromptRow(),
   });
 }
 
@@ -567,6 +556,7 @@ export function openLocalTerminal(
     cwd,
     shell: getDefaultShell() || null,
     loginShell: getLoginShell(),
+    promptRow: getPromptRow(),
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
   });
@@ -612,20 +602,6 @@ export function nativeTerminalUpdateConfig(
   config: NativeTerminalConfig,
 ): Promise<void> {
   return invoke<void>("native_terminal_update_config", { config });
-}
-
-export function nativeTerminalPaste(
-  sessionId: string,
-  text?: string,
-): Promise<void> {
-  return invoke<void>("native_terminal_paste", {
-    sessionId,
-    text: text ?? null,
-  });
-}
-
-export function nativeTerminalGetSelection(sessionId: string): Promise<string> {
-  return invoke<string>("native_terminal_get_selection", { sessionId });
 }
 
 export function nativeTerminalCopySelection(
@@ -705,12 +681,11 @@ export function suppressPtyUserInput(durationMs = 800): void {
 }
 
 /**
- * Per-session write chain. `terminal_input` is an async Tauri command — every
- * call is its own task racing for the session lock, so two keystrokes in
- * flight at once could reach the PTY swapped (a burst of `qrstuvw` landed as
- * `rusvtw` over SSH). Serialize here; a failed write never poisons the chain.
+ * `terminal_input` is an async Tauri command: every call is its own task racing
+ * for the session lock, so two keystrokes in flight at once could reach the PTY
+ * swapped (a burst of `qrstuvw` landed as `rusvtw` over SSH).
  */
-const terminalInputChains = new Map<string, Promise<void>>();
+const inOrder = oneAfterAnother();
 
 export function sendTerminalInput(
   sessionId: string,
@@ -721,18 +696,45 @@ export function sendTerminalInput(
     return Promise.resolve();
   }
   const payload = Array.from(data);
-  const prev = terminalInputChains.get(sessionId) ?? Promise.resolve();
-  const next = prev.then(() =>
-    invoke<void>("terminal_input", { sessionId, data: payload }),
-  );
-  const settled = next.catch(() => undefined);
-  terminalInputChains.set(sessionId, settled);
-  void settled.then(() => {
-    if (terminalInputChains.get(sessionId) === settled) {
-      terminalInputChains.delete(sessionId);
-    }
-  });
-  return next;
+  return inOrder(sessionId, () => invoke<void>("terminal_input", { sessionId, data: payload }));
+}
+
+/**
+ * Asks the shell of a session to complete the line at its prompt as Tab does,
+ * or, with `choice`, to put that candidate of its last answer on the line (1 is
+ * the first). The answer comes as the event `lineReport`, `C;…`. False: the
+ * shell cannot be asked, or not at this moment. Then nothing was typed, and Tab
+ * is the key to send.
+ */
+export function completeLine(sessionId: string, choice?: number): Promise<boolean> {
+  return invoke<boolean>("complete_line", { sessionId, choice: choice ?? null });
+}
+
+/**
+ * Has the shell of a session delete from `start` up to `end` and put the cursor
+ * there, if the line at its prompt has `length` characters. It says what its
+ * line is then, in an event `lineReport`, `L;…`, and those carry `number` from
+ * there on. Places are counted in characters. False: as for `completeLine`.
+ */
+export function editLine(
+  sessionId: string,
+  start: number,
+  end: number,
+  length: number,
+  number: number,
+): Promise<boolean> {
+  return invoke<boolean>("edit_line", { sessionId, start, end, length, number });
+}
+
+/**
+ * Asks the shell of a session for its history. With `text`: for the newest
+ * commands that have it in them. They come in an event `lineReport`, `H;…`,
+ * with this `number`. Without: for the newest that goes on from its line, also
+ * where that takes a while, which comes as `S;…`. False: as for `completeLine`,
+ * or `text` is none that can be asked for.
+ */
+export function askHistory(sessionId: string, number = 0, text?: string): Promise<boolean> {
+  return invoke<boolean>("ask_history", { sessionId, number, text: text ?? null });
 }
 
 export function resizeTerminal(
@@ -768,28 +770,6 @@ export function onVaultStatus(
   return listen<VaultStatusDto>("vault-status", (event) =>
     handler(event.payload),
   );
-}
-
-/** OS file drag over/onto the window (Finder → SFTP upload). */
-export type OsFileDropEvent =
-  | { type: "enter" | "over" }
-  | { type: "drop"; paths: string[] }
-  | { type: "leave" };
-
-/**
- * Subscribe to native file drags on the current webview. Resolves with the
- * unlisten fn; the web harness has no OS drags (mock resolves a no-op).
- */
-export async function onOsFileDrop(
-  handler: (event: OsFileDropEvent) => void,
-): Promise<UnlistenFn> {
-  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
-  return getCurrentWebview().onDragDropEvent((event) => {
-    const p = event.payload;
-    if (p.type === "drop") handler({ type: "drop", paths: p.paths });
-    else if (p.type === "enter" || p.type === "over") handler({ type: p.type });
-    else handler({ type: "leave" });
-  });
 }
 
 export function onVaultLocked(handler: () => void): Promise<UnlistenFn> {
@@ -980,12 +960,14 @@ export function onCurrentWebviewCloseRequested(
   }) => void | Promise<void>,
 ): Promise<UnlistenFn> {
   const win = getCurrentWebviewWindow();
-  return win.onCloseRequested(async (event) => {
-    await handler({
-      preventDefault: () => event.preventDefault(),
-      destroy: () => win.destroy(),
-    });
-  });
+  return win
+    .onCloseRequested(async (event) => {
+      await handler({
+        preventDefault: () => event.preventDefault(),
+        destroy: () => win.destroy(),
+      });
+    })
+    .then((stop) => () => void stopForGood(stop));
 }
 
 export type CreateWebviewWindowOptions = {
@@ -1001,6 +983,10 @@ export type CreateWebviewWindowOptions = {
   visible?: boolean;
   /** Required for opt-in materials (Track B); opaque CSS is the default look. */
   transparent?: boolean;
+  /** Mac only: the page reaches up to the top of the window, behind its three buttons. */
+  titleBarStyle?: "visible" | "transparent" | "overlay";
+  hiddenTitle?: boolean;
+  trafficLightPosition?: { x: number; y: number };
 };
 
 /** Create a secondary webview window and wait until it is ready. */
@@ -1008,8 +994,10 @@ export async function createWebviewWindow(
   label: string,
   options: CreateWebviewWindowOptions,
 ): Promise<void> {
+  const { trafficLightPosition: lights, ...rest } = options;
   const window = new WebviewWindow(label, {
-    ...options,
+    ...rest,
+    ...(lights && { trafficLightPosition: new LogicalPosition(lights.x, lights.y) }),
     visible: options.visible ?? false,
   });
   await new Promise<void>((resolve, reject) => {
@@ -1115,5 +1103,457 @@ export async function readClipboardText(): Promise<string> {
       return "";
     }
   }
+}
+
+/**
+ * Tell the output pump that this window has dealt with `bytes` more of a
+ * session's output: what its data events held, decoded and before anything
+ * was filtered out of it, once the terminal has parsed it.
+ *
+ * While more than 4 MiB are unacknowledged the pump takes nothing more from
+ * the session, and it goes on below 1 MiB. The program that prints waits
+ * meanwhile, so a flood slows it down instead of piling up here until output
+ * is thrown away. That begins with a session's first acknowledgement, which
+ * may be one of 0 bytes; a session that no window acknowledges is never held.
+ *
+ * One call for every 256 KiB, and one 50 ms after the last output, is often
+ * enough. A session that has ended is no error.
+ */
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  return invoke("terminal_ack", { sessionId, bytes });
+}
+
+/**
+ * Everything a session has sent so far counts as dealt with. A window calls
+ * it when it begins to show a session and when it stops: it will not
+ * acknowledge what was sent before the one and after the other.
+ */
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
+
+/**
+ * Tell the vault that a person just used this window; it restarts the idle
+ * lock timer. Only for key presses, clicks, scrolls and pastes the browser
+ * marks as trusted. Never for terminal output or for bytes a terminal sends
+ * on its own, or a program could keep the vault unlocked.
+ */
+export function vaultNoteActivity(): Promise<void> {
+  return invoke("vault_note_activity");
+}
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/**
+ * What a terminal is doing, asked of its machine beside the terminal's PTY:
+ * nothing is typed into it. For a host that is the tmux pane behind the
+ * terminal. A tab that has just reattached asks, because tmux replays no shell
+ * marks, and so does one that is about to close.
+ *
+ * `noTmux` when the host has none: the shell ends with its terminal.
+ * `unknown` when the machine could not say (no second channel, a timeout),
+ * and also when the shell is in the foreground
+ * without reading a line: it is asking a question, and a key typed then would
+ * answer it. The same when a program has taken the shell's place (`exec ssh
+ * box`) or tmux's copy mode has the pane's keys. `prompt` means the shell is
+ * reading a line with its editor. That is the host's best answer and not a
+ * promise: a program waiting for a single key it does not show looks the same
+ * from outside. `command` and `cwd` are chosen by programs on the host, so
+ * show them only through the display filter.
+ *
+ * The answer is about the moment it was asked. Only with `shellMarks` will the
+ * shell say what comes next; keep no answer without them, ask again instead.
+ */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  return invoke("mux_pane_state", { sessionId });
+}
+
+/** How a terminal comes to a tmux session that may have been there before it. */
+export interface KeptSessionOpts {
+  nativeEngine?: boolean;
+  nativeConfig?: NativeTerminalConfig;
+  /**
+   * For a terminal that has nothing yet: how many of the lines that the host
+   * keeps above the screen come first in its output, as text and colours.
+   */
+  historyRows?: number;
+  /** The client that this tab had there in an earlier run (`PaneStateDto.client`). It is ended. */
+  former?: string;
+}
+
+/**
+ * Connects a terminal to its tmux session again: after its connection was lost,
+ * after a relaunch, or because a kept session was opened. It keeps the id it had
+ * (`sessionId`), so everything that goes by the id stays as it is. An answer
+ * with another id is possible as well: then nothing of the old session is taken
+ * over, as with `openTerminal`.
+ */
+export function reopenTerminal(
+  sessionId: string | undefined,
+  hostId: string,
+  size: { cols: number; rows: number },
+  muxSession: string,
+  opts?: KeptSessionOpts,
+): Promise<OpenTerminalResultDto> {
+  return invoke<OpenTerminalResultDto>("open_kept_terminal", {
+    hostId,
+    cols: size.cols,
+    rows: size.rows,
+    muxSession,
+    nativeEngine: opts?.nativeEngine ?? false,
+    nativeConfig: opts?.nativeConfig ?? null,
+    promptRow: getPromptRow(),
+    sessionId: sessionId ?? null,
+    historyRows: opts?.historyRows ?? 0,
+    former: opts?.former ?? null,
+  });
+}
+
+export type OpenSessionDto = import("./generated/OpenSessionDto").OpenSessionDto;
+export type OpenSessionsDto = import("./generated/OpenSessionsDto").OpenSessionsDto;
+
+/**
+ * The shells, connections and file browsers that are open in the backend. A
+ * page that is loaded anew finds there what it had before.
+ */
+export function openSessions(): Promise<OpenSessionsDto> {
+  return invoke<OpenSessionsDto>("open_sessions");
+}
+
+/** This window shows these sessions now, and no others. */
+export function noteShownSessions(sessionIds: string[]): Promise<void> {
+  return invoke("note_shown_sessions", { sessionIds });
+}
+
+/**
+ * Has what runs in a terminal draw its screen again, by a change of size and
+ * back. Nothing is typed into it.
+ */
+export function redrawTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  return invoke("redraw_terminal", { sessionId, cols, rows });
+}
+
+/**
+ * Puts a mark between the events of every terminal. All windows get it at the
+ * same place: what comes before it is the same in each of them.
+ */
+export function markTerminalEvents(mark: string): Promise<void> {
+  return emit("terminal-events-mark", mark);
+}
+
+export function onTerminalEventsMark(handler: (mark: string) => void): Promise<UnlistenFn> {
+  return listen<string>("terminal-events-mark", (event) => handler(event.payload));
+}
+
+/** The client that a terminal is at its tmux session (`PaneStateDto.client`). Asks no host. */
+export function terminalClient(sessionId: string): Promise<string | null> {
+  return invoke("terminal_client", { sessionId });
+}
+
+/**
+ * Ends the other clients of the tmux session behind a terminal, on other
+ * computers and in other tabs. They say then that they are detached.
+ */
+export function endOtherClients(sessionId: string): Promise<void> {
+  return invoke("end_other_clients", { sessionId });
+}
+
+/**
+ * Attaches a terminal that has lost its connection to the tmux session
+ * `muxSession` as it is, such as that of a project's agent: nothing is typed
+ * and nothing is started. Fails with `E_GONE` when the host has no such
+ * session. The answer names another session if the old id was not free yet.
+ */
+export function attachTerminal(
+  sessionId: string | undefined,
+  hostId: string,
+  size: { cols: number; rows: number },
+  muxSession: string,
+  opts?: KeptSessionOpts,
+): Promise<OpenTerminalResultDto> {
+  return invoke<OpenTerminalResultDto>("attach_terminal", {
+    hostId,
+    cols: size.cols,
+    rows: size.rows,
+    muxSession,
+    nativeEngine: opts?.nativeEngine ?? false,
+    nativeConfig: opts?.nativeConfig ?? null,
+    sessionId: sessionId ?? null,
+    historyRows: opts?.historyRows ?? 0,
+    former: opts?.former ?? null,
+  });
+}
+
+/**
+ * The newest lines that the tmux session behind a terminal has kept, down to
+ * the bottom of its screen, oldest first. They are text: the backend lets no
+ * control character through. Asked beside the PTY, and only for a user who
+ * wants to see them. Rejects when the host has nothing to show.
+ */
+export function muxKeptOutput(sessionId: string): Promise<string[]> {
+  return invoke<string[]>("mux_kept_output", { sessionId });
+}
+
+export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
+
+/**
+ * The sessions a host goes on with, whoever has them open. Connects to the
+ * host when there is no connection, so only ask when the user wants to know.
+ * Rejects when the host gave no whole answer: that is not an empty list.
+ */
+export function listMuxSessions(hostId: string): Promise<MuxSessionDto[]> {
+  return invoke("list_mux_sessions", { hostId });
+}
+
+/**
+ * Ends the session of a tab that was closed at its prompt, unless the host
+ * sees more in it than that prompt. Resolves to `false` when it goes on.
+ */
+export function endIdleMuxSession(hostId: string, muxSession: string): Promise<boolean> {
+  return invoke("end_idle_mux_session", { hostId, muxSession });
+}
+
+export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
+
+/**
+ * Find out whether the connection behind a terminal still works. One that
+ * died while the computer slept, or with a change of network, looks open for
+ * about another minute.
+ *
+ * `ended` means that the terminal has ended, and its `closed` event says so to
+ * whoever shows it. `unknown` means that the host did not answer and cannot be
+ * reached anew either, so nothing was done: ask again later. This can take
+ * some 15 s, or 30 s for a shell that ends with its connection. Nothing is
+ * typed into the terminal.
+ */
+export function probeSession(sessionId: string): Promise<SessionProbe> {
+  return invoke("probe_session", { sessionId });
+}
+
+export type LaunchFileDto = import("./generated/LaunchFileDto").LaunchFileDto;
+
+/**
+ * Put the text that starts a project's agent into a private file on the
+ * machine of the project. The file removes itself when a shell reads it. The
+ * text must hold no secret.
+ *
+ * Fails while the vault is locked, and where the file cannot be made: on a
+ * full disk, or on a host that runs no command beside the terminal.
+ */
+export function writeLaunchScript(projectId: string, script: string): Promise<LaunchFileDto> {
+  // On this machine the shell of the tab is the one openLocalTerminal asks for.
+  return invoke("write_launch_script", { projectId, script, shell: getDefaultShell() || null });
+}
+
+/**
+ * Remove the files of a launch that does not happen: the one with the script
+ * and the one with the keys. Works while the vault is locked, and leaves every
+ * file alone that the app has not made.
+ */
+export function discardLaunchFiles(paths: string[]): Promise<void> {
+  return invoke("discard_launch_files", { paths });
+}
+
+/**
+ * A question about a host key is over: answered in this window or another, or
+ * nobody waits for the answer any more. The handler gets its `promptId`.
+ */
+export function onHostKeyPromptOver(
+  handler: (promptId: string) => void,
+): Promise<UnlistenFn> {
+  return listen<string>("host-key-prompt-over", (event) => handler(event.payload));
+}
+
+/** Files the user drags over the window, and where, in CSS pixels of the page. */
+export type OsFileDragEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" };
+
+/** Follow files that are dragged over this window from outside the app. */
+export async function onOsFileDrag(
+  handler: (event: OsFileDragEvent) => void,
+): Promise<UnlistenFn> {
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  // The position is typed as physical pixels. It is that on Windows alone: the
+  // web views of macOS and Linux report it in the units of the page.
+  const scale = navigator.platform.startsWith("Win") ? window.devicePixelRatio : 1;
+  const view = getCurrentWebview();
+  return listenUntilStopped(view.onDragDropEvent.bind(view), ({ payload }) => {
+    if (payload.type === "leave") {
+      handler({ type: "leave" });
+      return;
+    }
+    const x = payload.position.x / scale;
+    const y = payload.position.y / scale;
+    if (payload.type === "drop") handler({ type: "drop", x, y, paths: payload.paths });
+    else handler({ type: "over", x, y });
+  });
+}
+
+/**
+ * The newest rows of a terminal as the tmux session `muxSession` has kept them,
+ * `rows` of them above the screen at the most, and the screen. Asked beside the
+ * PTY. null: there is no such session. Rejects when nobody answers, and while
+ * the vault is locked.
+ */
+export function muxKeptRows(
+  sessionId: string,
+  muxSession: string,
+  rows: number,
+): Promise<import("./generated/KeptRowsDto").KeptRowsDto | null> {
+  return invoke("mux_kept_rows", { sessionId, muxSession, rows });
+}
+
+/**
+ * Empties the tmux session that a terminal shows: the row that is `keep` rows
+ * above the cursor becomes the first one, and what was above it is gone, in what
+ * tmux has kept too. True: tmux draws that now. False: a program has the other
+ * screen, and only the rows above it went. Rejects where nothing was done.
+ */
+export function muxClear(sessionId: string, muxSession: string, keep: number): Promise<boolean> {
+  return invoke("mux_clear", { sessionId, muxSession, keep });
+}
+
+/** A fixed-width font family of this machine. */
+export type FontFamily = import("./generated/FontFamilyDto").FontFamilyDto;
+
+/**
+ * The fixed-width fonts that are installed, by name. Empty where the system
+ * cannot be asked.
+ */
+export function listFixedWidthFonts(): Promise<FontFamily[]> {
+  return invoke<FontFamily[]>("list_fixed_width_fonts");
+}
+
+/**
+ * The contents of a file that was just dropped on the window; no other file is
+ * read. Past 256 KB they are cut.
+ */
+export function readDroppedFile(path: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("read_dropped_file", { path });
+}
+
+/** A file or a folder of this computer that a path in the output names. */
+export type FoundFile = import("./generated/FoundFileDto").FoundFileDto;
+
+/**
+ * What files can be opened with here, as the preference `fileEditor` names it;
+ * empty on a system where paths are no links.
+ */
+export function fileEditors(): Promise<string[]> {
+  return invoke<string[]>("file_editors");
+}
+
+/**
+ * Which of `paths` are there, in their order. A relative one is looked up in
+ * `folder` and at the top of the repository around it.
+ */
+export function findFiles(paths: string[], folder?: string): Promise<Array<FoundFile | null>> {
+  return invoke<Array<FoundFile | null>>("find_files", { paths, folder: folder ?? null });
+}
+
+/** Opens a file that `findFiles` gave as text in an editor, or shows it in the Finder. */
+export function openFile(
+  path: string,
+  editor: string,
+  line?: number,
+  column?: number,
+): Promise<void> {
+  return invoke("open_file", { path, editor, line: line ?? null, column: column ?? null });
+}
+
+/**
+ * Gives the frame, the buttons and the native menus of every window an
+ * appearance of the app's own, or, with null, the system's.
+ */
+export async function setAppAppearance(appearance: "light" | "dark" | null): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  await setTheme(appearance);
+}
+
+/** The colour of this window behind the page, "#rrggbb". */
+export async function setWindowBackground(colour: string): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  await getCurrentWindow().setBackgroundColor(colour);
+}
+
+/**
+ * Shows or hides one session's native view and changes nothing else. A pane
+ * that is leaving the page is hidden this way: it has no frame to report.
+ */
+export function nativeTerminalSetVisible(
+  sessionId: string,
+  visible: boolean,
+): Promise<void> {
+  return invoke<void>("native_terminal_set_visible", { sessionId, visible });
+}
+
+/** What became of a paste into a native terminal. */
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+/** Why a paste is held until the user has agreed to it. */
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * Pastes `text` into a native terminal, or the clipboard when `text` is null.
+ * The text is cleaned first. A paste the user has to agree to is not written:
+ * the answer carries the cleaned text and the reasons. Ask, then call again
+ * with that text and the reasons the user agreed to in `confirmed`.
+ */
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  return invoke<NativePasteOutcome>("native_terminal_paste", {
+    sessionId,
+    text,
+    confirmed,
+  });
+}
+
+/**
+ * Waits until the PTY has taken all that was sent to it from a native
+ * terminal so far: keys, and pastes that were answered with `sent`. It
+ * rejects with the reason when the PTY did not take the last of it.
+ */
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  return invoke<void>("native_terminal_input_written", { sessionId });
+}
+
+/**
+ * The native terminal event that says why input did not reach the PTY. It
+ * comes once, and again only when input has got through in between.
+ */
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
+/** What programs in a terminal may do with the clipboard through OSC 52. */
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+/**
+ * What a program in a native terminal did with the clipboard, or tried to.
+ * It carries sizes and never the text.
+ */
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+/** The native terminal event that carries one. */
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
+
+/**
+ * A command that only an app started by scripts/dev-app.mjs has. Every other
+ * app rejects it.
+ */
+export function devInvoke<T = unknown>(command: string): Promise<T> {
+  return invoke<T>(command);
 }
 

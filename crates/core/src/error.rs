@@ -50,6 +50,9 @@ pub enum Error {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    #[error("The host gave no terminal. It has none left, or does not allow one for this login.")]
+    NoTerminal,
+
     #[error("session closed")]
     SessionClosed,
 

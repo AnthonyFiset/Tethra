@@ -69,15 +69,11 @@ fn build_macos<R: Runtime>(
         .build()?;
 
     let file = SubmenuBuilder::new(app, "File")
-        .item(&item(
-            "file.new_terminal",
-            "New Terminal Tab",
-            Some("CmdOrCtrl+T"),
-        )?)
+        .item(&item("file.new_terminal", "New Tab", Some("CmdOrCtrl+T"))?)
         .item(&item(
             "file.new_local",
             "New Local Tab",
-            Some("CmdOrCtrl+Shift+T"),
+            Some("CmdOrCtrl+Shift+N"),
         )?)
         .item(&item("file.new_window", "New Window", Some("CmdOrCtrl+N"))?)
         .separator()
@@ -89,10 +85,15 @@ fn build_macos<R: Runtime>(
         .item(&item("file.import_ssh", "Import ~/.ssh/config…", None)?)
         .separator()
         .item(&item("file.close_tab", "Close Tab", Some("CmdOrCtrl+W"))?)
+        .item(&item(
+            "file.reopen_tab",
+            "Reopen Closed Tab",
+            Some("CmdOrCtrl+Shift+T"),
+        )?)
         .build()?;
 
-    // Custom Copy/Paste so terminal selections (xterm) work; predefined
-    // items only copy the WebView's empty textarea selection.
+    // Custom Copy/Paste/Select All so they work in a terminal (xterm); the
+    // predefined items only know the WebView's empty textarea.
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
         .redo()
@@ -100,7 +101,19 @@ fn build_macos<R: Runtime>(
         .cut()
         .item(&item("edit.copy", "Copy", Some("CmdOrCtrl+C"))?)
         .item(&item("edit.paste", "Paste", Some("CmdOrCtrl+V"))?)
-        .select_all()
+        .item(&item("edit.select_all", "Select All", Some("CmdOrCtrl+A"))?)
+        .build()?;
+
+    // Split Right and Split Down answer to Cmd with a backslash as well. An item
+    // shows one key, so the page and the native view listen for the other.
+    let pane = |id: &str, title: &str, arrow: &str| {
+        item(id, title, Some(&format!("CmdOrCtrl+Alt+{arrow}")))
+    };
+    let panes = SubmenuBuilder::new(app, "Go to Pane")
+        .item(&pane("view.pane_left", "Left", "Left")?)
+        .item(&pane("view.pane_right", "Right", "Right")?)
+        .item(&pane("view.pane_up", "Above", "Up")?)
+        .item(&pane("view.pane_down", "Below", "Down")?)
         .build()?;
 
     let view = SubmenuBuilder::new(app, "View")
@@ -118,17 +131,34 @@ fn build_macos<R: Runtime>(
         .item(&item(
             "view.split_right",
             "Split Right",
-            Some("CmdOrCtrl+\\"),
+            Some("CmdOrCtrl+D"),
         )?)
         .item(&item(
             "view.split_down",
             "Split Down",
-            Some("CmdOrCtrl+Shift+\\"),
+            Some("CmdOrCtrl+Shift+D"),
         )?)
         .item(&item(
             "view.zoom_pane",
             "Zoom Pane",
             Some("CmdOrCtrl+Shift+Enter"),
+        )?)
+        .item(&panes)
+        .separator()
+        .item(&item(
+            "view.text_bigger",
+            "Bigger Text",
+            Some("CmdOrCtrl+="),
+        )?)
+        .item(&item(
+            "view.text_smaller",
+            "Smaller Text",
+            Some("CmdOrCtrl+-"),
+        )?)
+        .item(&item(
+            "view.text_actual_size",
+            "Actual Size",
+            Some("CmdOrCtrl+0"),
         )?)
         .build()?;
 

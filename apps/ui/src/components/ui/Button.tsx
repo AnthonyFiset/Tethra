@@ -7,15 +7,16 @@ type Size = "sm" | "md";
 
 const VARIANTS: Record<Variant, string> = {
   primary:
-    "bg-accent text-white border-transparent hover:bg-accent-hover active:bg-accent",
+    "bg-accent text-on-accent border-transparent hover:bg-accent-hover active:bg-accent",
   ghost:
-    "bg-transparent text-fg-muted border-transparent hover:bg-hover hover:text-fg",
-  subtle: "bg-elevated text-fg border-line hover:bg-hover hover:border-line-strong",
+    "bg-transparent text-fg-muted border-transparent hover:bg-hover hover:text-fg active:bg-active",
+  subtle:
+    "bg-elevated text-fg border-line hover:bg-hover hover:border-line-strong active:bg-active",
   // Quiet destructive: red text on a normal surface — a solid red fill was
   // the loudest element on every page it appeared (DESIGN.md: the amber
   // agent-waiting banner is the ONE emphatic tint).
   danger:
-    "border-line bg-elevated text-danger hover:border-danger/40 hover:bg-danger/10",
+    "border-line bg-elevated text-danger hover:border-danger/40 hover:bg-danger/10 active:bg-danger/20",
 };
 
 const SIZES: Record<Size, string> = {
@@ -80,7 +81,8 @@ export function IconButton({
         "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors",
         "disabled:pointer-events-none disabled:opacity-45",
         VARIANTS[variant],
-        size === "sm" ? "size-6" : "size-7",
+        // Small to look at, and as large as the other to hit.
+        size === "sm" ? "relative size-6 after:absolute after:-inset-[3px]" : "size-7",
         className,
       )}
     >

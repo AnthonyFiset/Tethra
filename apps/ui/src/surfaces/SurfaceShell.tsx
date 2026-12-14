@@ -49,7 +49,7 @@ export function SurfaceShell({
           </Button>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="min-h-0 flex-1 scroll-y-5 py-5 pl-5">
         <div className={SURFACE_CONTENT_CLASS}>{children}</div>
       </div>
     </div>

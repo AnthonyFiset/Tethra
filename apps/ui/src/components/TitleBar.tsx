@@ -19,15 +19,26 @@ import {
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { useChrome } from "../lib/ChromeContext";
-import { modKeyLabel, shiftModLabel } from "../lib/chrome";
+import { modKeyLabel, shiftModLabel, splitKeyLabels } from "../lib/chrome";
 import { IconButton } from "./ui/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
 } from "./ui/DropdownMenu";
-import type { TabDescriptor } from "./TabBar";
 import { Tooltip } from "./ui/Tooltip";
+
+interface TabDescriptor {
+  sessionId: string;
+  title: string;
+  kind: "terminal" | "local" | "sftp";
+  connected: boolean;
+  color?: string | null;
+  /** Vault project name when opened from a project. */
+  projectName?: string;
+  /** Agent waiting indicator for session chrome. */
+  waiting?: boolean;
+}
 
 interface TitleBarProps {
   /** Session tabs shown inline when in workspace. */
@@ -99,6 +110,7 @@ export function TitleBar({
   const chrome = useChrome();
   const mod = modKeyLabel(chrome);
   const shiftMod = shiftModLabel(chrome);
+  const split = splitKeyLabels(chrome);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   void closeMenu;
@@ -116,7 +128,7 @@ export function TitleBar({
   return (
     <header
       data-tauri-drag-region
-      className="titlebar flex h-10 shrink-0 items-center gap-2 border-b border-elevated bg-rail px-3.5"
+      className="titlebar flex h-10 shrink-0 items-center gap-2 border-b border-line bg-rail px-3.5"
     >
       {/* Left: sidebar toggle + home (Warp-style). Sessions live in the
           sidebar list now — no tab strip in the titlebar. */}
@@ -147,15 +159,20 @@ export function TitleBar({
 
       <button
         type="button"
+        aria-label="Search hosts and commands"
         onClick={onOpenPalette}
         className={cn(
-          "relative z-10 flex h-[26px] w-full max-w-[300px] cursor-pointer items-center gap-2 rounded-md border border-line bg-surface px-2.5",
-          "text-[12px] text-fg-subtle transition-colors hover:border-line-strong hover:bg-hover hover:text-fg-muted",
+          "relative z-10 flex h-[26px] w-full max-w-[300px] min-w-9 cursor-pointer items-center gap-2 rounded-md border border-line bg-surface px-2.5",
+          "text-[12px] text-fg-subtle transition-colors hover:border-line-strong hover:bg-hover active:bg-active hover:text-fg-muted",
         )}
       >
-        <Search size={13} />
-        <span className="flex-1 truncate text-left">Search hosts and commands</span>
-        <kbd className="rounded border border-line px-1 py-px font-sans text-[10px] text-fg-subtle">
+        <Search size={13} className="shrink-0" />
+        <span className="flex-1 truncate text-left max-md:hidden">
+          Search hosts and commands
+        </span>
+        {/* Where there is no room for the sentence, its first word. */}
+        <span className="min-w-0 flex-1 truncate text-left md:hidden">Search</span>
+        <kbd className="max-sm:hidden rounded border border-line px-1 py-px font-sans text-[10px] text-fg-subtle">
           {mod}K
         </kbd>
       </button>
@@ -164,7 +181,7 @@ export function TitleBar({
 
       <div className="relative z-10 ml-auto flex shrink-0 items-center gap-2">
         {inWorkspace && activeTunnelCount > 0 && (
-          <span className="hidden items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] text-[#8bb8ff] sm:flex">
+          <span className="hidden items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] text-accent-soft sm:flex">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M8 3v9a4 4 0 0 0 8 0V3M4 21h16" />
             </svg>
@@ -217,13 +234,13 @@ export function TitleBar({
               {inWorkspace && onSplitRight && (
                 <DropdownMenuItem icon={<Columns2 size={14} />} onSelect={onSplitRight} disabled={!canSplit}>
                   Split right
-                  <span className="ml-auto text-fg-subtle">{mod}\</span>
+                  <span className="ml-auto text-fg-subtle">{split.right}</span>
                 </DropdownMenuItem>
               )}
               {inWorkspace && onSplitDown && (
                 <DropdownMenuItem icon={<Rows2 size={14} />} onSelect={onSplitDown} disabled={!canSplit}>
                   Split down
-                  <span className="ml-auto text-fg-subtle">{shiftMod}\</span>
+                  <span className="ml-auto text-fg-subtle">{split.down}</span>
                 </DropdownMenuItem>
               )}
               {inWorkspace && onToggleZoom && (
@@ -259,7 +276,7 @@ export function TitleBar({
                 </DropdownMenuItem>
               )}
               {appVersion && (
-                <div className="px-2 py-1.5 text-micro text-fg-subtle">
+                <div className="px-2.5 py-1.5 text-micro text-fg-subtle">
                   Version {appVersion}
                   {import.meta.env.DEV ? " (dev)" : ""}
                 </div>

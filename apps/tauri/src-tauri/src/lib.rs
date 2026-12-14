@@ -6,18 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use platform::AppPaths;
 use serde::{Deserialize, Serialize};
-use ssh_client_core::Result as CoreResult;
-use ssh_client_core::model::{KnownHostKey, ProjectLocation, PtySize, SecretString};
+use ssh_client_core::model::{ProjectLocation, PtySize, SecretString};
 use ssh_client_core::ssh::{
-    Action, AlwaysApprove, ApprovalGate, HostKeyDecision, HostKeyPolicy, PresentedHostKey,
-    PtyHandle, SessionManager,
+    Action, AlwaysApprove, ApprovalGate, HostKeyPolicy, PtyHandle, SessionManager,
 };
 use ssh_client_core::ssh_config::{
     SshConfigHost as CoreSshConfigHost, SshConfigPreview as CoreSshConfigPreview, parse_ssh_config,
 };
+use ssh_client_core::terminal::SessionSecret;
 use ssh_client_core::vault::{
     CreateHostRequest, CreateProjectRequest, HostSummary as CoreHostSummary,
     IdentityDeleteResult as CoreIdentityDeleteResult, IdentitySummary as CoreIdentitySummary,
@@ -33,19 +31,34 @@ use uuid::Uuid;
 mod accent;
 mod app_menu;
 mod assist;
+#[cfg(all(debug_assertions, feature = "dev-profile"))]
+mod dev_profile;
+mod dropped_files;
+mod fonts;
+mod host_key_prompts;
+mod launch_files;
 mod local_fs;
 mod materials;
 mod mux;
 mod native_terminal;
+mod open_file;
+mod open_sessions;
+mod open_url;
 mod output_pump;
+mod pty_input;
+mod session_cmds;
 mod sftp;
 mod shell_integration;
+mod shell_line;
 mod sync;
+mod terminal_event;
 mod tunnel;
 mod updater;
 mod webview_chrome;
 
-const IDLE_CHECK: Duration = Duration::from_secs(30);
+/// How often the app looks whether the vault's time has run out, and so how
+/// much later than that it can lock. Once it has locked, the app knows at once.
+const IDLE_CHECK: Duration = Duration::from_secs(5);
 
 type Sessions = Arc<Mutex<HashMap<Uuid, PtyHandle>>>;
 type LocalSessions = Arc<Mutex<HashMap<Uuid, Box<dyn platform::LocalPtySession>>>>;
@@ -63,7 +76,7 @@ pub(crate) struct AppState {
     active_transfers: sftp::ActiveTransfers,
     tunnels: tunnel::TunnelRuntimes,
     session_hosts: tunnel::SessionHosts,
-    prompts: Arc<PromptBroker>,
+    prompts: Arc<host_key_prompts::PromptBroker>,
     sync_settings: Arc<Mutex<sync::SyncSettings>>,
     sync_engine: Arc<Mutex<Option<Arc<ssh_client_core::sync::SyncEngine>>>>,
     http_backend: Arc<Mutex<Option<Arc<ssh_client_core::sync::HttpBackend>>>>,
@@ -421,49 +434,6 @@ pub(crate) enum AgentAttentionState {
     Failed,
 }
 
-#[derive(Clone, Serialize, TS)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-#[ts(export, export_to = "../../../ui/src/lib/generated/")]
-pub(crate) enum TerminalEvent {
-    /// PTY bytes as standard base64 (JSON number arrays are too slow for PTY).
-    Data {
-        data: String,
-        dropped: bool,
-    },
-    /// OSC 133 command-block marker (beside raw bytes, never instead of them).
-    Block {
-        phase: TerminalBlockPhase,
-        exit_code: Option<i32>,
-    },
-    /// Agent attention / lifecycle hint (BEL, OSC notify, silence, or command end).
-    Attention {
-        state: AgentAttentionState,
-        message: Option<String>,
-        /// bel | osc | silence | exit | tmux
-        source: String,
-    },
-    Closed,
-}
-
-/// App-wide terminal stream envelope so any OS window can attach to a session.
-#[derive(Clone, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../ui/src/lib/generated/")]
-pub(crate) struct TerminalEventEnvelope {
-    pub session_id: String,
-    pub event: TerminalEvent,
-}
-
-#[derive(Clone, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../../ui/src/lib/generated/")]
-pub(crate) enum TerminalBlockPhase {
-    PromptStart,
-    CommandStart,
-    OutputStart,
-    CommandEnd,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HostMutation {
@@ -499,68 +469,6 @@ struct ProjectMutation {
     assist_key_id: Option<String>,
 }
 
-struct PromptBroker {
-    app: AppHandle,
-    pending: Mutex<HashMap<Uuid, oneshot::Sender<bool>>>,
-}
-
-impl PromptBroker {
-    async fn respond(&self, prompt_id: Uuid, accepted: bool) -> Result<(), String> {
-        let sender = self
-            .pending
-            .lock()
-            .await
-            .remove(&prompt_id)
-            .ok_or_else(|| "host-key prompt expired or was already answered".to_string())?;
-        sender
-            .send(accepted)
-            .map_err(|_| "connection no longer awaits this prompt".to_string())
-    }
-
-    async fn clear(&self) {
-        self.pending.lock().await.clear();
-    }
-}
-
-#[async_trait]
-impl HostKeyPolicy for PromptBroker {
-    async fn decide(
-        &self,
-        host_id: Uuid,
-        presented: &PresentedHostKey,
-        _known: Option<&KnownHostKey>,
-    ) -> CoreResult<HostKeyDecision> {
-        let prompt_id = Uuid::now_v7();
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(prompt_id, tx);
-
-        let payload = HostKeyPrompt {
-            prompt_id: prompt_id.to_string(),
-            host_id: host_id.to_string(),
-            algorithm: presented.algorithm.clone(),
-            fingerprint: format!("SHA256:{}", presented.fingerprint_sha256),
-        };
-
-        if self.app.emit("host-key-prompt", payload).is_err() {
-            self.pending.lock().await.remove(&prompt_id);
-            return Ok(HostKeyDecision::Reject);
-        }
-
-        let accepted = tokio::time::timeout(Duration::from_secs(60), rx)
-            .await
-            .ok()
-            .and_then(|result| result.ok())
-            .unwrap_or(false);
-        self.pending.lock().await.remove(&prompt_id);
-
-        Ok(if accepted {
-            HostKeyDecision::AcceptAndRemember
-        } else {
-            HostKeyDecision::Reject
-        })
-    }
-}
-
 #[tauri::command]
 async fn vault_status(state: State<'_, AppState>) -> Result<VaultStatusDto, String> {
     let status = state.repo.vault().status().await.map_err(redacted_error)?;
@@ -581,6 +489,7 @@ async fn vault_create(
         .create(&secret, enable_recovery)
         .await
         .map_err(redacted_error)?;
+    state.manager.set_locked(false);
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
@@ -600,6 +509,7 @@ async fn vault_unlock(
         .unlock(&secret)
         .await
         .map_err(redacted_error)?;
+    state.manager.set_locked(false);
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
@@ -620,6 +530,7 @@ async fn vault_recover(
         .recover_with_new_password(&secret)
         .await
         .map_err(redacted_error)?;
+    state.manager.set_locked(false);
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
@@ -643,6 +554,8 @@ async fn vault_change_password(
         )
         .await
         .map_err(redacted_error)?;
+    // It takes the old password, and leaves the vault unlocked whatever it was.
+    state.manager.set_locked(false);
     if let Some(previous) = previous.as_ref() {
         sync::publish_rekey_if_configured(&state, previous).await?;
     }
@@ -662,9 +575,10 @@ fn vault_get_idle_lock_secs(state: State<'_, AppState>) -> u64 {
 }
 
 #[tauri::command]
-fn vault_set_idle_lock_secs(state: State<'_, AppState>, secs: u64) -> u64 {
+fn vault_set_idle_lock_secs(state: State<'_, AppState>, secs: u64) -> Result<u64, String> {
+    session_cmds::refuse_locked(&state.manager)?;
     state.repo.vault().set_idle_timeout_secs(secs);
-    state.repo.vault().idle_timeout_secs()
+    Ok(state.repo.vault().idle_timeout_secs())
 }
 
 #[tauri::command]
@@ -1194,6 +1108,7 @@ async fn delete_host(app: AppHandle, state: State<'_, AppState>, id: String) -> 
         .delete_host(host_id)
         .await
         .map_err(redacted_error)?;
+    state.manager.drain_pool(Some(host_id)).await;
     sync::schedule_background_sync(app, &state);
     Ok(())
 }
@@ -1239,6 +1154,9 @@ async fn open_terminal(
     mux_session: Option<String>,
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
+    prompt_row: Option<bool>,
+    session_id: Option<String>,
+    cwd: Option<String>,
 ) -> Result<OpenTerminalResultDto, String> {
     let mux_session = match mux_session.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => {
@@ -1262,51 +1180,38 @@ async fn open_terminal(
     {
         return Err("vault is locked".into());
     }
+    let then = state.manager.unlocked().map_err(redacted_error)?;
     let host_id = parse_uuid(&host_id, "host")?;
-    let session_id = Uuid::now_v7();
+    // A terminal that gets its tmux session back asks for the id it had.
+    let claimed = session_cmds::session_to_open(session_id.as_deref(), |id| {
+        let sessions = Arc::clone(&state.sessions);
+        async move { sessions.lock().await.contains_key(&id) }
+    })
+    .await?;
     let opened = state
         .manager
-        .open_pty_named(host_id, PtySize::new(cols, rows), mux_session.as_deref())
+        .open_pty_spaced(
+            host_id,
+            PtySize::new(cols, rows),
+            mux_session.as_deref(),
+            prompt_row.unwrap_or(false),
+            cwd.as_deref(),
+        )
         .await
         .map_err(redacted_error)?;
 
-    // Best-effort: stamp recency for Arrange-by Recent (ignore vault write errors).
-    let _ = state.repo.touch_host_connected(host_id).await;
-
-    state
-        .sessions
-        .lock()
-        .await
-        .insert(session_id, opened.handle);
-    // Tunnels must not block first paint — spawn beside the live PTY.
-    {
-        let app2 = app.clone();
-        let host_id2 = host_id;
-        tauri::async_runtime::spawn(async move {
-            // Re-borrow AppState via app — use the same helper with cloned handles.
-            // auto_start_for_session needs State; call through a thin wrapper.
-            tunnel::auto_start_for_session_spawned(app2, session_id, host_id2).await;
-        });
-    }
-    if native_engine.unwrap_or(false) && terminal_metal::is_available() {
-        state.native_terminal.create_session(
-            session_id,
-            cols as usize,
-            rows as usize,
-            native_config.unwrap_or_default(),
-        );
-    }
-    tauri::async_runtime::spawn(output_pump::forward_output(
-        session_id,
-        opened.output,
-        app,
-        Arc::clone(&state.native_terminal),
-    ));
-    Ok(OpenTerminalResultDto {
-        session_id: session_id.to_string(),
-        agent_forward: opened.agent_forward.as_str().into(),
-        agent_forward_hint: opened.agent_forward.hint().map(str::to_string),
-    })
+    let terminal = session_cmds::NewTerminal {
+        id: claimed,
+        then,
+        host_id,
+        cols,
+        rows,
+        mux_session,
+        native: native_engine
+            .unwrap_or(false)
+            .then(|| native_config.unwrap_or_default()),
+    };
+    session_cmds::serve_terminal(&app, &state, terminal, opened).await
 }
 
 #[tauri::command]
@@ -1319,9 +1224,11 @@ async fn open_local_terminal(
     cwd: Option<String>,
     shell: Option<String>,
     login_shell: Option<bool>,
+    prompt_row: Option<bool>,
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
 ) -> Result<String, String> {
+    session_cmds::ensure_unlocked(state.repo.vault(), &state.manager).await?;
     let mut spec = state
         .local_pty
         .default_shell()
@@ -1336,13 +1243,11 @@ async fn open_local_terminal(
     } else {
         spec.args.retain(|a| a != "-l" && a != "--login");
     }
-    if let Some(dir) = cwd {
-        let path = std::path::PathBuf::from(dir);
-        if path.is_dir() {
-            spec.cwd = Some(path);
-        }
+    if let Some(dir) = cwd.as_deref().and_then(shell_integration::start_directory) {
+        spec.cwd = Some(dir);
     }
-    let spec = shell_integration::wrap_local_shell(spec);
+    let spec = shell_integration::wrap_local_shell(spec, prompt_row.unwrap_or(false));
+    let secret = SessionSecret::in_environment(&spec.env);
     state
         .approval_gate
         .approve(&Action::OpenLocalPty {
@@ -1351,10 +1256,11 @@ async fn open_local_terminal(
         .await
         .map_err(redacted_error)?;
 
-    let (handle, receiver) = state
+    let (mut handle, receiver) = state
         .local_pty
         .spawn(spec, platform::PtySize::new(cols, rows))
         .map_err(|error| error.to_string())?;
+    let end = handle.take_end();
     let session_id = Uuid::now_v7();
     state.local_sessions.lock().await.insert(session_id, handle);
     if native_engine.unwrap_or(false) && terminal_metal::is_available() {
@@ -1365,33 +1271,39 @@ async fn open_local_terminal(
             native_config.unwrap_or_default(),
         );
     }
-    tauri::async_runtime::spawn(output_pump::forward_output(
+    let pump = output_pump::forward_output(
         session_id,
         receiver,
+        end,
+        secret,
         app,
         Arc::clone(&state.native_terminal),
-    ));
+    );
+    let sessions = Arc::clone(&state.local_sessions);
+    tauri::async_runtime::spawn(async move {
+        pump.await;
+        // Its tab may stay, but there is no terminal behind it any more.
+        sessions.lock().await.remove(&session_id);
+    });
     Ok(session_id.to_string())
 }
 
 #[tauri::command]
 async fn terminal_input(
     state: State<'_, AppState>,
+    input: State<'_, native_terminal::InputRouter>,
     session_id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
+    session_cmds::may_be_written(&state.manager, &data)?;
     let session_id = parse_uuid(&session_id, "session")?;
-    {
-        let mut sessions = state.sessions.lock().await;
-        if let Some(handle) = sessions.get_mut(&session_id) {
-            return handle.write(&data).await.map_err(redacted_error);
-        }
+    // A native terminal's PTY has one queue. What the window types takes
+    // its place in it.
+    if state.native_terminal.has_session(session_id) {
+        input.send(session_id, native_terminal::PtyMsg::Data(data));
+        return input.written(session_id).await;
     }
-    let mut sessions = state.local_sessions.lock().await;
-    let handle = sessions
-        .get_mut(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
-    handle.write(&data).map_err(|error| error.to_string())
+    pty_input::write(&state.sessions, &state.local_sessions, session_id, data).await
 }
 
 #[tauri::command]
@@ -1401,23 +1313,16 @@ async fn resize_terminal(
     cols: u32,
     rows: u32,
 ) -> Result<(), String> {
+    session_cmds::refuse_locked(&state.manager)?;
     let session_id = parse_uuid(&session_id, "session")?;
-    {
-        let mut sessions = state.sessions.lock().await;
-        if let Some(handle) = sessions.get_mut(&session_id) {
-            return handle
-                .resize(PtySize::new(cols, rows))
-                .await
-                .map_err(redacted_error);
-        }
-    }
-    let mut sessions = state.local_sessions.lock().await;
-    let handle = sessions
-        .get_mut(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
-    handle
-        .resize(platform::PtySize::new(cols, rows))
-        .map_err(|error| error.to_string())
+    pty_input::resize(
+        &state.sessions,
+        &state.local_sessions,
+        session_id,
+        cols,
+        rows,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1425,15 +1330,16 @@ async fn close_terminal(state: State<'_, AppState>, session_id: String) -> Resul
     let session_id = parse_uuid(&session_id, "session")?;
     state.native_terminal.dispose_session(session_id);
     tunnel::stop_session_tunnels(&state, session_id).await;
-    if let Some(handle) = state.sessions.lock().await.remove(&session_id) {
+    // Every key of every terminal waits for this map, and a close can take a
+    // second.
+    let handle = state.sessions.lock().await.remove(&session_id);
+    if let Some(handle) = handle {
         return handle.close().await.map_err(redacted_error);
     }
-    let handle = state
-        .local_sessions
-        .lock()
-        .await
-        .remove(&session_id)
-        .ok_or_else(|| "terminal session not found".to_string())?;
+    let Some(handle) = state.local_sessions.lock().await.remove(&session_id) else {
+        // It has ended by itself.
+        return Ok(());
+    };
     tokio::task::spawn_blocking(move || handle.close())
         .await
         .map_err(|error| error.to_string())?
@@ -1447,58 +1353,70 @@ async fn respond_host_key(
     accepted: bool,
 ) -> Result<(), String> {
     let prompt_id = parse_uuid(&prompt_id, "prompt")?;
-    state.prompts.respond(prompt_id, accepted).await
+    state.prompts.respond(prompt_id, accepted)
 }
 
-/// Open a URL in the system browser (Help menu / release notes).
+/// Open a web page in the system browser (links, Help menu, release notes).
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("only http(s) URLs can be opened".to_string());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&url)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    open_url::open(&url)
 }
 
+/// Locks the vault and closes what a locked vault may not leave open. The lock
+/// button, a Mac that goes to sleep and one that locks its screen all end here;
+/// the idle lock takes the same steps when the vault has locked itself.
+///
+/// The order matters. To close a session is to wait for its host, and a host
+/// that takes nothing in may keep neither the vault open nor the app on screen.
 async fn lock_vault(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
-    // Close all SSH sessions before zeroizing vault keys.
-    let sessions = {
-        let mut guard = state.sessions.lock().await;
-        std::mem::take(&mut *guard)
-    };
-    for (id, handle) in sessions {
-        state.native_terminal.dispose_session(id);
-        let _ = handle.close().await;
-    }
-    sftp::close_all_sftp(state).await;
-    tunnel::close_all_tunnels(state).await;
-    state.prompts.clear().await;
-    state.repo.vault().lock().await.map_err(redacted_error)?;
+    // First of all: from here on nothing reaches a host, not even on a
+    // connection that is open, and a terminal that closes leaves none behind.
+    state.manager.set_locked(true);
+    let locked = state.repo.vault().lock().await;
+    let told = tell_vault_status(app, state).await;
+    close_behind_lock(state).await;
+    locked.map_err(redacted_error)?;
+    told
+}
+
+/// Tells every window how the vault stands, and that it is locked if it is.
+async fn tell_vault_status(app: &AppHandle, state: &AppState) -> Result<VaultStatusDto, String> {
     let status = state.repo.vault().status().await.map_err(redacted_error)?;
     let dto = VaultStatusDto::from(&status);
     let _ = app.emit("vault-status", dto.clone());
-    let _ = app.emit("vault-locked", ());
+    if !dto.unlocked {
+        let _ = app.emit("vault-locked", ());
+    }
     Ok(dto)
+}
+
+/// Closes the terminals on hosts, the file browsers, the tunnels and the
+/// connections they used, and takes the vault's key away from the sync client.
+/// The native terminals are hidden and keep what they show: those of this
+/// computer live on, and a tab on a host gets its session back in the same one.
+///
+/// All of it begins at once. A host can take a second to say goodbye, and what
+/// is opened after an unlock in that second is not to be closed with the rest.
+async fn close_behind_lock(state: &AppState) {
+    state.native_terminal.set_all_hidden(true);
+    state.prompts.clear();
+    let terminals = async {
+        let sessions = std::mem::take(&mut *state.sessions.lock().await);
+        let mut closing = tokio::task::JoinSet::new();
+        for handle in sessions.into_values() {
+            closing.spawn(async move {
+                let _ = handle.close().await;
+            });
+        }
+        while closing.join_next().await.is_some() {}
+    };
+    tokio::join!(
+        sync::forget_vault_auth(state),
+        terminals,
+        sftp::close_all_sftp(state),
+        tunnel::close_all_tunnels(state),
+        state.manager.drain_pool(None),
+    );
 }
 
 pub(crate) fn parse_uuid(value: &str, kind: &str) -> Result<Uuid, String> {
@@ -1544,6 +1462,10 @@ pub(crate) fn redacted_error(error: ssh_client_core::Error) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything uses AppKit or looks for the data of a person.
+    #[cfg(all(debug_assertions, feature = "dev-profile"))]
+    dev_profile::prepare();
+
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
@@ -1561,11 +1483,19 @@ pub fn run() {
             app.set_menu(app_menu::build(app)?)?;
             app_menu::wire_menu_events(app.handle());
             webview_chrome::harden_all_webviews(app.handle());
+            #[cfg(target_os = "macos")]
+            terminal_metal::key_repeat::register();
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            let paths = dev_profile::paths();
+            #[cfg(not(all(debug_assertions, feature = "dev-profile")))]
             let paths = Arc::new(
                 platform_desktop::DesktopAppPaths::new()
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             let sync_settings = sync::load_settings(&paths.data_dir());
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            let secrets = dev_profile::secrets();
+            #[cfg(not(all(debug_assertions, feature = "dev-profile")))]
             let secrets: Arc<dyn platform::SecretStore> =
                 Arc::new(platform_desktop::KeyringSecretStore::new());
             let vault = Arc::new(
@@ -1600,10 +1530,7 @@ pub fn run() {
                     }
                 });
             }
-            let prompts = Arc::new(PromptBroker {
-                app: app_handle.clone(),
-                pending: Mutex::new(HashMap::new()),
-            });
+            let prompts = Arc::new(host_key_prompts::PromptBroker::new(app_handle.clone()));
             let approval_gate: Arc<dyn ApprovalGate> = Arc::new(AlwaysApprove);
             let manager = Arc::new(SessionManager::new(
                 Arc::clone(&repo) as Arc<dyn ssh_client_core::ssh::HostStore>,
@@ -1628,7 +1555,7 @@ pub fn run() {
             app.manage(AppState {
                 paths: Arc::clone(&paths) as Arc<dyn platform::AppPaths>,
                 repo: Arc::clone(&repo),
-                manager,
+                manager: Arc::clone(&manager),
                 sessions: Arc::clone(&sessions),
                 local_pty,
                 local_sessions,
@@ -1676,65 +1603,33 @@ pub fn run() {
 
             // Periodic idle-lock watcher.
             let idle_app = app_handle.clone();
-            let idle_vault = Arc::clone(&vault);
-            let idle_sessions = Arc::clone(&sessions);
-            let idle_native = Arc::clone(&native_terminal);
-            let idle_sftp_sessions = Arc::clone(&sftp_sessions);
-            let idle_active_transfers = Arc::clone(&active_transfers);
-            let idle_tunnels = Arc::clone(&tunnels);
-            let idle_session_hosts = Arc::clone(&session_hosts);
-            let idle_prompts = Arc::clone(&prompts);
             tauri::async_runtime::spawn(async move {
+                let state = idle_app.state::<AppState>();
+                let vault = state.repo.vault();
                 let mut ticker = tokio::time::interval(IDLE_CHECK);
+                let mut was_unlocked = false;
                 loop {
-                    ticker.tick().await;
-                    if idle_vault.is_unlocked().await.unwrap_or(false) {
+                    tokio::select! {
+                        _ = ticker.tick() => {}
+                        () = vault.locked_itself() => {}
+                    }
+                    // Asking is what locks a vault that has been idle.
+                    if vault.is_unlocked().await.unwrap_or(false) {
+                        was_unlocked = true;
                         continue;
                     }
-                    // Vault auto-locked via idle timeout inside status/is_unlocked.
-                    let sessions = {
-                        let mut guard = idle_sessions.lock().await;
-                        std::mem::take(&mut *guard)
-                    };
-                    let had_sessions = !sessions.is_empty();
-                    if !sessions.is_empty() {
-                        for (id, handle) in sessions {
-                            idle_native.dispose_session(id);
-                            let _ = handle.close().await;
-                        }
+                    state.manager.set_locked(true);
+                    if vault.is_unlocked().await.unwrap_or(false) {
+                        // Unlocked in between, and the word of that came first.
+                        state.manager.set_locked(false);
+                        continue;
                     }
-                    for transfer in idle_active_transfers.lock().await.values() {
-                        transfer.cancel();
+                    // A lock is news even when there is nothing to close: with
+                    // only local terminals open the app went on as before.
+                    if std::mem::take(&mut was_unlocked) {
+                        let _ = tell_vault_status(&idle_app, &state).await;
                     }
-                    idle_active_transfers.lock().await.clear();
-                    let sftp_taken = {
-                        let mut guard = idle_sftp_sessions.lock().await;
-                        std::mem::take(&mut *guard)
-                    };
-                    let had_sftp = !sftp_taken.is_empty();
-                    for (_id, browser) in sftp_taken {
-                        let sftp = browser.session.into_inner();
-                        let _ = sftp.close().await;
-                    }
-                    let tunnel_taken = {
-                        let mut guard = idle_tunnels.lock().await;
-                        std::mem::take(&mut *guard)
-                    };
-                    let had_tunnels = !tunnel_taken.is_empty();
-                    for (_key, live) in tunnel_taken {
-                        live.handle.stop().await;
-                    }
-                    idle_session_hosts.lock().await.clear();
-                    if had_sessions || had_sftp || had_tunnels {
-                        idle_prompts.clear().await;
-                        let status = idle_vault.status().await.unwrap_or(VaultStatus {
-                            exists: true,
-                            unlocked: false,
-                            recovery_available: false,
-                        });
-                        let _ = idle_app.emit("vault-status", VaultStatusDto::from(&status));
-                        let _ = idle_app.emit("vault-locked", ());
-                    }
+                    close_behind_lock(&state).await;
                 }
             });
 
@@ -1744,74 +1639,29 @@ pub fn run() {
                 && let Ok(rx) = platform::PowerMonitor::subscribe(&power)
             {
                 let power_app = app_handle.clone();
-                let power_vault = Arc::clone(&vault);
-                let power_sessions = Arc::clone(&sessions);
-                let power_native = Arc::clone(&native_terminal);
-                let power_sftp_sessions = Arc::clone(&sftp_sessions);
-                let power_active_transfers = Arc::clone(&active_transfers);
-                let power_tunnels = Arc::clone(&tunnels);
-                let power_session_hosts = Arc::clone(&session_hosts);
-                let power_prompts = Arc::clone(&prompts);
                 std::thread::spawn(move || {
                     while let Ok(event) = rx.recv() {
                         if matches!(
                             event,
                             platform::PowerEvent::Suspend | platform::PowerEvent::ScreenLocked
                         ) {
-                            let app = power_app.clone();
-                            let vault = Arc::clone(&power_vault);
-                            let sessions = Arc::clone(&power_sessions);
-                            let native = Arc::clone(&power_native);
-                            let sftp_sessions = Arc::clone(&power_sftp_sessions);
-                            let active_transfers = Arc::clone(&power_active_transfers);
-                            let tunnels = Arc::clone(&power_tunnels);
-                            let session_hosts = Arc::clone(&power_session_hosts);
-                            let prompts = Arc::clone(&power_prompts);
-                            tauri::async_runtime::block_on(async move {
-                                let taken = {
-                                    let mut guard = sessions.lock().await;
-                                    std::mem::take(&mut *guard)
-                                };
-                                for (id, handle) in taken {
-                                    native.dispose_session(id);
-                                    let _ = handle.close().await;
-                                }
-                                native.set_all_hidden(true);
-                                for transfer in active_transfers.lock().await.values() {
-                                    transfer.cancel();
-                                }
-                                active_transfers.lock().await.clear();
-                                let sftp_taken = {
-                                    let mut guard = sftp_sessions.lock().await;
-                                    std::mem::take(&mut *guard)
-                                };
-                                for (_id, browser) in sftp_taken {
-                                    let sftp = browser.session.into_inner();
-                                    let _ = sftp.close().await;
-                                }
-                                let tunnel_taken = {
-                                    let mut guard = tunnels.lock().await;
-                                    std::mem::take(&mut *guard)
-                                };
-                                for (_key, live) in tunnel_taken {
-                                    live.handle.stop().await;
-                                }
-                                session_hosts.lock().await.clear();
-                                prompts.clear().await;
-                                let _ = vault.lock().await;
-                                if let Ok(status) = vault.status().await {
-                                    let _ = app.emit("vault-status", VaultStatusDto::from(&status));
-                                    let _ = app.emit("vault-locked", ());
-                                }
-                            });
+                            let state = power_app.state::<AppState>();
+                            let _ = tauri::async_runtime::block_on(lock_vault(&power_app, &state));
                         }
                     }
                 });
             }
 
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::start(app, &vault, &manager)?;
+
             Ok(())
         })
+        .manage(dropped_files::DroppedFiles::default())
         .on_window_event(|window, event| {
+            window
+                .state::<dropped_files::DroppedFiles>()
+                .note(window.label(), event);
             if let tauri::WindowEvent::Focused(true) = event
                 && let Some(webview) = window.app_handle().get_webview_window(window.label())
             {
@@ -1876,6 +1726,9 @@ pub fn run() {
             open_terminal,
             open_local_terminal,
             terminal_input,
+            shell_line::complete_line,
+            shell_line::edit_line,
+            shell_line::ask_history,
             resize_terminal,
             close_terminal,
             native_terminal::native_terminal_available,
@@ -1931,6 +1784,39 @@ pub fn run() {
             sync::sync_now,
             updater::update_check,
             updater::update_install,
+            output_pump::terminal_ack,
+            session_cmds::vault_note_activity,
+            session_cmds::mux_pane_state,
+            session_cmds::mux_kept_output,
+            session_cmds::probe_session,
+            session_cmds::attach_terminal,
+            session_cmds::open_kept_terminal,
+            session_cmds::end_other_clients,
+            session_cmds::terminal_client,
+            open_sessions::note_shown_sessions,
+            open_sessions::open_sessions,
+            open_sessions::redraw_terminal,
+            launch_files::write_launch_script,
+            launch_files::discard_launch_files,
+            mux::list_mux_sessions,
+            mux::end_idle_mux_session,
+            session_cmds::mux_kept_rows,
+            session_cmds::mux_clear,
+            fonts::list_fixed_width_fonts,
+            dropped_files::read_dropped_file,
+            open_file::file_editors,
+            open_file::find_files,
+            open_file::open_file,
+            native_terminal::native_terminal_set_visible,
+            native_terminal::native_terminal_input_written,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_bridge,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_unlock,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_picture,
+            #[cfg(all(debug_assertions, feature = "dev-profile"))]
+            dev_profile::dev_presence,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Tauri application")
@@ -1953,6 +1839,130 @@ mod tests {
     use super::*;
     use ssh_client_core::model::SecretString;
 
+    /// The lock button, sleep and the idle lock once had a copy each of what
+    /// is closed. Only one of them hid the native terminals, and the idle lock
+    /// told the app nothing when there was nothing to close.
+    #[test]
+    fn every_lock_takes_the_same_steps() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let source = &source[..source.find("#[cfg(test)]\nmod tests {").unwrap()];
+        for once in [
+            ".vault().lock().await",
+            "emit(\"vault-locked\"",
+            "set_all_hidden(true)",
+            "drain_pool(None)",
+            "close_all_sftp(",
+            "close_all_tunnels(",
+            "forget_vault_auth(",
+        ] {
+            assert_eq!(source.matches(once).count(), 1, "{once}");
+        }
+        let body = |head: &str| {
+            let start = source.find(head).expect(head);
+            let end = source[start..].find("\n}\n").expect(head);
+            &source[start..start + end]
+        };
+        // Nothing is waited for before the keys are gone and the app knows.
+        let lock = body("async fn lock_vault(");
+        let steps = [
+            "set_locked(true)",
+            ".lock().await",
+            "tell_vault_status(",
+            "close_behind_lock(",
+        ];
+        let found: Vec<usize> = steps
+            .iter()
+            .map(|step| lock.find(step).expect(step))
+            .collect();
+        assert!(found.is_sorted(), "{found:?}");
+        assert!(body("async fn vault_lock(").contains("lock_vault(&app, &state).await"));
+        let watchers = &source[source.find("// Periodic idle-lock watcher.").unwrap()..];
+        assert!(watchers.contains("vault.locked_itself()"));
+        assert!(watchers.contains("tell_vault_status(&idle_app, &state).await"));
+        assert!(watchers.contains("close_behind_lock(&state).await"));
+        assert!(watchers.contains("block_on(lock_vault(&power_app, &state))"));
+    }
+
+    /// The page behind the lock screen is still there, and so is whatever runs
+    /// in it. What it could do with a shell, or with the lock itself, is
+    /// refused here, whatever the page thinks of the lock.
+    #[test]
+    fn what_works_with_a_terminal_asks_for_the_lock_first() {
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let native = include_str!("native_terminal.rs").replace("\r\n", "\n");
+        let files = include_str!("open_file.rs").replace("\r\n", "\n");
+        let dropped = include_str!("dropped_files.rs").replace("\r\n", "\n");
+        for (source, command, asks) in [
+            (lib.as_str(), "async fn terminal_input(", "may_be_written("),
+            (lib.as_str(), "async fn resize_terminal(", "refuse_locked("),
+            (
+                lib.as_str(),
+                "async fn open_local_terminal(",
+                "ensure_unlocked(",
+            ),
+            (
+                lib.as_str(),
+                "fn vault_set_idle_lock_secs(",
+                "refuse_locked(",
+            ),
+            (files.as_str(), "async fn find_files(", "refuse_locked("),
+            (files.as_str(), "async fn open_file(", "refuse_locked("),
+            (
+                dropped.as_str(),
+                "async fn read_dropped_file(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_focus(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_paste(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_get_selection(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_copy_selection(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_clear(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_reset(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_search(",
+                "refuse_locked(",
+            ),
+            (
+                native.as_str(),
+                "fn native_terminal_recent_text(",
+                "refuse_locked(",
+            ),
+        ] {
+            let body = source.split_once(command).expect(command).1;
+            let body = body.split_once("> {\n").expect(command).1;
+            let first = body.lines().next().expect(command);
+            assert!(first.contains(asks), "{command} {first}");
+        }
+        let shown = native.split_once("fn native_terminal_set_all_hidden(");
+        let shown = shown.expect("the command").1;
+        assert!(shown[..shown.find("\n}\n").unwrap()].contains("refuse_locked("));
+    }
+
     #[test]
     fn export_bindings() {
         let cfg = ts_rs::Config::default();
@@ -1970,15 +1980,14 @@ mod tests {
         AgentAttentionState::export_all(&cfg).unwrap();
         assist::export_bindings(&cfg);
         mux::export_bindings(&cfg);
+        open_sessions::export_bindings(&cfg);
         native_terminal::export_bindings(&cfg);
         tunnel::export_bindings(&cfg);
         VaultStatusDto::export_all(&cfg).unwrap();
         SshConfigHostDto::export_all(&cfg).unwrap();
         SshConfigPreviewDto::export_all(&cfg).unwrap();
         HostKeyPrompt::export_all(&cfg).unwrap();
-        TerminalEvent::export_all(&cfg).unwrap();
-        TerminalEventEnvelope::export_all(&cfg).unwrap();
-        TerminalBlockPhase::export_all(&cfg).unwrap();
+        terminal_event::export_bindings(&cfg);
         sync::SyncStatusDto::export_all(&cfg).unwrap();
         sync::SyncReportDto::export_all(&cfg).unwrap();
         sync::SyncJoinResultDto::export_all(&cfg).unwrap();

@@ -3,7 +3,7 @@ import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { cn } from "../../lib/cn";
 
 export const dropdownMenuContentClass =
-  "z-[2147483001] min-w-[13rem] rounded-xl border border-line-strong bg-elevated p-1.5 shadow-2xl shadow-black/60";
+  "z-[2147483001] min-w-[13rem] rounded-xl border border-line-strong bg-elevated p-1.5 shadow-2xl shadow-shade";
 
 type ContentProps = ComponentPropsWithoutRef<typeof RadixDropdownMenu.Content>;
 

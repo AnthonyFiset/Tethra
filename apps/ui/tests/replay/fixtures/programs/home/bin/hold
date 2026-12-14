@@ -1,0 +1,5 @@
+#!/bin/sh
+# Prints a line that is longer than a narrow terminal and waits for Enter.
+echo "hold: started, with a line that a terminal of seventy columns breaks in two and one of a hundred does not"
+read -r _
+echo "hold: finished"

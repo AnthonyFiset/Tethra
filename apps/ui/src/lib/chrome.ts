@@ -42,6 +42,18 @@ export function modKeyLabel(style: ChromeStyle): string {
   return style === "mac" ? "⌘" : "Ctrl";
 }
 
+/** The keys that put a second terminal beside the one in front, or below it. */
+export function splitKeyLabels(style: ChromeStyle): { right: string; down: string } {
+  return style === "mac"
+    ? { right: "⌘D", down: "⇧⌘D" }
+    : { right: "Ctrl+Shift+D", down: "Ctrl+Shift+E" };
+}
+
+/** What goes with an arrow to go to the pane there. */
+export function paneModLabel(style: ChromeStyle): string {
+  return style === "mac" ? "⌥⌘" : "Ctrl+Alt+";
+}
+
 export function shiftModLabel(style: ChromeStyle): string {
   return style === "mac" ? "⇧⌘" : "Ctrl+Shift";
 }

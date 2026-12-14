@@ -26,10 +26,15 @@ export function TunnelsView({
       onClose={onClose}
     >
       <div className="mb-4 flex items-center gap-2 text-micro text-fg-muted">
-        <span className="rounded-full border border-line px-2 py-0.5">
-          {activeTunnelCount} active
+        <span
+          className={cn(
+            "size-1.5 rounded-full",
+            activeTunnelCount > 0 ? "bg-success" : "bg-line-strong",
+          )}
+        />
+        <span>
+          {activeTunnelCount} active · {rows.length} configured
         </span>
-        <span>{rows.length} configured</span>
       </div>
       {rows.length === 0 ? (
         <p className="m-0 text-ui text-fg-muted">

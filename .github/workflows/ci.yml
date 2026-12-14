@@ -8,8 +8,16 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
+  # Node is the one actions/setup-node installs: scripts/ci-check.sh does not
+  # go looking for another.
+  CI_CHECK_NODE: setup-node
 
 jobs:
+  # The checks of this job are the steps of scripts/ci-check.sh, the gate that
+  # runs before a push: each is written once, there. The job prepares a runner
+  # and calls the steps one at a time, so a step that is red here is rerun
+  # locally with the command it shows. apps/ui/tests/unit/ci-check.test.ts
+  # fails while this list and the list in the script differ.
   check:
     name: lint-test
     runs-on: ubuntu-latest
@@ -22,14 +30,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Tauri Linux dependencies
+      # zsh and tmux are for the step test-shells, which skips nothing.
+      - name: Install Tauri Linux dependencies, zsh and tmux
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            patchelf
+            patchelf \
+            zsh \
+            tmux
 
       - uses: actions/setup-node@v4
         with:
@@ -40,62 +51,133 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --prefix apps/ui
 
-      - name: Format
-        run: cargo fmt --all -- --check
+      # For the glyph-font step, which compares files byte for byte: the
+      # version is the one the font in the repository was written with.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Install fontTools
+        run: pip install fonttools==4.64.0
 
-      - name: Generate and verify IPC types
-        run: |
-          cargo test -p tethra export_bindings
-          git diff --exit-code -- apps/ui/src/lib/generated
+      - run: scripts/ci-check.sh --step fmt
+      - run: scripts/ci-check.sh --step clippy
+      - run: scripts/ci-check.sh --step bindings
+      - run: scripts/ci-check.sh --step ipc-confinement
+      - run: scripts/ci-check.sh --step frontend-build
+      - run: scripts/ci-check.sh --step tailwind
+      - run: scripts/ci-check.sh --step css-no-tests
+      - run: scripts/ci-check.sh --step release-guard
+      - run: scripts/ci-check.sh --step ui-test
+      - run: scripts/ci-check.sh --step glyph-font
+      - run: scripts/ci-check.sh --step replay-hygiene
+      - run: scripts/ci-check.sh --step test-tethra
+      - run: scripts/ci-check.sh --step test-core
+      - run: scripts/ci-check.sh --step mark-parity
+      - run: scripts/ci-check.sh --step test-platform
+      - run: scripts/ci-check.sh --step test-sync-server
+      - run: scripts/ci-check.sh --step test-metal
+      - run: scripts/ci-check.sh --step dev-profile
+      - run: scripts/ci-check.sh --step test-shells
+      - run: scripts/ci-check.sh --step rig-qa
+      - run: scripts/ci-check.sh --step core-no-tauri
+      - run: scripts/ci-check.sh --step replay-ui
 
-      - name: Frontend Tauri imports stay in ipc.ts
-        run: |
-          set -euo pipefail
-          matches="$(grep -RIn --include='*.ts' --include='*.tsx' '@tauri-apps/' apps/ui/src \
-            | grep -v 'apps/ui/src/lib/ipc.ts' || true)"
-          if [ -n "$matches" ]; then
-            echo "FAIL: Tauri imports must live only in apps/ui/src/lib/ipc.ts"
-            echo "$matches"
-            exit 1
-          fi
-          echo "OK: no Tauri imports outside ipc.ts"
+  # What only macOS compiles: the Metal renderer, the glyph atlas and the
+  # AppKit view of crates/terminal-metal, and the parts of the app crate and
+  # of platform-desktop that are behind cfg(target_os = "macos"). On Linux,
+  # lint-test builds a stub in their place and runs none of their tests.
+  # And what only macOS can show: recorded terminal sessions replayed into
+  # the UI in WebKit, the engine the app itself runs in, and terminal tabs
+  # over the Mac's own sshd.
+  macos-terminal:
+    name: macos-terminal
+    runs-on: macos-latest
+    # On probation: three renderer tests draw offscreen and need a Metal
+    # device, the replay opens an offscreen WebKit view, and the last step
+    # starts an sshd, all of which a hosted runner may refuse. Until this job
+    # has been green on main, a failure here is shown on the job and does not
+    # fail the workflow. Delete this line once it has.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Build frontend
-        run: npm run build --prefix apps/ui
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
-      # A missing @tailwindcss/oxide binary, or a stale compiled vite.config.js
-      # shadowing vite.config.ts, both yield a stylesheet with zero utility
-      # classes and no build error. Fail loudly instead.
-      - name: Stylesheet contains generated utilities
-        run: |
-          set -euo pipefail
-          if ! grep -qE '\.(flex|bg-surface)[{,]' apps/ui/dist/assets/*.css; then
-            echo "FAIL: built CSS has no Tailwind utilities; check the Tailwind plugin"
-            exit 1
-          fi
-          echo "OK: Tailwind utilities present"
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Test desktop shell
-        run: cargo test -p tethra
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
 
-      - name: Unit tests
-        run: cargo test -p core --lib --bins
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/ui
 
-      - name: Integration tests (non-ignored)
-        run: cargo test -p core --test ssh_integration
+      - run: scripts/ci-check.sh --step clippy
+      - run: scripts/ci-check.sh --step test-metal
 
-      - name: Core must not depend on Tauri stack
-        run: |
-          set -euo pipefail
-          if cargo tree -p core --edges normal --prefix none | grep -qE '^(tauri|wry|tao)($| )'; then
-            echo "FAIL: core depends on the Tauri stack"
-            cargo tree -p core --edges normal | grep -E 'tauri|wry|tao' || true
-            exit 1
-          fi
-          echo "OK: no tauri/wry/tao in core dependency tree"
+      # test-tethra requires tmux when TETHRA_REQUIRE_SHELLS=1. A hosted Mac
+      # does not have it until this step.
+      - name: Install tmux
+        run: brew install tmux
+
+      - run: scripts/ci-check.sh --step test-tethra
+      - run: scripts/ci-check.sh --step test-platform
+      - run: scripts/ci-check.sh --step dev-profile
+      - run: scripts/ci-check.sh --step replay-ui
+
+      - run: scripts/ci-check.sh --step rig-qa
+
+  # The desktop app and the crates that build on Windows. A release is still
+  # made by release.yml: this job does not sign, bundle or write latest.json.
+  windows-build:
+    name: windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/ui
+
+      - name: Build the desktop app for x86_64-pc-windows-msvc
+        run: cargo build -p tethra --target x86_64-pc-windows-msvc --locked
+
+      - name: Test core
+        run: cargo test -p core --lib --bins --features sync-http --target x86_64-pc-windows-msvc --locked
+
+      - name: Test platform
+        run: cargo test -p platform --target x86_64-pc-windows-msvc --locked
+
+      - name: Test platform-desktop
+        run: cargo test -p platform-desktop --target x86_64-pc-windows-msvc --locked
+
+      - name: Test platform-ios
+        run: cargo test -p platform-ios --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the sync server
+        run: cargo test -p tethra-sync-server --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the terminal engine stub
+        run: cargo test -p terminal-metal --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the desktop crate
+        run: cargo test -p tethra --target x86_64-pc-windows-msvc --locked
 
   ios-portability:
     name: ios-core-check
@@ -110,7 +192,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Core compiles for iOS
-        run: cargo check -p core --target aarch64-apple-ios
+        run: cargo check -p core --target aarch64-apple-ios --locked
 
   ssh-integration:
     name: openssh-container
@@ -139,8 +221,27 @@ jobs:
           exit 1
 
       - name: Run ignored SSH integration tests
-        run: cargo test -p core --test ssh_integration -- --ignored --test-threads=1 --nocapture
+        run: cargo test -p core --test ssh_integration --locked -- --ignored --test-threads=1 --nocapture
 
       - name: Tear down
         if: always()
         run: docker compose -f crates/core/tests/docker-compose.yml down -v
+
+  # The gate for terminal, tmux and shell-integration changes (docs/QA.md,
+  # section 1): a real sshd and a real tmux in Docker, driven by the script a
+  # person runs before shipping such a change. It needs a Docker daemon, which
+  # is why it is not a step of scripts/ci-check.sh.
+  terminal-qa:
+    name: terminal-qa
+    runs-on: ubuntu-latest
+    # On probation, like macos-terminal: this suite has only ever run on a
+    # developer machine, and its keystroke-latency budget was set on one.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: scripts/qa-terminal.sh

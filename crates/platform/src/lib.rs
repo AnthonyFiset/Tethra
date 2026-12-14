@@ -10,8 +10,10 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use thiserror::Error;
 
+pub use local_pty::LocalPtyInput;
+
 mod local_pty;
-pub use local_pty::{LocalPty, LocalPtySession, PtySize, ShellSpec};
+pub use local_pty::{LocalPty, LocalPtySession, PtyEnd, PtySize, ShellPlace, ShellSpec};
 
 /// Errors originating from platform adapters.
 #[derive(Debug, Error)]
@@ -28,6 +30,11 @@ pub enum PlatformError {
     Power(String),
     #[error("local PTY error: {0}")]
     LocalPty(String),
+    /// The system has a number of terminals for everybody, and all are taken.
+    #[error(
+        "This computer has no free terminal left. Close some tabs or other terminal windows, then try again."
+    )]
+    NoFreeTerminal,
     #[error("unsupported on this platform")]
     Unsupported,
 }

@@ -1,16 +1,22 @@
 # NEXT — candidate tasks (prioritized)
 
 > **v0.5.1 released 2026-12-08** (native Metal terminal + terminal fixes — see
-> `CHANGELOG.md`, PR #5 pending merge). Owner decisions: blocks UI back ON by
-> default (Metal engine requires blocks OFF to activate on macOS), tmux v4
-> killing older sessions accepted, Mac QA passed. Tag will be created on `main`
-> after PR merge.
+> `CHANGELOG.md`; PR #5, merged and tagged). Owner decisions: blocks UI back ON
+> by default (Metal engine requires blocks OFF to activate on macOS), tmux v4
+> killing older sessions accepted, Mac QA passed.
 >
 > **v0.5.0 shipped 2026-08-31** (visual overhaul — see `CHANGELOG.md`,
 > `ROADMAP.md` rev 8, archived brief `docs/archive/NEXT-v0.5.0.md`).
 > **Latest fix:** 2026-11-14 sync-server fix for empty device-auth records on Azure Files.
 
 ---
+
+## First: the terminal branch
+
+`claude/terminal-warp-parity` holds the terminal overhaul (what changed: `CHANGELOG.md`, "Unreleased"; how it works:
+`HANDOFF.md`). It is checked by machine only. Before it is merged somebody works in it on a Mac for a day, with their own
+shell prompt and hosts, and goes through "What only a person can check" in `docs/QA.md` (section 3). The steps up to the
+release, what was and was not checked, known faults and defaults to confirm: `docs/TERMINAL-STATUS.md`.
 
 ## Candidate next tasks (PR-sized, in priority order)
 
@@ -20,15 +26,7 @@
 > an owner decision about per-vault namespacing and enrollment. **The server
 > must never see plaintext vault data.**
 
-## Candidate next tasks (PR-sized, in priority order)
-
-### (a) Add sync-server tests to CI
-
-`crates/sync-server` has unit tests today (`cargo test -p tethra-sync-server`
-runs locally). They are not in `.github/workflows/ci.yml`. Add a CI job that
-runs the sync-server tests. No Docker SSH required; plain `cargo test`.
-
-### (b) Move sync-server SessionStore and AuthRateLimiter to Redis
+### (a) Move sync-server SessionStore and AuthRateLimiter to Redis
 
 The sync server currently holds sessions and rate-limit state in memory
 (`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Azure Cache for
@@ -36,7 +34,7 @@ Redis (`tethra-redis`), so sessions and rate limits survive a container
 restart and work across replicas. The `tethra-redis` resource (Azure Cache for
 Redis, Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
 
-### (c) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
+### (b) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
 
 **Design first, then implement one slice.** When an agent on `tethra-vm`
 enters the "waiting" state, the user's other devices should receive a
@@ -47,27 +45,52 @@ Azure Web PubSub (`tethra-pubsub`, Standard S1) for realtime push; it is
 provisioned but not wired yet. The first slice covers one device pushing an
 alert and another device receiving it; full multi-device fan-out comes later.
 
-### (d) Live sync notifications after push via Redis pub/sub
+### (c) Live sync notifications after push via Redis pub/sub
 
 After a successful `sync push`, publish a Redis pub/sub message so other
 connected devices can pull the new vault items immediately, rather than
-waiting for the next periodic sync. This is a natural follow-on to task (b).
+waiting for the next periodic sync. This is a natural follow-on to task (a).
 The message is metadata-only (cursor, item count), never vault plaintext.
+
+### (d) tmux control mode for persistent and project tabs
+
+tmux draws a screen for its client, and the app puts back what that leaves out
+(`HANDOFF.md`, "Holes in fast output"). In control mode (`tmux -CC`) every byte
+of the pane reaches the app, so there are no holes to fill, and the shell's
+marks need no passthrough. It replaces how a tab attaches, is resized and comes
+back. Until then these are known:
+
+- The native engine has the holes, and says nothing about them.
+- Rows that a program cleared from the screen are in tmux's history and not in
+  the app's. They are not put in.
+- A program that scrolls only a part of the screen below its first row loses
+  rows as before; they belong to no scrollback.
+- A wrapped line of wide characters, in a terminal with an odd number of
+  columns, is copied as several lines: tmux does not say that it goes on.
+- `clear; some-command` in one line leaves a block without its output.
+- A command whose end tmux threw away ends without its exit status.
+- A project's tab changes its size while it starts. Much output in that moment
+  can lose rows, and nothing says so (about one new tab in ten, with 3,000
+  lines at once).
+- A program that takes the whole screen and gives it back within a tenth of a
+  second leaves a screen of blank rows. The pages of a pager stay when the
+  connection is lost while it is open.
 
 ### (e) WebdriverIO real-app harness (deferred from v0.5.0)
 
-> **Head start:** `scripts/app-drive.mjs` + the DEV-only bridge
-> (`apps/ui/src/dev/bridge.ts`, docs/QA.md §1a) already drive the live
-> WKWebView — eval, buffer snapshots, native keys, window captures. It
-> caught every terminal bug the mock harness missed during v0.5.0. This
-> brief formalizes that into a repeatable pre-merge gate; build on the
-> bridge rather than starting from zero.
+> **Head start:** `node scripts/app-qa.mjs` starts a copy of the app with data
+> and a vault of its own, checks it and stops it; `scripts/dev-app.mjs` and
+> `scripts/app-drive.mjs` drive that copy by hand: eval, buffer snapshots,
+> pictures of the page (`apps/ui/src/dev/bridge.ts`, docs/QA.md §1a). The
+> first form of this caught every terminal bug the mock harness missed during
+> v0.5.0. What is left of this brief is the flow checklist of the design
+> review and a CI job; build on these scripts.
 >
 > `dev:web` stays for fast Chromium iteration. **Nothing is called done
 > on browser-harness evidence alone.** Acceptance for UI work that
 > touches sessions, fonts, rendering, IPC-backed lists, or native chrome
-> requires a pass in the real app (`npm run tauri dev` / packaged build)
-> — preferably automated.
+> requires a pass in the real app (`node scripts/app-qa.mjs` / packaged
+> build) — preferably automated.
 
 **Goal:** Automate the design-review flow checklist against a live Tauri
 window (WKWebView on macOS), so Chromium-only false greens cannot ship again.
@@ -91,6 +114,15 @@ screenshots; Windows/Linux drivers in v1 (macOS first — that's where
 WKWebView bites).
 
 ---
+
+### (f) Command blocks on the native Metal engine
+
+The biggest difference left from Warp. **Design first, and ask the owner:** "Metal only with blocks off" is their
+decision of 2026-12-08. Compare drawing headers and dividers in the native renderer (`crates/terminal-metal/src/`) with
+drawing them in the page over the native view: how rows are reserved, how headers keep their place while scrolling and
+at a resize, where the prompt box goes, input methods (the engine has none), tmux tabs, the cost per frame. Then small
+slices: headers of finished commands in a local tab, the header that stays and the block menu, the prompt box, host tabs.
+Done when the recorded sessions give the same blocks in both engines and `scripts/app-qa.mjs` passes on the native one.
 
 ## Not on this list
 

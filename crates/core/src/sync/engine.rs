@@ -533,9 +533,12 @@ mod tests {
             .args(["-t", "ed25519", "-f"])
             .arg(&key_path)
             .args(["-N", "", "-q"])
-            .status()
-            .expect("ssh-keygen");
-        assert!(status.success());
+            .status();
+        let Ok(status) = status else {
+            eprintln!("skipped: ssh-keygen is not installed");
+            return;
+        };
+        assert!(status.success(), "ssh-keygen");
         let key_bytes = std::fs::read(&key_path).unwrap();
 
         let device_a = vault_at(&root.path().join("a")).await;

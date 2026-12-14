@@ -1,0 +1,7 @@
+#!/bin/sh
+# Asks for bracketed paste, as an editor does, and shows the 19 bytes it gets.
+stty -icanon -echo
+printf '\033[?2004htaker: ready\n'
+printf 'taker: got %s\n' "$(dd bs=1 count=19 2>/dev/null | cat -v | tr '\n' '|')"
+printf '\033[?2004l'
+stty icanon echo

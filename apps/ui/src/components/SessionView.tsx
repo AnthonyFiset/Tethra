@@ -1,26 +1,29 @@
-import { useEffect, useState } from "react";
-import { Folder, GitBranch } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { SessionContextBar } from "./SessionContextBar";
 import type { HostSummaryDto } from "../lib/ipc";
 import {
   getTerminalBlocksUi,
   subscribeTerminalBlocksUi,
 } from "../lib/prefs";
 import {
-  sessionScreenApp,
+  sessionWantsRawInput,
   setBlockSessionContext,
   subscribeBlockChanges,
 } from "../terminal/blocks";
-import { focusTerminal } from "../terminal/registry";
+import { settleSessionFocus } from "../terminal/input/focus";
 import { isNativeMetalSession } from "../terminal/nativeMetal";
+import { placeToShow } from "../terminal/sessionPlace";
+import { lacksTmux, subscribeKnown } from "../sessions/keptSessions";
+import { PaneNoticeView, usePaneNotice } from "../sessions/PaneNoticeView";
+import type { PaneActionId } from "../sessions/paneStatus";
+import type { PaneView } from "../sessions/paneView";
 import { PromptPanel } from "./PromptPanel";
 import { TerminalView } from "../terminal/TerminalView";
 
 interface SessionViewProps {
-  sessionId: string;
+  /** The pane whose session this is. */
+  of: PaneView;
   host?: HostSummaryDto;
-  cwd?: string;
-  gitBranch?: string;
-  connected: boolean;
   active: boolean;
   visible?: boolean;
   color: string;
@@ -33,20 +36,19 @@ interface SessionViewProps {
   onJumpToAgent?: () => void;
   onFindOpen?: () => void;
   onFindClose?: () => void;
-  onPaste?: (text: string) => void;
+  onPaste?: (text: string) => void | Promise<void>;
   onSplitRight?: () => void;
   onSplitDown?: () => void;
   onClose?: () => void;
   onAssist?: () => void;
+  /** The user chose one of the things the pane's notice offers. */
+  onNoticeAction: (action: PaneActionId) => void;
   sessionStartedAt?: string;
 }
 
 export function SessionView({
-  sessionId,
+  of,
   host,
-  cwd,
-  gitBranch,
-  connected,
   active,
   visible,
   color,
@@ -64,15 +66,30 @@ export function SessionView({
   onSplitDown,
   onClose,
   onAssist,
+  onNoticeAction,
   sessionStartedAt,
 }: SessionViewProps): React.JSX.Element {
+  const { sessionId, cwd, gitBranch, connected, status } = of;
+  const place = of.kind === "local" ? "this computer" : (host?.label ?? host?.hostname ?? of.title);
+  const notice = usePaneNotice(of, place);
+  // Nothing was ever printed here: the notice has the pane to itself.
+  const empty = of.sessionId === of.id;
+  const connection = connected
+    ? "connected"
+    : status.s === "connecting"
+      ? of.everConnected
+        ? "reconnecting"
+        : "connecting"
+      : status.s === "waiting"
+        ? "reconnecting"
+        : "closed";
+  const noTmux = useSyncExternalStore(subscribeKnown, () => lacksTmux(of.hostId));
   const metaParts: string[] = [];
   if (isNativeMetalSession(sessionId)) metaParts.push("Metal");
-  if (connected) metaParts.push("tmux");
+  if (connected && (of.muxName || of.keepsSession) && !noTmux) metaParts.push("tmux");
   if (sessionStartedAt) {
     metaParts.push(`up ${formatUptime(sessionStartedAt)}`);
   }
-  if (host) metaParts.push(host.hostname);
 
   const [blocksUi, setBlocksUi] = useState(() => getTerminalBlocksUi());
   useEffect(() => subscribeTerminalBlocksUi(setBlocksUi), []);
@@ -80,18 +97,18 @@ export function SessionView({
   // Full-screen app (Claude Code, Codex, vim…) owns the session: drop the
   // prompt panel entirely so the terminal gets the rows and keys go straight
   // to xterm. The panel returns on the next shell prompt.
-  const [screenApp, setScreenApp] = useState(() => sessionScreenApp(sessionId));
+  const [screenApp, setScreenApp] = useState(() => sessionWantsRawInput(sessionId));
   useEffect(() => {
-    setScreenApp(sessionScreenApp(sessionId));
+    setScreenApp(sessionWantsRawInput(sessionId));
     return subscribeBlockChanges(sessionId, () => {
-      setScreenApp(sessionScreenApp(sessionId));
+      setScreenApp(sessionWantsRawInput(sessionId));
     });
   }, [sessionId]);
   useEffect(() => {
-    if ((!blocksUi || screenApp) && active && (visible ?? true)) {
-      focusTerminal(sessionId);
+    if ((!blocksUi || screenApp) && connected && active && (visible ?? true)) {
+      settleSessionFocus(sessionId, true);
     }
-  }, [blocksUi, screenApp, active, visible, sessionId]);
+  }, [blocksUi, screenApp, connected, active, visible, sessionId]);
 
   useEffect(() => {
     setBlockSessionContext(sessionId, {
@@ -115,6 +132,7 @@ export function SessionView({
       <div className="relative min-h-0 flex-1 overflow-visible">
         <TerminalView
           sessionId={sessionId}
+          label={of.title}
           active={active}
           visible={visible}
           color={color}
@@ -129,49 +147,57 @@ export function SessionView({
           onAssist={onAssist}
           chrome="session"
         />
-        {!connected ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-base/70">
-            <p className="font-mono text-[13px] text-fg-muted">
-              Connecting to {host?.label ?? host?.hostname ?? "host"}…
+        {notice && empty ? (
+          <PaneNoticeView
+            notice={notice}
+            shape="page"
+            inert={visible === false}
+            onAction={onNoticeAction}
+          />
+        ) : null}
+        {status.s === "connecting" && empty && of.kind !== "local" ? (
+          <div
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            style={{ background: "color-mix(in srgb, var(--term-bg) 70%, transparent)" }}
+          >
+            <p className="font-mono text-[13px]" style={{ color: "var(--term-fg-muted)" }} role="status">
+              Connecting to {place}…
             </p>
           </div>
         ) : null}
       </div>
+      {notice && !empty ? (
+        <PaneNoticeView
+          notice={notice}
+          shape="strip"
+          inert={visible === false}
+          onAction={onNoticeAction}
+        />
+      ) : null}
       {blocksUi ? (
-        screenApp ? null : (
+        // Nothing can be typed while the notice stands there, so it takes the
+        // place of the editor.
+        screenApp || notice ? null : (
           <PromptPanel
             sessionId={sessionId}
             active={active && connected && (visible ?? true)}
-            cwd={cwd}
+            cwd={placeToShow(sessionId, cwd)}
             gitBranch={gitBranch}
+            hostLabel={host?.label ?? host?.hostname}
+            connection={connection}
             meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
             onPaste={onPaste}
           />
         )
       ) : (
-        <div className="flex h-7 shrink-0 items-center gap-2 border-t border-line/60 bg-rail px-3 font-mono text-[11px] text-fg-subtle">
-          {cwd ? (
-            <span className="flex min-w-0 items-center gap-1.5 truncate text-fg-muted">
-              <Folder size={10} strokeWidth={2} className="shrink-0 text-fg-subtle" />
-              <span className="truncate">{cwd}</span>
-            </span>
-          ) : null}
-          {gitBranch ? (
-            <span className="flex shrink-0 items-center gap-1 text-[#8bb8ff]">
-              <GitBranch size={10} strokeWidth={2} />
-              {gitBranch}
-            </span>
-          ) : null}
-          <span className="flex-1" />
-          <span className="hidden text-fg-subtle/80 sm:inline">
-            ⌥-drag select in TUI · ⇧↵ newline
-          </span>
-          {metaParts.length > 0 ? (
-            <span className="shrink-0 text-fg-subtle">
-              {metaParts.join(" · ")}
-            </span>
-          ) : null}
-        </div>
+        <SessionContextBar
+          className="border-t border-line"
+          cwd={placeToShow(sessionId, cwd)}
+          gitBranch={gitBranch}
+          hostLabel={host?.label ?? host?.hostname}
+          connection={connection}
+          meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
+        />
       )}
     </div>
   );

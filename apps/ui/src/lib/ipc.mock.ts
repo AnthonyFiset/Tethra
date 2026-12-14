@@ -3,6 +3,7 @@
  * Vite aliases this module in place of `ipc.ts` — no Tauri imports.
  * Interactions mutate in-memory fixtures so flows stay clickable.
  */
+import { ShellMarkScanner, TEST_MARK_KEY, pumpOutput } from "./shellMarks";
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
@@ -13,7 +14,6 @@ import type { HostSummaryDto } from "./generated/HostSummaryDto";
 import type { IdentityDeleteResultDto } from "./generated/IdentityDeleteResultDto";
 import type { IdentityProbeDto } from "./generated/IdentityProbeDto";
 import type { IdentitySummaryDto } from "./generated/IdentitySummaryDto";
-import type { MuxEnsureResultDto } from "./generated/MuxEnsureResultDto";
 import type { MissingToolDto } from "./generated/MissingToolDto";
 import type { NativeSearchResultDto } from "./generated/NativeSearchResultDto";
 import type { ProjectLocationDto } from "./generated/ProjectLocationDto";
@@ -50,7 +50,6 @@ export type {
   IdentityProbeDto,
   IdentitySummaryDto,
   MissingToolDto,
-  MuxEnsureResultDto,
   NativeSearchResultDto,
   ProjectLocationDto,
   ProjectSummaryDto,
@@ -96,11 +95,7 @@ export interface ProjectMutation {
   assistKeyId?: string | null;
 }
 
-export type ByokEnvHandleDto = {
-  envPath: string;
-  varNames: string[];
-  keyLabel: string;
-};
+export type ByokEnvHandleDto = import("./generated/ByokEnvHandleDto").ByokEnvHandleDto;
 
 export type AssistProviderId = "anthropic" | "openai" | "openaiCompat";
 
@@ -139,6 +134,9 @@ export type CreateWebviewWindowOptions = {
   backgroundColor?: string;
   visible?: boolean;
   transparent?: boolean;
+  titleBarStyle?: "visible" | "transparent" | "overlay";
+  hiddenTitle?: boolean;
+  trafficLightPosition?: { x: number; y: number };
 };
 
 export type MaterialCapabilities = {
@@ -455,6 +453,8 @@ const state: {
 
 const vaultListeners = new Set<(s: VaultStatusDto) => void>();
 const vaultLockedListeners = new Set<() => void>();
+/** The terminals on hosts, which do not outlive a lock. */
+const hostSessions = new Set<string>();
 const syncListeners = new Set<(r: SyncReportDto) => void>();
 const terminalListeners = new Set<
   (sessionId: string, event: TerminalEvent) => void
@@ -481,78 +481,40 @@ function emitTerminal(sessionId: string, event: TerminalEvent): void {
 // Lets the Playwright harness stream REAL captured terminal bytes (from
 // crates/core/tests/terminal_qa.rs) into the live renderer.
 let lastTerminalSession = "";
-let feedBuf = "";
-let feedIdx = 0;
-if (typeof window !== "undefined") {
+// Reads the marks in what is fed to that session, as the app's output pump
+// does for a session of its own. It keeps the session's place in its stream
+// between feeds, so a mark may arrive in any number of pieces.
+let feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+/**
+ * Points the replay hooks at this copy of the mock backend. A page can hold
+ * more than one copy: the dev server answers with this module under two
+ * addresses when a module imports the bridge by a path the mock swap does
+ * not rewrite. The hooks have to feed the copy whose sessions are on screen,
+ * so a copy takes them when it loads and again whenever it opens a session.
+ */
+function claimReplayHooks(): void {
+  if (typeof window === "undefined") return;
   const w = window as unknown as Record<string, unknown>;
   w.__tethraFeedB64 = (b64: string) => {
     if (!lastTerminalSession) return false;
-    // Mirror the Rust backend (output_pump.rs) EXACTLY: split the byte
-    // stream at each OSC 133 mark — emit the data segment up to the mark,
-    // then the block event, then continue. A carry buffer handles marks
-    // split across chunks.
-    feedBuf += atob(b64);
-    const re = /\x1b\]133;([A-Za-z])((?:;[^\x07\x1b]*)?)(?:\x07|\x1b\\)/g;
-    const phases: Record<string, string> = {
-      A: "promptStart",
-      B: "commandStart",
-      C: "outputStart",
-      D: "commandEnd",
-    };
-    const pending = feedBuf.slice(feedIdx);
-    let cursor = 0;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(pending)) !== null) {
-      const segment = pending.slice(cursor, re.lastIndex);
-      if (segment) {
-        emitTerminal(lastTerminalSession, {
-          kind: "data",
-          data: btoa(segment),
-          dropped: false,
-        });
-      }
-      cursor = re.lastIndex;
-      const phase = phases[match[1].toUpperCase()];
-      if (phase) {
-        const w = window as unknown as Record<string, unknown>;
+    // What the Rust backend (output_pump.rs) does with a read: the bytes go
+    // on, marks included and the session's key left out, and each mark's event
+    // follows the last byte of its mark.
+    const text = atob(b64);
+    const chunk = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i += 1) chunk[i] = text.charCodeAt(i);
+    for (const event of pumpOutput(chunk, feedScanner)) {
+      if (event.kind === "block") {
         const stats = (w.__tethraFeedStats ??= {}) as Record<string, number>;
-        stats[phase] = (stats[phase] ?? 0) + 1;
-        const exit =
-          phase === "commandEnd" && match[2]
-            ? Number.parseInt(match[2].slice(1), 10)
-            : null;
-        emitTerminal(lastTerminalSession, {
-          kind: "block",
-          phase: phase as
-            | "promptStart"
-            | "commandStart"
-            | "outputStart"
-            | "commandEnd",
-          exit_code: exit != null && Number.isNaN(exit) ? null : exit,
-        });
+        stats[event.phase] = (stats[event.phase] ?? 0) + 1;
       }
+      emitTerminal(lastTerminalSession, event);
     }
-    // Emit the tail unless it could be a split mark (keep up to 24 bytes).
-    const tail = pending.slice(cursor);
-    const escIdx = tail.lastIndexOf("\x1b");
-    const maybeSplitMark =
-      escIdx >= 0 &&
-      tail.length - escIdx <= 24 &&
-      /^\x1b(?:\](?:1(?:3(?:3(?:;.*)?)?)?)?)?$/.test(tail.slice(escIdx));
-    const holdFrom = maybeSplitMark ? escIdx : tail.length;
-    const flushable = tail.slice(0, holdFrom);
-    if (flushable) {
-      emitTerminal(lastTerminalSession, {
-        kind: "data",
-        data: btoa(flushable),
-        dropped: false,
-      });
-    }
-    feedIdx += cursor + flushable.length;
     return true;
   };
   w.__tethraLastSession = () => lastTerminalSession;
 }
+claimReplayHooks();
 
 function tunnelStatusFromDef(
   sessionId: string,
@@ -646,19 +608,6 @@ const PRESETS: ProviderPresetDto[] = [
   },
 ];
 
-const MUX_OK: MuxEnsureResultDto = {
-  platform: "macos",
-  available: true,
-  kind: "tmux",
-  path: "/opt/homebrew/bin/tmux",
-  installed: true,
-  title: null,
-  body: null,
-  installCommand: null,
-  canAutoInstall: false,
-  message: null,
-};
-
 function b64Terminal(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let binary = "";
@@ -666,91 +615,71 @@ function b64Terminal(text: string): string {
   return btoa(binary);
 }
 
+/** What the shell integration sends for a mark of a session with a key. */
+function signedMark(body: string): string {
+  return `\x1b]133;${body};k=${TEST_MARK_KEY}\x07`;
+}
+
+/** The same for a mark whose text is used for more than display: the key stands
+ * on both sides of that text, which is as long as the mark says. */
+function enclosedMark(letter: "C" | "G", text: string): string {
+  const key = `k=${TEST_MARK_KEY}`;
+  return signedMark(`${letter};${key};n=${String(text.length).padStart(6, "0")};${key};${text}`);
+}
+
+/**
+ * What a session shows when it opens: a shell that proves who it is ran a
+ * command that worked, one that failed and one with a lot of output, and a
+ * script that asked an agent waits for an answer. The marks are in the bytes, as the shell
+ * integration sends them, and are read from there as the output pump reads
+ * them: without the key there would be no block headers to look at.
+ */
 function emitMockSessionFixture(sessionId: string): void {
-  const cwdOsc = "\x1b]7;file://tethra-vm/home/anthony/srv/tethra\x07";
-  const branchOsc = "\x1b]133;G;main\x07";
-  // No leading \r\n — promptStart binds to this same line before the command.
+  const url = "file://tethra-vm/home/dev/srv/tethra";
+  // The branch once more as the first hooks send it: where the terminal reads
+  // the branch from its own stream, it takes the first field for the name.
+  const branch = `${enclosedMark("G", `main;cwd=${url}`)}\x1b]133;G;main\x07`;
   const prompt =
-    "\x1b[32manthony@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ";
+    `\x1b]7;${url}\x07${branch}${signedMark("A;v=2;sh=bash;bp=1")}` +
+    `\x1b[32mdev@tethra-vm\x1b[0m:\x1b[34m~/srv/tethra\x1b[0m$ ${signedMark("B")}`;
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-  const data = (text: string) => {
-    emitTerminal(sessionId, {
-      kind: "data",
-      data: b64Terminal(text),
-      dropped: false,
-    });
+  const scanner = new ShellMarkScanner(TEST_MARK_KEY);
+  const send = (text: string) => {
+    for (const event of pumpOutput(new TextEncoder().encode(text), scanner)) {
+      emitTerminal(sessionId, event);
+    }
   };
-  const block = (
-    phase: "promptStart" | "commandStart" | "outputStart" | "commandEnd",
-    exit_code: number | null = null,
-  ) => {
-    emitTerminal(sessionId, { kind: "block", phase, exit_code });
+  /** Types a command at the prompt, runs it and shows what it prints. */
+  const run = async (command: string, output: string) => {
+    await sleep(60);
+    send(command);
+    await sleep(60);
+    send(`\r\n${enclosedMark("C", `cmdline_url=${encodeURIComponent(command)}`)}${output}`);
+  };
+  /** The command ends and the shell asks for the next one. */
+  const end = async (exitCode: number, after: number) => {
+    await sleep(after);
+    send(`${signedMark(`D;${exitCode}`)}${prompt}`);
   };
 
   void (async () => {
-    await sleep(80);
-    data(`${cwdOsc}${branchOsc}`);
-    await sleep(40);
-
-    // Finished ok — A+B at prompt (matches bash integration), then command, then C/D.
-    data(`\r\n${prompt}`);
     await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("git status\r\n");
-    await sleep(80);
-    block("outputStart");
-    data("On branch main\r\nnothing to commit, working tree clean\r\n");
-    await sleep(80);
-    block("commandEnd", 0);
-
-    // Finished failed
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("npm test\r\n");
-    await sleep(80);
-    block("outputStart");
-    data("FAIL src/app.test.ts\r\nTests: 0 passed, 1 failed\r\n");
-    await sleep(80);
-    block("commandEnd", 1);
-
-    // Long finished block (full output visible — no collapse in v0.5)
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("npm install\r\n");
-    await sleep(80);
-    block("outputStart");
-    data(
-      Array.from(
-        { length: 85 },
-        (_, i) => `added package-${i + 1}@1.0.0\r\n`,
-      ).join(""),
+    send(prompt);
+    await run("git status", "On branch main\r\nnothing to commit, working tree clean\r\n");
+    await end(0, 80);
+    await run("npm test", "FAIL src/app.test.ts\r\nTests: 0 passed, 1 failed\r\n");
+    await end(1, 80);
+    await run(
+      "npm install",
+      Array.from({ length: 85 }, (_, i) => `added package-${i + 1}@1.0.0\r\n`).join(""),
     );
-    await sleep(150);
-    block("commandEnd", 0);
-
-    // Active block + agent waiting
-    await sleep(60);
-    data(`\r\n${prompt}`);
-    await sleep(120);
-    block("promptStart");
-    block("commandStart");
-    await sleep(50);
-    data("claude\r\n");
-    await sleep(80);
-    block("outputStart");
+    // Long enough for its header to say how long it took.
+    await end(0, 1100);
+    // A script, not `claude` itself: an agent draws the whole session, and
+    // none of the blocks before it would be in view.
     // Keep buffer free of the banner copy — chrome owns that string.
-    data("Agent running — waiting for approval…\r\n");
+    await run("npm run agent", "Agent running — waiting for approval…\r\n");
     await sleep(100);
     emitTerminal(sessionId, {
       kind: "attention",
@@ -799,15 +728,13 @@ export function vaultChangePassword(
   return Promise.resolve();
 }
 
-export function vaultLock(): Promise<VaultStatusDto> {
+/** As in the backend, where the app hears of the lock before the hosts are gone. */
+export async function vaultLock(): Promise<VaultStatusDto> {
   state.vault = { ...state.vault, unlocked: false };
   emitVault();
   for (const listener of vaultLockedListeners) listener();
-  return Promise.resolve({ ...state.vault });
-}
-
-export function vaultGetIdleLockSecs(): Promise<number> {
-  return Promise.resolve(state.idleLockSecs);
+  for (const sessionId of [...hostSessions]) await closeTerminal(sessionId);
+  return { ...state.vault };
 }
 
 export function vaultSetIdleLockSecs(secs: number): Promise<number> {
@@ -1192,18 +1119,6 @@ export function assistExplain(
 
 // --- Mux / tools ---
 
-export function detectLocalMux(): Promise<MuxEnsureResultDto> {
-  return Promise.resolve({ ...MUX_OK });
-}
-
-export function installLocalMux(): Promise<MuxEnsureResultDto> {
-  return Promise.resolve({ ...MUX_OK, installed: true });
-}
-
-export function ensureLocalMux(): Promise<MuxEnsureResultDto> {
-  return detectLocalMux();
-}
-
 export function probeHostTools(
   _hostId: string | undefined,
   _commands: string[],
@@ -1218,15 +1133,11 @@ export function probeHostTools(
   });
 }
 
-export function terminalSessionAlive(sessionId: string): Promise<boolean> {
-  return Promise.resolve(sessionId.startsWith("term-") || sessionId.startsWith("local-"));
-}
-
 export function killMuxSession(
-  _hostId: string | undefined,
-  _muxSession: string,
+  hostId: string | undefined,
+  muxSession: string,
 ): Promise<void> {
-  return Promise.resolve();
+  return mockKillMux(hostId, muxSession);
 }
 
 export function pruneStaleRunningSessions(): Promise<number> {
@@ -1253,11 +1164,16 @@ export function setDockBadge(_count: number): Promise<void> {
 
 export async function focusMainWindow(): Promise<void> {}
 
-export async function sendAgentNotification(_options: {
+/** Mock only: what the desktop was told, newest last. */
+export const sentNotifications: { title: string; body: string }[] = [];
+
+export async function sendAgentNotification(options: {
   title: string;
   body: string;
   runningSessionId: string;
-}): Promise<void> {}
+}): Promise<void> {
+  sentNotifications.push({ title: options.title, body: options.body });
+}
 
 export async function onAgentNotificationAction(
   handler: (runningSessionId: string) => void,
@@ -1306,7 +1222,11 @@ export type NativeTerminalUiEvent =
   | { kind: "resized"; sessionId: string; cols: number; rows: number }
   | { kind: "cwd"; sessionId: string; cwd: string }
   | { kind: "gitBranch"; sessionId: string; branch: string }
-  | { kind: "action"; sessionId: string; action: NativeTerminalAction };
+  | { kind: "action"; sessionId: string; action: NativeTerminalAction }
+  /** The session's view stopped drawing; its terminal state is intact. */
+  | { kind: "renderFault"; sessionId: string }
+  | NativeInputErrorEvent
+  | NativeClipboardEvent;
 
 export function openTerminal(
   hostId: string,
@@ -1316,9 +1236,10 @@ export function openTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<OpenTerminalResultDto> {
   const sessionId = uid("term");
+  hostSessions.add(sessionId);
   lastTerminalSession = sessionId;
-  feedBuf = "";
-  feedIdx = 0;
+  feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+  claimReplayHooks();
   ensureSessionTunnels(sessionId, hostId);
   const skipFixture =
     typeof window !== "undefined" &&
@@ -1401,33 +1322,36 @@ export function openLocalTerminal(
   _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
 ): Promise<string> {
   const sessionId = uid("local");
-  queueMicrotask(() => {
+  // The app has to know the session before its first output arrives.
+  setTimeout(() => {
     emitTerminal(sessionId, {
       kind: "data",
-      data: "\r\n\x1b[36mmock-local\x1b[0m$ ",
+      data: b64Terminal("\r\n\x1b[36mmock-local\x1b[0m$ "),
       dropped: false,
     });
-  });
+  }, 80);
   return Promise.resolve(sessionId);
 }
 
 export function nativeTerminalAvailable(): Promise<boolean> {
-  return Promise.resolve(false);
+  return Promise.resolve(mockNativeTerminalIsAvailable);
 }
 
 export function nativeTerminalAttach(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "attach", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
 export function nativeTerminalSetFrame(
-  _sessionId: string,
-  _rect: NativeTerminalRect,
-  _visible: boolean,
+  sessionId: string,
+  rect: NativeTerminalRect,
+  visible: boolean,
 ): Promise<[number, number]> {
+  mockNativeTerminalFrames.push({ call: "frame", sessionId, rect, visible });
   return Promise.resolve([80, 24]);
 }
 
@@ -1440,22 +1364,10 @@ export function nativeTerminalFocus(_sessionId: string): Promise<void> {
 }
 
 export function nativeTerminalUpdateConfig(
-  _config: NativeTerminalConfig,
+  config: NativeTerminalConfig,
 ): Promise<void> {
+  mockNativeTerminalConfigs.push(config);
   return Promise.resolve();
-}
-
-export function nativeTerminalPaste(
-  _sessionId: string,
-  _text?: string,
-): Promise<void> {
-  return Promise.resolve();
-}
-
-export function nativeTerminalGetSelection(
-  _sessionId: string,
-): Promise<string> {
-  return Promise.resolve("");
 }
 
 export function nativeTerminalCopySelection(
@@ -1511,13 +1423,27 @@ export function onTerminalEvent(
   });
 }
 
-export function suppressPtyUserInput(_durationMs = 800): void {}
+// As in ipc.ts: while an insert is in flight, input that is not forced is
+// dropped.
+let ptyUserInputSuppressedUntil = 0;
+
+export function suppressPtyUserInput(durationMs = 800): void {
+  ptyUserInputSuppressedUntil = Math.max(
+    ptyUserInputSuppressedUntil,
+    Date.now() + durationMs,
+  );
+}
 
 export function sendTerminalInput(
   sessionId: string,
   data: Uint8Array,
-  _options?: { force?: boolean },
+  options?: { force?: boolean },
 ): Promise<void> {
+  if (!options?.force && Date.now() < ptyUserInputSuppressedUntil) {
+    return Promise.resolve();
+  }
+  ptyWrites.push({ sessionId, data: btoa(String.fromCharCode(...data)) });
+  if (!answerInput) return Promise.resolve();
   const text = new TextDecoder().decode(data);
   // Terminal data events carry base64 (matches the Tauri backend).
   emitTerminal(sessionId, {
@@ -1535,16 +1461,61 @@ export function sendTerminalInput(
   return Promise.resolve();
 }
 
-export function resizeTerminal(
-  _sessionId: string,
-  _cols: number,
-  _rows: number,
-): Promise<void> {
+type CompleteLine = (sessionId: string, choice?: number) => boolean;
+let completer: CompleteLine = () => false;
+
+/** What the mock's shells do when they are asked to complete their line. */
+export function mockCompleteLine(answer: CompleteLine): void {
+  completer = answer;
+}
+
+export function completeLine(sessionId: string, choice?: number): Promise<boolean> {
+  return Promise.resolve(completer(sessionId, choice));
+}
+
+type EditLine = (sessionId: string, ...edit: [number, number, number, number]) => boolean;
+let editor: EditLine = () => false;
+
+/** What the mock's shells do when they are asked to change their line. */
+export function mockEditLine(answer: EditLine): void {
+  editor = answer;
+}
+
+export function editLine(
+  sessionId: string,
+  start: number,
+  end: number,
+  length: number,
+  number: number,
+): Promise<boolean> {
+  return Promise.resolve(editor(sessionId, start, end, length, number));
+}
+
+type AskHistory = (sessionId: string, number: number, text: string | null) => boolean;
+let historian: AskHistory = () => false;
+
+/** What the mock's shells do when they are asked for their history. */
+export function mockAskHistory(answer: AskHistory): void {
+  historian = answer;
+}
+
+export function askHistory(sessionId: string, number = 0, text?: string): Promise<boolean> {
+  return Promise.resolve(historian(sessionId, number, text ?? null));
+}
+
+/** Every size the app has given to a terminal, in order. */
+const sizesSent = new Map<string, [number, number][]>();
+
+export function resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  const sent = sizesSent.get(sessionId) ?? [];
+  sizesSent.set(sessionId, sent);
+  sent.push([cols, rows]);
   return Promise.resolve();
 }
 
 export function closeTerminal(sessionId: string): Promise<void> {
-  emitTerminal(sessionId, { kind: "closed" });
+  hostSessions.delete(sessionId);
+  emitTerminal(sessionId, { kind: "closed", end: { kind: "closed" } });
   for (const key of [...state.tunnelRuntime.keys()]) {
     if (key.startsWith(`${sessionId}:`)) state.tunnelRuntime.delete(key);
   }
@@ -1574,18 +1545,6 @@ export function onVaultStatus(
   return Promise.resolve(() => {
     vaultListeners.delete(handler);
   });
-}
-
-export type OsFileDropEvent =
-  | { type: "enter" | "over" }
-  | { type: "drop"; paths: string[] }
-  | { type: "leave" };
-
-/** Browser harness: no OS drags. */
-export async function onOsFileDrop(
-  _handler: (event: OsFileDropEvent) => void,
-): Promise<UnlistenFn> {
-  return () => undefined;
 }
 
 export function onVaultLocked(handler: () => void): Promise<UnlistenFn> {
@@ -1910,8 +1869,10 @@ export function getAppVersion(): Promise<string> {
   return Promise.resolve("0.4.0-mock");
 }
 
+/** `?window=` makes a page of the mock another window of the app than the main one. */
 export function currentWebviewLabel(): string {
-  return "main";
+  const asked = typeof location === "undefined" ? undefined : location.search;
+  return new URLSearchParams(asked).get("window") ?? "main";
 }
 
 export function onCurrentWebviewCloseRequested(
@@ -1923,10 +1884,24 @@ export function onCurrentWebviewCloseRequested(
   return Promise.resolve(() => undefined);
 }
 
+const openedWindows: { label: string; options: CreateWebviewWindowOptions }[] = [];
+
 export async function createWebviewWindow(
-  _label: string,
-  _options: CreateWebviewWindowOptions,
-): Promise<void> {}
+  label: string,
+  options: CreateWebviewWindowOptions,
+): Promise<void> {
+  openedWindows.push({ label, options });
+}
+
+/** Mock only: the labels of the windows that the app has opened, in order. */
+export function mockOpenedWindows(): string[] {
+  return openedWindows.map(({ label }) => label);
+}
+
+/** Mock only: what the app has asked for the last window it opened. */
+export function mockWindowOptions(): CreateWebviewWindowOptions | undefined {
+  return openedWindows.at(-1)?.options;
+}
 
 export async function activateWindowChrome(): Promise<void> {}
 
@@ -1964,4 +1939,584 @@ export async function readClipboardText(): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/**
+ * How much output each session has sent that was not acknowledged, counted as
+ * the app's output pump counts it. Nothing is held back here however much it
+ * is: the mock's output comes from a test or a fixed script.
+ */
+const unacknowledged = new Map<string, number>();
+terminalListeners.add((sessionId, event) => {
+  if (event.kind !== "data") return;
+  const bytes = atob(event.data).length;
+  unacknowledged.set(sessionId, mockUnacknowledged(sessionId) + bytes);
+});
+
+export function terminalAck(sessionId: string, bytes: number): Promise<void> {
+  // The app's command takes a whole number and nothing else.
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    return Promise.reject(new Error(`invalid args \`bytes\`: ${bytes}`));
+  }
+  const left = Math.max(0, mockUnacknowledged(sessionId) - bytes);
+  if (unacknowledged.has(sessionId)) unacknowledged.set(sessionId, left);
+  return Promise.resolve();
+}
+
+export function terminalAckAll(sessionId: string): Promise<void> {
+  return terminalAck(sessionId, Number.MAX_SAFE_INTEGER);
+}
+
+/** Mock only: how many bytes of a session's output wait to be acknowledged. */
+export function mockUnacknowledged(sessionId: string): number {
+  return unacknowledged.get(sessionId) ?? 0;
+}
+
+let vaultActivityNotes = 0;
+
+export function vaultNoteActivity(): Promise<void> {
+  vaultActivityNotes += 1;
+  return Promise.resolve();
+}
+
+/** Mock only: how many times a window has reported user activity. */
+export function mockVaultActivityNotes(): number {
+  return vaultActivityNotes;
+}
+
+export type PaneState = import("./generated/PaneState").PaneState;
+export type PaneStateDto = import("./generated/PaneStateDto").PaneStateDto;
+
+/** What a host that cannot say anything about a pane answers. */
+const UNKNOWN_PANE: PaneStateDto = {
+  state: "unknown",
+  command: "",
+  cwd: "",
+  cursor: [0, 0],
+  size: [0, 0],
+  historySize: 0,
+  sessionCreated: 0,
+  sessionAge: null,
+  bracketedPaste: null,
+  shellMarks: false,
+  elsewhere: [],
+  client: null,
+};
+
+const paneAnswers = new Map<string, Partial<PaneStateDto> | Error>();
+const paneStateQueries: string[] = [];
+
+/** The mock host knows nothing about a pane until a test tells it. */
+export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
+  paneStateQueries.push(sessionId);
+  const answer = paneAnswers.get(sessionId);
+  if (answer instanceof Error) return Promise.reject(answer);
+  return Promise.resolve({ ...UNKNOWN_PANE, ...answer });
+}
+
+/**
+ * Mock only: what the host says about the pane behind `sessionId` from now
+ * on. An `Error` makes the question fail, `null` forgets the answer.
+ */
+export function mockSetPaneState(
+  sessionId: string,
+  answer: Partial<PaneStateDto> | Error | null,
+): void {
+  if (answer === null) paneAnswers.delete(sessionId);
+  else paneAnswers.set(sessionId, answer);
+}
+
+/** What the next connection of a session draws first, as bytes in base64. */
+const redraws = new Map<string, string[]>();
+
+export type KeptSessionOpts = import("./ipc").KeptSessionOpts;
+
+export type OpenSessionDto = import("./generated/OpenSessionDto").OpenSessionDto;
+export type OpenSessionsDto = import("./generated/OpenSessionsDto").OpenSessionsDto;
+
+/** Mock only: the page is the whole app, so each load of it is a new run. */
+const run = crypto.randomUUID();
+const shownNow: string[][] = [];
+const redrawn: string[] = [];
+
+export function openSessions(): Promise<OpenSessionsDto> {
+  // A test says here what the page finds when it is loaded anew.
+  const given = sessionStorage.getItem("tethra.mock.openSessions");
+  const nothing = { run, windows: [currentWebviewLabel()], sessions: [] };
+  return Promise.resolve(given ? (JSON.parse(given) as OpenSessionsDto) : nothing);
+}
+
+export function noteShownSessions(sessionIds: string[]): Promise<void> {
+  shownNow.push(sessionIds);
+  return Promise.resolve();
+}
+
+export function redrawTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  redrawn.push(`${sessionId} ${cols}x${rows}`);
+  return Promise.resolve();
+}
+
+/** Mock only: the terminals that were to draw again, and what the window has said it shows. */
+export function mockRedrawn(): { redrawn: string[]; shown: string[][] } {
+  return { redrawn: [...redrawn], shown: [...shownNow] };
+}
+
+const eventMarkListeners = new Set<(mark: string) => void>();
+
+export function markTerminalEvents(mark: string): Promise<void> {
+  for (const listener of [...eventMarkListeners]) listener(mark);
+  return Promise.resolve();
+}
+
+export function onTerminalEventsMark(handler: (mark: string) => void): Promise<UnlistenFn> {
+  eventMarkListeners.add(handler);
+  return Promise.resolve(() => void eventMarkListeners.delete(handler));
+}
+
+const keptOpens: ({ sessionId?: string; muxSession: string } & KeptSessionOpts)[] = [];
+
+/** Mock only: how the app has come to sessions that were there before, in order. */
+export function mockKeptOpens(): typeof keptOpens {
+  return [...keptOpens];
+}
+
+export function terminalClient(sessionId: string): Promise<string | null> {
+  const pane = paneAnswers.get(sessionId);
+  return Promise.resolve(pane && !(pane instanceof Error) ? (pane.client ?? null) : null);
+}
+
+export function endOtherClients(sessionId: string): Promise<void> {
+  muxCalls.push(`only ${sessionId}`);
+  const pane = paneAnswers.get(sessionId);
+  if (pane && !(pane instanceof Error)) paneAnswers.set(sessionId, { ...pane, elsewhere: [] });
+  return Promise.resolve();
+}
+
+/** The mock host keeps every session, and draws what a test has given it. */
+export async function reopenTerminal(
+  sessionId: string | undefined,
+  hostId: string,
+  size: { cols: number; rows: number },
+  muxSession: string,
+  opts?: KeptSessionOpts,
+): Promise<OpenTerminalResultDto> {
+  keptOpens.push({ sessionId, muxSession, ...opts });
+  if (!sessionId || !redraws.has(sessionId)) return openTerminal(hostId, size.cols, size.rows, muxSession);
+  const drawn = redraws.get(sessionId) ?? [];
+  redraws.delete(sessionId);
+  hostSessions.add(sessionId);
+  ensureSessionTunnels(sessionId, hostId);
+  lastTerminalSession = sessionId;
+  // Marks and all, as a read of the backend.
+  const feed = (window as unknown as { __tethraFeedB64: (b64: string) => boolean }).__tethraFeedB64;
+  queueMicrotask(() => drawn.forEach(feed));
+  return { sessionId, agentForward: "off", agentForwardHint: null };
+}
+
+export function attachTerminal(
+  ...asked: Parameters<typeof reopenTerminal>
+): Promise<OpenTerminalResultDto> {
+  return reopenTerminal(...asked);
+}
+
+const keptOutput = new Map<string, string[]>();
+
+export function muxKeptOutput(sessionId: string): Promise<string[]> {
+  const kept = keptOutput.get(sessionId);
+  return kept ? Promise.resolve([...kept]) : Promise.reject(new Error("the host has nothing to show"));
+}
+
+export type MuxSessionDto = import("./generated/MuxSessionDto").MuxSessionDto;
+
+/** What each host goes on with, by host; an `Error` for one that cannot say. */
+const muxSessions = new Map<string, MuxSessionDto[] | Error>();
+const muxCalls: string[] = [];
+
+export function listMuxSessions(hostId: string): Promise<MuxSessionDto[]> {
+  muxCalls.push(`list ${hostId}`);
+  const answer = muxSessions.get(hostId) ?? [];
+  return answer instanceof Error ? Promise.reject(answer) : Promise.resolve([...answer]);
+}
+
+function mockKillMux(hostId: string | undefined, name: string): Promise<void> {
+  muxCalls.push(`end ${name}`);
+  const there = muxSessions.get(hostId ?? "") ?? [];
+  if (there instanceof Error) return Promise.reject(there);
+  muxSessions.set(
+    hostId ?? "",
+    there.filter((session) => session.name !== name),
+  );
+  return Promise.resolve();
+}
+
+/** One whose list entry names a program that is no shell goes on. */
+export async function endIdleMuxSession(hostId: string, muxSession: string): Promise<boolean> {
+  const there = muxSessions.get(hostId) ?? [];
+  const listed = Array.isArray(there) && there.find(({ name }) => name === muxSession);
+  if (listed && !/^(ba|z|fi)?sh$/.test(listed.command)) {
+    muxCalls.push(`keep ${muxSession}`);
+    return false;
+  }
+  await mockKillMux(hostId, muxSession);
+  return true;
+}
+
+/** Mock only: the sessions whose pane the app has asked about, in order. */
+export function mockPaneStateQueries(): string[] {
+  return [...paneStateQueries];
+}
+
+export type SessionProbe = import("./generated/SessionProbe").SessionProbe;
+
+const probedSessions: string[] = [];
+
+/** Every connection of the mock works. */
+export function probeSession(sessionId: string): Promise<SessionProbe> {
+  probedSessions.push(sessionId);
+  return Promise.resolve("alive");
+}
+
+/** Mock only: the sessions whose connection the app has asked about, in order. */
+export function mockProbedSessions(): string[] {
+  return [...probedSessions];
+}
+
+export type LaunchFileDto = import("./generated/LaunchFileDto").LaunchFileDto;
+
+let launchFiles = 0;
+
+export function writeLaunchScript(_projectId: string, _script: string): Promise<LaunchFileDto> {
+  launchFiles += 1;
+  return Promise.resolve({ path: `/tmp/tethra-launch.mock${launchFiles}`, shell: "zsh" });
+}
+
+export function discardLaunchFiles(_paths: string[]): Promise<void> {
+  return Promise.resolve();
+}
+
+const hostKeyOverListeners = new Set<(promptId: string) => void>();
+
+export function onHostKeyPromptOver(
+  handler: (promptId: string) => void,
+): Promise<UnlistenFn> {
+  hostKeyOverListeners.add(handler);
+  return Promise.resolve(() => {
+    hostKeyOverListeners.delete(handler);
+  });
+}
+
+/**
+ * For a test: the terminals on hosts, oldest first, and a way to end any
+ * session as its host would. Without a reason the event has none, as from a
+ * backend that cannot say why.
+ */
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraHostSessions = () => [...hostSessions];
+  w.__tethraEndSession = (
+    sessionId: string,
+    end?: import("./generated/TerminalEnd").TerminalEnd,
+  ) => {
+    hostSessions.delete(sessionId);
+    emitTerminal(sessionId, (end ? { kind: "closed", end } : { kind: "closed" }) as TerminalEvent);
+  };
+  w.__tethraOpenedWindows = mockOpenedWindows;
+  w.__tethraRedrawn = mockRedrawn;
+  /** What a terminal's machine says runs in it, and the sessions of a host. */
+  w.__tethraPaneState = mockSetPaneState;
+  /** What tmux draws when the session gets its next connection, and what it has kept. */
+  w.__tethraRedraw = (sessionId: string, drawn: string[], kept?: string[]) => {
+    redraws.set(sessionId, drawn);
+    if (kept) keptOutput.set(sessionId, kept);
+  };
+  w.__tethraMuxSessions = (hostId: string, answer: MuxSessionDto[] | string) =>
+    muxSessions.set(hostId, typeof answer === "string" ? new Error(answer) : answer);
+  /** Every list the app asked a host for and every session it ended, in order. */
+  w.__tethraMuxCalls = () => [...muxCalls];
+  /** A connection meets a host key nobody has seen before. */
+  w.__tethraAskHostKey = (prompt: HostKeyPrompt) => {
+    for (const listener of hostKeyListeners) listener(prompt);
+  };
+  w.__tethraHostKeyOver = (promptId: string) => {
+    for (const listener of hostKeyOverListeners) listener(promptId);
+  };
+}
+
+/** Files the user drags over the window, and where, in CSS pixels of the page. */
+export type OsFileDragEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" };
+
+const fileDragListeners = new Set<(event: OsFileDragEvent) => void>();
+
+export function onOsFileDrag(
+  handler: (event: OsFileDragEvent) => void,
+): Promise<UnlistenFn> {
+  fileDragListeners.add(handler);
+  return Promise.resolve(() => void fileDragListeners.delete(handler));
+}
+
+/** Mock only: a page gets no file drags from the system, so a test plays them. */
+export function mockFileDrag(event: OsFileDragEvent): void {
+  for (const listener of [...fileDragListeners]) listener(event);
+}
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraFileDrag = mockFileDrag;
+}
+
+type KeptRowsDto = import("./generated/KeptRowsDto").KeptRowsDto;
+/** What tmux has kept, as a test says it. Without one no host answers. */
+let keptRows: ((sessionId: string, rows: number) => KeptRowsDto | null) | undefined;
+const keptRowsAsked: { sessionId: string; muxSession: string; rows: number }[] = [];
+
+export async function muxKeptRows(
+  sessionId: string,
+  muxSession: string,
+  rows: number,
+): Promise<KeptRowsDto | null> {
+  keptRowsAsked.push({ sessionId, muxSession, rows });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return keptRows?.(sessionId, rows) ?? null;
+}
+
+let clearMux: ((sessionId: string, keep: number) => boolean | Promise<boolean>) | undefined;
+
+/** No tmux is behind a mock session, unless a test plays it. */
+export async function muxClear(sessionId: string, _muxSession: string, keep: number): Promise<boolean> {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  if (!clearMux) throw new Error("the host has not cleared the session");
+  return clearMux(sessionId, keep);
+}
+
+/** Mock only: what `muxClear` does from here on. */
+export function mockMuxClear(does: typeof clearMux): void {
+  clearMux = does;
+}
+
+/** Mock only: answers for `muxKeptRows`. Returns the questions from here on. */
+export function mockKeptRows(answer: typeof keptRows): typeof keptRowsAsked {
+  keptRows = answer;
+  keptRowsAsked.length = 0;
+  return keptRowsAsked;
+}
+
+/** What a Mac as it comes has. A font that is missing is left out by the picker. */
+export async function listFixedWidthFonts(): Promise<import("./ipc").FontFamily[]> {
+  return [
+    { family: "Andale Mono", weights: [400], italic: false },
+    { family: "Courier New", weights: [400, 700], italic: true },
+    { family: "Menlo", weights: [400, 700], italic: true },
+    { family: "Monaco", weights: [400], italic: false },
+    { family: "PT Mono", weights: [400, 700], italic: false },
+  ];
+}
+
+/** The files a test drops, by path. */
+export const mockDroppedFiles = new Map<string, Uint8Array>();
+
+export async function readDroppedFile(path: string): Promise<ArrayBuffer> {
+  const bytes = mockDroppedFiles.get(path);
+  if (!bytes) throw new Error("this file was not dropped on the window");
+  return bytes.slice().buffer;
+}
+
+/**
+ * The files of the mock computer: each absolute path, and whether it is a
+ * folder. A test adds its own.
+ */
+export const mockFiles = new Map<string, boolean>();
+/** What was asked of them, what was opened, and with which of these programs. */
+export const mockFileCalls = {
+  editors: ["textEditor", "vscode", "finder"],
+  asked: [] as Array<{ paths: string[]; folder?: string }>,
+  opened: [] as Array<{ path: string; editor: string; line?: number; column?: number }>,
+};
+if (typeof window !== "undefined") {
+  Object.assign(window, { __tethraFiles: mockFiles, __tethraFileCalls: mockFileCalls });
+}
+
+export async function fileEditors(): Promise<string[]> {
+  return [...mockFileCalls.editors];
+}
+
+export async function findFiles(
+  paths: string[],
+  folder?: string,
+): Promise<Array<import("./ipc").FoundFile | null>> {
+  mockFileCalls.asked.push({ paths, folder });
+  return paths.map((written) => {
+    const path = written.startsWith("/") ? written : folder && `${folder}/${written.replace(/^\.\//, "")}`;
+    const isFolder = path === undefined ? undefined : mockFiles.get(path);
+    return path === undefined || isFolder === undefined ? null : { path, folder: isFolder, formatted: /\.html$/.test(path) };
+  });
+}
+
+export async function openFile(
+  path: string,
+  editor: string,
+  line?: number,
+  column?: number,
+): Promise<void> {
+  if (!mockFiles.has(path)) throw new Error("the file is not there any more");
+  mockFileCalls.opened.push({ path, editor, line, column });
+}
+
+/** What the window frame was last given; undefined until it is. */
+export const mockWindowFrame: { appearance?: "light" | "dark" | null; background?: string } = {};
+
+export async function setAppAppearance(appearance: "light" | "dark" | null): Promise<void> {
+  mockWindowFrame.appearance = appearance;
+}
+
+export async function setWindowBackground(colour: string): Promise<void> {
+  mockWindowFrame.background = colour;
+}
+
+let mockNativeTerminalIsAvailable = false;
+
+/**
+ * Says whether this machine has the native engine. It has none until a test
+ * says so, which it must do before the app asks: the app asks once.
+ */
+export function setMockNativeTerminalAvailable(value: boolean): void {
+  mockNativeTerminalIsAvailable = value;
+}
+
+/** Every rectangle a native view was given, in order. */
+export const mockNativeTerminalFrames: Array<{
+  call: "attach" | "frame";
+  sessionId: string;
+  rect: NativeTerminalRect;
+  visible: boolean;
+}> = [];
+
+/** Every configuration the native engine was given, in order. */
+export const mockNativeTerminalConfigs: NativeTerminalConfig[] = [];
+
+/**
+ * What `nativeTerminalSetVisible` last asked for, per session. The mock has
+ * no native views, so this is all that a hide or a show leaves behind, and
+ * it is how a test sees what a module asked for.
+ */
+export const mockNativeTerminalVisibility = new Map<string, boolean>();
+
+export function nativeTerminalSetVisible(
+  sessionId: string,
+  visible: boolean,
+): Promise<void> {
+  mockNativeTerminalVisibility.set(sessionId, visible);
+  return Promise.resolve();
+}
+
+export type NativePasteOutcome =
+  import("./generated/NativePasteOutcomeDto").NativePasteOutcomeDto;
+export type NativePasteReason =
+  import("./generated/NativePasteReasonDto").NativePasteReasonDto;
+
+/**
+ * What `nativeTerminalPasteChecked` was called with, and the answers a test
+ * has lined up for it. The mock has no native engine: with no answer lined up
+ * it says there is no such session.
+ */
+export const mockNativePaste: {
+  calls: Array<{
+    sessionId: string;
+    text: string | null;
+    confirmed: NativePasteReason[];
+  }>;
+  answers: NativePasteOutcome[];
+} = { calls: [], answers: [] };
+
+export function nativeTerminalPasteChecked(
+  sessionId: string,
+  text: string | null,
+  confirmed: NativePasteReason[],
+): Promise<NativePasteOutcome> {
+  mockNativePaste.calls.push({ sessionId, text, confirmed: [...confirmed] });
+  return Promise.resolve(
+    mockNativePaste.answers.shift() ?? { kind: "noSession" },
+  );
+}
+
+/**
+ * Which sessions `nativeTerminalInputWritten` was asked about, and what a
+ * test has lined up for it to wait for. With nothing lined up the input has
+ * been taken.
+ */
+export const mockNativeInputWritten: {
+  calls: string[];
+  answers: Array<() => Promise<void>>;
+} = { calls: [], answers: [] };
+
+export function nativeTerminalInputWritten(sessionId: string): Promise<void> {
+  mockNativeInputWritten.calls.push(sessionId);
+  return mockNativeInputWritten.answers.shift()?.() ?? Promise.resolve();
+}
+
+/** Sends `event` to the window as the output pump does. */
+export function mockPumpEvent(sessionId: string, event: TerminalEvent): void {
+  emitTerminal(sessionId, event);
+}
+
+export type NativeInputErrorEvent = {
+  kind: "inputError";
+  sessionId: string;
+  message: string;
+};
+
+export type NativeOsc52Policy = "off" | "write" | "readWrite";
+export type NativeClipboardNotice =
+  import("./generated/NativeClipboardNoticeDto").NativeClipboardNoticeDto;
+export type NativeClipboardEvent = {
+  kind: "clipboard";
+  sessionId: string;
+  notice: NativeClipboardNotice;
+};
+
+/** The mock is no app that scripts/dev-app.mjs has started. */
+export function devInvoke<T = unknown>(command: string): Promise<T> {
+  return Promise.reject(new Error(`${command}: not in the mock`));
+}
+
+/**
+ * What the app sent to each shell, and a switch for a test that feeds the
+ * shell's own output: while it is off, input is neither echoed nor answered.
+ */
+const ptyWrites: { sessionId: string; data: string }[] = [];
+let answerInput = true;
+if (typeof window !== "undefined") {
+  const w = window as unknown as Record<string, unknown>;
+  w.__tethraPtyWrites = () => ptyWrites.slice();
+  w.__tethraAnswerInput = (on: boolean) => {
+    answerInput = on;
+  };
+  /** What tmux has kept, when it is asked for the rows it did not pass on. The
+   * text is in base64. */
+  w.__tethraKeptRows = ({
+    text,
+    history,
+    fullScreen = false,
+    ...size
+  }: Pick<KeptRowsDto, "cols" | "rows" | "history" | "text"> & { fullScreen?: boolean }) => {
+    const read = new TextDecoder().decode(Uint8Array.from(atob(text), (char) => char.charCodeAt(0)));
+    mockKeptRows(() => ({ ...size, above: history, history, whole: true, fullScreen, text: read }));
+  };
+  /** How often it was asked since that was said. */
+  w.__tethraKeptRowsAsked = () => keptRowsAsked.length;
+  /** Points the feed hook at a session that is on no host: a local tab. */
+  w.__tethraFeedInto = (sessionId: string) => {
+    lastTerminalSession = sessionId;
+    feedScanner = new ShellMarkScanner(TEST_MARK_KEY);
+    claimReplayHooks();
+  };
+  w.__tethraSetPaneState = mockSetPaneState;
+  w.__tethraSizesSent = (sessionId: string) => [...(sizesSent.get(sessionId) ?? [])];
+}
+
+/** For a test: the menu bar is the system's, so nothing on the page can choose a command of it. */
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__tethraMenuCommand = (commandId: string) => {
+    for (const listener of menuListeners) listener(commandId);
+  };
 }

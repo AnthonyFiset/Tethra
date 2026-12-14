@@ -124,7 +124,7 @@ function IdentitiesPanel(): React.JSX.Element {
   return (
     <div className="flex flex-col gap-3">
       {error && <ErrorBanner>{error}</ErrorBanner>}
-      <ul className="m-0 flex list-none flex-col gap-1 p-0">
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {identities.map((identity) => {
           const confirming =
             pendingDelete?.identity.id === identity.id

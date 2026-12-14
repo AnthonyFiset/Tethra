@@ -31,6 +31,10 @@ function stateDotClass(state: string): string {
   }
 }
 
+/** Whether there is something to stop. The app can be starting one again whose
+ * connection has ended. */
+const runs = ({ state }: TunnelStatusDto): boolean => state === "active" || state === "starting";
+
 async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -108,7 +112,7 @@ export function TunnelsPanel({
     setBusyId(tunnel.tunnelId);
     try {
       const next =
-        tunnel.state === "active"
+        runs(tunnel)
           ? await tunnelStop(sessionId, tunnel.tunnelId)
           : await tunnelStart(sessionId, tunnel.tunnelId);
       setTunnels((current) =>
@@ -125,7 +129,7 @@ export function TunnelsPanel({
     <div className={cn("border-b border-line bg-elevated/40", className)}>
       <button
         type="button"
-        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-micro text-fg-muted hover:bg-hover/60"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-micro text-fg-muted hover:bg-hover/60 active:bg-active"
         onClick={() => setOpen((value) => !value)}
       >
         <span className="font-medium text-fg">
@@ -216,7 +220,7 @@ export function TunnelsPanel({
                   disabled={busyId === tunnel.tunnelId}
                   onClick={() => void toggle(tunnel)}
                 >
-                  {tunnel.state === "active" ? "Stop" : "Start"}
+                  {runs(tunnel) ? "Stop" : "Start"}
                 </Button>
               </div>
             );

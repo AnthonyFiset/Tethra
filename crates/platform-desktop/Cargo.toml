@@ -14,4 +14,15 @@ platform = { workspace = true }
 portable-pty = "0.9.0"
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(unix)'.dependencies]
+# As portable-pty has it, whose answer about a terminal it names.
+nix = { version = "0.28", default-features = false, features = ["fs", "term"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Wait until the terminal can be read. A sleep misses the last line: Linux
+# answers a read with EIO once the program has gone, and drops what was left.
+mio = { version = "0.8.11", default-features = false, features = ["os-poll", "os-ext"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 tracing = { workspace = true }

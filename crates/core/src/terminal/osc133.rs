@@ -1,10 +1,15 @@
-//! Streaming OSC 133 (FinalTerm / semantic prompt) parser.
+//! The four OSC 133 block phases, for callers that need nothing else from
+//! the marks.
 //!
-//! Sequences (BEL or ST terminated):
-//! - `OSC 133 ; A` — prompt start
-//! - `OSC 133 ; B` — command start (user input region)
-//! - `OSC 133 ; C` — output start (command executed)
-//! - `OSC 133 ; D [; <exit>]` — command finished
+//! - `OSC 133 ; A`: prompt start
+//! - `OSC 133 ; B`: command start (user input region)
+//! - `OSC 133 ; C`: output start (command executed)
+//! - `OSC 133 ; D [; <exit>]`: command finished
+//!
+//! The scanning is done by [`ShellMarkParser`], which also reports the
+//! working directory, the branch and what a keyed hook adds to these four.
+
+use super::shell_marks::{ShellMark, ShellMarkParser};
 
 /// Structured block markers emitted beside the raw PTY stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,17 +23,7 @@ pub enum BlockEvent {
 /// Incremental scanner. Feed every outbound byte chunk; collect events.
 #[derive(Debug, Default)]
 pub struct Osc133Parser {
-    state: State,
-    /// Bytes accumulated for the OSC parameter body (after `OSC`).
-    body: Vec<u8>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum State {
-    #[default]
-    Ground,
-    Esc,
-    Osc,
+    marks: ShellMarkParser,
 }
 
 impl Osc133Parser {
@@ -43,104 +38,24 @@ impl Osc133Parser {
             .collect()
     }
 
-    /// Like [`push`], but each event is paired with the exclusive end offset
-    /// in `data` where the OSC sequence finished (after BEL / ST).
+    /// Like [`push`](Self::push), but each event is paired with the exclusive
+    /// end offset in `data` where the OSC sequence finished (after BEL / ST).
     pub fn push_indexed(&mut self, data: &[u8]) -> Vec<(usize, BlockEvent)> {
-        let mut events = Vec::new();
-        for (i, &byte) in data.iter().enumerate() {
-            if let Some(event) = self.feed(byte) {
-                events.push((i + 1, event));
-            }
-        }
-        events
+        self.marks
+            .push_indexed(data)
+            .into_iter()
+            .filter_map(|(end, mark)| Some((end, block_event(mark)?)))
+            .collect()
     }
+}
 
-    fn feed(&mut self, byte: u8) -> Option<BlockEvent> {
-        match self.state {
-            State::Ground => {
-                if byte == 0x1b {
-                    self.state = State::Esc;
-                }
-                None
-            }
-            State::Esc => {
-                if byte == b']' {
-                    self.state = State::Osc;
-                    self.body.clear();
-                    None
-                } else {
-                    self.state = State::Ground;
-                    None
-                }
-            }
-            State::Osc => {
-                // BEL terminates; ESC starts a potential ST (`ESC \`).
-                if byte == 0x07 {
-                    let event = Self::parse_body(&self.body);
-                    self.body.clear();
-                    self.state = State::Ground;
-                    return event;
-                }
-                if byte == 0x1b {
-                    // Peek handled by buffering ESC into body is wrong —
-                    // wait for next byte via a mini sub-state: push ESC and
-                    // decide on `\`.
-                    self.body.push(byte);
-                    return None;
-                }
-                if self.body.last() == Some(&0x1b) {
-                    self.body.pop();
-                    if byte == b'\\' {
-                        let event = Self::parse_body(&self.body);
-                        self.body.clear();
-                        self.state = State::Ground;
-                        return event;
-                    }
-                    // Not ST — treat prior ESC as data, then re-process.
-                    // OSC bodies shouldn't contain ESC except as ST starter;
-                    // reset to ground and re-feed.
-                    self.body.clear();
-                    self.state = State::Ground;
-                    return self.feed(byte);
-                }
-                // Cap body to avoid unbounded growth on malformed streams.
-                if self.body.len() < 256 {
-                    self.body.push(byte);
-                } else {
-                    self.body.clear();
-                    self.state = State::Ground;
-                }
-                None
-            }
-        }
-    }
-
-    fn parse_body(body: &[u8]) -> Option<BlockEvent> {
-        // Expect `133;X` or `133;X;...`
-        let text = std::str::from_utf8(body).ok()?;
-        let mut parts = text.split(';');
-        let code = parts.next()?;
-        if code != "133" {
-            return None;
-        }
-        let kind = parts.next()?.chars().next()?;
-        match kind {
-            'A' | 'a' => Some(BlockEvent::PromptStart),
-            'B' | 'b' => Some(BlockEvent::CommandStart),
-            'C' | 'c' => Some(BlockEvent::OutputStart),
-            'D' | 'd' => {
-                let exit_code = parts.next().and_then(|value| {
-                    let trimmed = value.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        trimmed.parse::<i32>().ok()
-                    }
-                });
-                Some(BlockEvent::CommandEnd { exit_code })
-            }
-            _ => None,
-        }
+fn block_event(mark: ShellMark) -> Option<BlockEvent> {
+    match mark {
+        ShellMark::PromptStart { .. } => Some(BlockEvent::PromptStart),
+        ShellMark::CommandStart { .. } => Some(BlockEvent::CommandStart),
+        ShellMark::OutputStart { .. } => Some(BlockEvent::OutputStart),
+        ShellMark::CommandEnd { exit_code } => Some(BlockEvent::CommandEnd { exit_code }),
+        ShellMark::Cwd { .. } | ShellMark::Branch { .. } | ShellMark::LineReport { .. } => None,
     }
 }
 
@@ -219,5 +134,31 @@ mod tests {
         assert_eq!(events[0].1, BlockEvent::PromptStart);
         assert_eq!(events[1].0, stream.len());
         assert_eq!(events[1].1, BlockEvent::CommandStart);
+    }
+
+    #[test]
+    fn keeps_a_mark_longer_than_256_bytes() {
+        let mut parser = Osc133Parser::new();
+        let payload = format!("133;C;cmdline_url={}", "a".repeat(300));
+        assert_eq!(parser.push(&bel(&payload)), vec![BlockEvent::OutputStart]);
+    }
+
+    #[test]
+    fn reads_the_osc_number_as_a_number() {
+        let mut parser = Osc133Parser::new();
+        assert_eq!(parser.push(&bel("0133;A")), vec![BlockEvent::PromptStart]);
+        assert_eq!(
+            parser.push(&bel("0000133;D;0")),
+            vec![BlockEvent::CommandEnd { exit_code: Some(0) }]
+        );
+    }
+
+    #[test]
+    fn a_bare_escape_ends_the_string() {
+        let mut parser = Osc133Parser::new();
+        assert_eq!(
+            parser.push(b"\x1b]133;A\x1b[31m\x1b]133;B\x07"),
+            vec![BlockEvent::PromptStart, BlockEvent::CommandStart]
+        );
     }
 }

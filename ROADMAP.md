@@ -1,6 +1,6 @@
 # Tethra roadmap
 
-_Revision 11 — 2026-12-09 (v0.5.1 released: native Metal terminal + terminal fixes;
+_Revision 13 — 2026-12-13 (the terminal overhaul is built on a branch; v0.5.1 released: native Metal terminal + terminal fixes;
 v0.5.0 shipped 2026-08-31; Nov 14 sync-server fix; Azure resources provisioned for
 Phase 2 but not yet wired into code). Current plan. Filename stays `ROADMAP.md`;
 bump the revision line, not the name._
@@ -124,7 +124,16 @@ Output pump: 256 KiB→1 MiB buffer, 8ms→6ms flush. **Command bar & block head
 back ON by default on ALL platforms** (owner decision: blocks with xterm.js is
 default; users wanting Metal can disable blocks in Settings). Removed v0.5 fixes
 (post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay change, project
-tmux alternate-screen disable). PR #5 pending merge to `main`, tag after merge.
+tmux alternate-screen disable). PR #5, merged to `main` and tagged 2026-12-08.
+
+### The terminal overhaul — built 2026-12-12, not merged, not released
+
+Branch `claude/terminal-warp-parity`, after a comparison with Warp: the shell tells the app what runs with marks that
+only it can make, so that headers, Copy and Re-run no longer guess from the screen; a real editor at the prompt with
+suggestions, a list of completions and the session's commands; command blocks with dividers, a header that stays and
+keyboard selection; themes with light ones, fonts and contrast; links; host tabs that survive lost connections, sleep
+and the lock; safe paste and clipboard rules; transfers that go on where they stopped. `CHANGELOG.md` has the list,
+`docs/TERMINAL-STATUS.md` what is left before the merge. Its version is not decided.
 
 ### Azure resources for Phase 2 — provisioned 2026-12-07, not yet wired into code
 
@@ -334,5 +343,7 @@ or a payment. Preserve the seam (`Transport::Managed`) either way.
 - **Public catalog hosting** — bundled JSON only today; a public URL means
   strangers get new agent presets without waiting for a release
 - **Zellij parity** — supported as a fallback; tmux gets all the attention
+- **tmux control mode** — would end the holes in fast output at their source
+  instead of filling them (NEXT.md, task d)
 - **When to announce** — the repo is public but unannounced, zero users. v0.4.0
   with notifications working is the version worth showing people

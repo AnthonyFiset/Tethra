@@ -1,0 +1,8 @@
+# The shell hooks are compiled into the app. A Windows checkout must keep
+# LF, or every line a host's shell reads ends with a CR.
+crates/core/src/terminal/hooks/** text eol=lf
+*.sh text eol=lf
+*.bash text eol=lf
+*.zsh text eol=lf
+# Tests match these sources by the line ending they were written with.
+*.rs text eol=lf

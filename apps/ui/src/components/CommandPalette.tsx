@@ -2,6 +2,7 @@ import * as RadixDialog from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
 import {
   AppWindow,
+  CircleStop,
   Columns2,
   DownloadCloud,
   FolderKanban,
@@ -16,7 +17,9 @@ import {
   Rows2,
   Settings,
   Sparkles,
+  SquareSplitHorizontal,
   TerminalSquare,
+  Undo2,
   Search as SearchIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -31,6 +34,16 @@ import {
 } from "./SettingsModal";
 import { SURFACE_LABELS, type SurfaceId } from "../surfaces/SurfaceShell";
 import { HostAvatar } from "./HostAvatar";
+import { useChrome } from "../lib/ChromeContext";
+import { paneModLabel, splitKeyLabels } from "../lib/chrome";
+import type { PaneDirection } from "../terminal/pure/keyTable";
+
+const PANE_WAYS: ReadonlyArray<readonly [PaneDirection, string, string]> = [
+  ["left", "on the left", "←"],
+  ["right", "on the right", "→"],
+  ["up", "above", "↑"],
+  ["down", "below", "↓"],
+];
 
 interface CommandPaletteProps {
   open: boolean;
@@ -46,12 +59,22 @@ interface CommandPaletteProps {
   onFiles: (host: HostSummaryDto) => void;
   onOpenProject: (project: ProjectSummaryDto) => void;
   onReattach: (session: RunningSessionSummaryDto) => void;
+  onSessions: (host: HostSummaryDto) => void;
+  /** The pane in use is in view. */
+  canClose: boolean;
+  /** Its host can go on with its session. */
+  canKeep: boolean;
+  canReopen: boolean;
+  onCloseTab: (wish: "close" | "detach" | "end") => void;
+  onReopenTab: () => void;
   onLocal: () => void;
   onGoLauncher: () => void;
   onGoWorkspace: () => void;
   onSplitRight: () => void;
   onSplitDown: () => void;
   onToggleZoom: () => void;
+  /** The tab in front has more than one pane. */
+  onGoToPane?: (direction: PaneDirection) => void;
   onNewWindow: () => void;
   onMoveToNewWindow: () => void;
   onAddHost: () => void;
@@ -79,12 +102,19 @@ export function CommandPalette({
   onFiles,
   onOpenProject,
   onReattach,
+  onSessions,
+  canClose,
+  canKeep,
+  canReopen,
+  onCloseTab,
+  onReopenTab,
   onLocal,
   onGoLauncher,
   onGoWorkspace,
   onSplitRight,
   onSplitDown,
   onToggleZoom,
+  onGoToPane,
   onNewWindow,
   onMoveToNewWindow,
   onAddHost,
@@ -97,6 +127,8 @@ export function CommandPalette({
   onLock,
   agentLabel = (id) => id ?? "agent",
 }: CommandPaletteProps): React.JSX.Element {
+  const chrome = useChrome();
+  const split = splitKeyLabels(chrome);
   function run(action: () => void) {
     onOpenChange(false);
     action();
@@ -108,7 +140,7 @@ export function CommandPalette({
         <RadixDialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]" />
         <RadixDialog.Content
           aria-label="Command palette"
-          className="fixed top-[14%] left-1/2 z-50 flex max-h-[70vh] w-[calc(100vw-32px)] max-w-[640px] -translate-x-1/2 flex-col overflow-hidden rounded-[14px] border border-line-strong bg-elevated shadow-2xl shadow-black/70"
+          className="fixed top-[14%] left-1/2 z-50 flex max-h-[70vh] w-[calc(100vw-32px)] max-w-[640px] -translate-x-1/2 flex-col overflow-hidden rounded-[14px] border border-line-strong bg-elevated shadow-2xl shadow-shade"
         >
           <RadixDialog.Title className="sr-only">
             Command palette
@@ -126,9 +158,9 @@ export function CommandPalette({
               <Command.Input
                 autoFocus
                 placeholder="Search hosts, projects, and commands…"
-                className="h-full min-w-0 flex-1 bg-transparent text-[14.5px] text-fg outline-none placeholder:text-fg-subtle"
+                className="h-full min-w-0 flex-1 bg-transparent text-[14.5px] text-ellipsis text-fg outline-none placeholder:text-fg-subtle"
               />
-              <kbd className="rounded-md border border-line px-1.5 py-0.5 font-sans text-[10px] text-fg-subtle">
+              <kbd className="max-[400px]:hidden rounded-md border border-line px-1.5 py-0.5 font-sans text-[10px] text-fg-subtle">
                 esc
               </kbd>
             </div>
@@ -171,7 +203,7 @@ export function CommandPalette({
                     <Item
                       value="split right pane vertical"
                       icon={<Columns2 size={15} />}
-                      detail="⌘\\"
+                      detail={split.right}
                       onSelect={() => run(onSplitRight)}
                     >
                       Split right
@@ -179,7 +211,7 @@ export function CommandPalette({
                     <Item
                       value="split down pane horizontal"
                       icon={<Rows2 size={15} />}
-                      detail="⌘⇧\\"
+                      detail={split.down}
                       onSelect={() => run(onSplitDown)}
                     >
                       Split down
@@ -192,6 +224,18 @@ export function CommandPalette({
                     >
                       {zoomed ? "Exit zoom" : "Zoom pane"}
                     </Item>
+                    {onGoToPane &&
+                      PANE_WAYS.map(([direction, label, arrow]) => (
+                        <Item
+                          key={direction}
+                          value={`go to pane ${label} focus ${direction}`}
+                          icon={<SquareSplitHorizontal size={15} />}
+                          detail={`${paneModLabel(chrome)}${arrow}`}
+                          onSelect={() => run(() => onGoToPane(direction))}
+                        >
+                          Go to the pane {label}
+                        </Item>
+                      ))}
                     <Item
                       value="move tab to new window"
                       icon={<AppWindow size={15} />}
@@ -199,6 +243,36 @@ export function CommandPalette({
                       onSelect={() => run(onMoveToNewWindow)}
                     >
                       Move tab to new window
+                    </Item>
+                  </>
+                )}
+                {canReopen && (
+                  <Item
+                    value="reopen closed tab undo close"
+                    icon={<Undo2 size={15} />}
+                    detail="⇧⌘T"
+                    onSelect={() => run(onReopenTab)}
+                  >
+                    Reopen closed tab
+                  </Item>
+                )}
+                {canClose && canKeep && (
+                  <>
+                    <Item
+                      value="close tab keep session running detach"
+                      icon={<Radio size={15} />}
+                      detail="It goes on at its host"
+                      onSelect={() => run(() => onCloseTab("detach"))}
+                    >
+                      Close tab, keep session running
+                    </Item>
+                    <Item
+                      value="end session and close tab kill"
+                      icon={<CircleStop size={15} />}
+                      detail="Whatever runs in it ends"
+                      onSelect={() => run(() => onCloseTab("end"))}
+                    >
+                      End session and close tab
                     </Item>
                   </>
                 )}
@@ -272,6 +346,17 @@ export function CommandPalette({
                       onSelect={() => run(() => onFiles(host))}
                     >
                       Browse {host.label}
+                    </Item>
+                  ))}
+                  {hosts.map((host) => (
+                    <Item
+                      key={`sessions-${host.id}`}
+                      value={`sessions running reattach tmux ${host.label} ${host.hostname}`}
+                      icon={<Radio size={15} />}
+                      detail="Reattach or end"
+                      onSelect={() => run(() => onSessions(host))}
+                    >
+                      Sessions on {host.label}
                     </Item>
                   ))}
                 </Group>
@@ -423,11 +508,11 @@ function Item({
     <Command.Item
       value={value}
       onSelect={onSelect}
-      className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-ui text-fg-muted select-none data-[selected=true]:bg-active data-[selected=true]:text-fg [&_svg]:text-fg-subtle data-[selected=true]:[&_svg]:text-accent"
+      className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-ui text-fg-muted select-none data-[selected=true]:bg-active data-[selected=true]:text-fg [&_svg]:text-fg-subtle data-[selected=true]:[&_svg]:text-accent"
     >
       <span className="grid w-5 shrink-0 place-items-center">{icon}</span>
       <span className="truncate">{children}</span>
-      <span className="ml-auto truncate pl-3 text-micro text-fg-subtle">
+      <span className="ml-auto truncate pl-3 text-micro text-fg-subtle group-data-[selected=true]:text-fg-muted">
         {detail}
       </span>
     </Command.Item>
