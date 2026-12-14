@@ -420,7 +420,10 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
     const config = spawnSync("/usr/sbin/sshd", ["-T", "-f", `${host.dir}/etc/sshd_config`], { encoding: "utf8" });
     assert.equal(config.status, 0, config.stderr);
     const effective = config.stdout.split("\n");
-    const listens = effective.filter((line) => line.startsWith("listenaddress"));
+    // OpenSSH prints this one keyword with its capitals. The rest of -T is lower case.
+    const listens = effective
+      .filter((line) => line.toLowerCase().startsWith("listenaddress"))
+      .map((line) => line.toLowerCase());
     assert.deepEqual(listens.sort(), [host.port, host.bashPort].map((port) => `listenaddress 127.0.0.1:${port}`));
     // What sshd would read in ~/.ssh, run from there or put there.
     for (const line of [

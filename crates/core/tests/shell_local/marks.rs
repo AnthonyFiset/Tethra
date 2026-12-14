@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use ssh_client_core::terminal::{CommandLine, ShellMark};
 
@@ -504,37 +505,36 @@ fn a_long_line_is_cut_and_says_so() {
         let Some(mut lab) = Lab::open(keyed(Setup::new(shell, Place::Direct))) else {
             continue;
         };
-        // Pasted, in pieces: typing each character repaints every row of a
-        // line this long, and the prompt does not come back in time.
+        // One paste. Typing each character repaints every row of a line this
+        // long, and a paste split into pieces does the same between the
+        // pieces: the prompt is drawn again, prompt mark and all, and that
+        // looks like the next prompt before Enter has been read.
         let long = format!("true {}é", "é".repeat(8995));
-        fs::write(lab.home().join("long"), &long).expect("a long line");
         lab.run_line("history -s dummy 2>/dev/null; HISTFILE=/dev/null");
-        lab.type_keys(b"\x1b[200~");
-        // A piece ends on a character. Bash 5.3 stops a bracketed paste at a
-        // byte that is only half of one, and the line then looks whole.
-        let mut piece = Vec::new();
-        for ch in long.chars() {
-            let mut buf = [0u8; 4];
-            let encoded = ch.encode_utf8(&mut buf).as_bytes();
-            if piece.len() + encoded.len() > 512 && !piece.is_empty() {
-                lab.type_keys(&piece);
-                piece.clear();
+        let mut paste = b"\x1b[200~".to_vec();
+        paste.extend(long.as_bytes());
+        paste.extend(b"\x1b[201~\r");
+        lab.type_keys(&paste);
+        let started = Instant::now();
+        let last = loop {
+            let marks = heard(&mut lab, SECRET);
+            if let Some(command) = commands(&marks).into_iter().rev().find(|c| c.truncated) {
+                break command;
             }
-            piece.extend_from_slice(encoded);
-        }
-        if !piece.is_empty() {
-            lab.type_keys(&piece);
-        }
-        let from = lab.type_keys(b"\x1b[201~\r");
-        lab.prompt_after(from);
-        let marks = heard(&mut lab, SECRET);
-        let last = commands(&marks).pop().expect("the long command");
-        assert!(last.truncated, "{shell:?}");
-        assert_eq!(
-            last.text,
-            long.chars().take(8192).collect::<String>(),
-            "{shell:?}"
-        );
+            if started.elapsed() > PATIENCE {
+                let seen = commands(&heard(&mut lab, SECRET));
+                let last = seen.last();
+                panic!(
+                    "{shell:?}: the long line was not cut in {PATIENCE:?} ({} commands, last {} chars {:?})",
+                    seen.len(),
+                    last.map(|c| c.text.chars().count()).unwrap_or(0),
+                    last.map(|c| c.text.chars().take(24).collect::<String>())
+                );
+            }
+            lab.terminal().listen(Duration::from_millis(20));
+        };
+        let want: String = long.chars().take(8192).collect();
+        assert_eq!(last.text, want, "{shell:?}");
     }
 }
 

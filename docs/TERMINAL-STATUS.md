@@ -37,6 +37,11 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   Ubuntu 26.04's systemd OSC 3008 integration leaves it, stays out when `PS1` cannot be changed. The shell
   lab drops that integration before the test's own lines, so its sequences are not this app's marks. The
   shell-hook suite passes with `TETHRA_REQUIRE_SHELLS=1` on this machine; the 26.04 run is what found the array.
+  A line of 9000 characters is pasted once and the test waits until the command mark says it was cut:
+  a prompt drawn again while the line is still being pasted repeats its marks, and on the 26.04 runner
+  that was read as the next prompt, so the check saw the previous short command. The hook's cut is unchanged.
+  A rig session is the shell behind the port, not the bash script that chooses it, so that shell's
+  `SHLVL` is 1. `sshd -T` prints `ListenAddress` with its capitals; the check compares them in lower case.
   Tests that need a Unix shell are not part of the Windows job. The Windows build's unused-import failure on
   `PathBuf` (unix-only) is fixed, and a shell name on `PATH` that is not a shell is not asked to read the hooks.
   The hook files and the Rust sources the tests read stay LF on a Windows checkout,

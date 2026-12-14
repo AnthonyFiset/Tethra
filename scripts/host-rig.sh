@@ -414,9 +414,10 @@ export SHELL TETHRA_RIG=1 HOME="$dir/home" TMPDIR="$dir/tmp"
 export PATH="$(dirname "$(command -v tmux)"):/usr/bin:/bin:/usr/sbin:/sbin"
 umask 022
 cd "\$HOME" || exit 1
-# As on a host that has no such script in the way.
+# As on a host that has no such script in the way. The bash that read this
+# file is not a shell the person started, so its level does not count.
 asked="\${SSH_ORIGINAL_COMMAND-}"
-unset SSH_ORIGINAL_COMMAND MAIL
+unset SSH_ORIGINAL_COMMAND MAIL SHLVL
 if [[ -n "\$asked" ]]; then exec -a "\${SHELL##*/}" "\$SHELL" -c "\$asked"; fi
 exec -a "-\${SHELL##*/}" "\$SHELL"
 EOF
