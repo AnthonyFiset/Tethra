@@ -510,8 +510,20 @@ fn a_long_line_is_cut_and_says_so() {
         fs::write(lab.home().join("long"), &long).expect("a long line");
         lab.run_line("history -s dummy 2>/dev/null; HISTFILE=/dev/null");
         lab.type_keys(b"\x1b[200~");
-        for piece in long.as_bytes().chunks(512) {
-            lab.type_keys(piece);
+        // A piece ends on a character. Bash 5.3 stops a bracketed paste at a
+        // byte that is only half of one, and the line then looks whole.
+        let mut piece = Vec::new();
+        for ch in long.chars() {
+            let mut buf = [0u8; 4];
+            let encoded = ch.encode_utf8(&mut buf).as_bytes();
+            if piece.len() + encoded.len() > 512 && !piece.is_empty() {
+                lab.type_keys(&piece);
+                piece.clear();
+            }
+            piece.extend_from_slice(encoded);
+        }
+        if !piece.is_empty() {
+            lab.type_keys(&piece);
         }
         let from = lab.type_keys(b"\x1b[201~\r");
         lab.prompt_after(from);
