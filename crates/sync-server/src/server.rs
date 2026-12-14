@@ -94,6 +94,7 @@ struct AppState {
     allow_enroll: bool,
     sessions: Arc<dyn crate::sessions::SessionStore>,
     rate_limit: Arc<dyn crate::rate_limit::AuthRateLimiter>,
+    devices: Arc<dyn crate::device_store::DeviceAuthStore>,
 }
 
 #[derive(Deserialize)]
@@ -145,12 +146,19 @@ pub async fn build_router(
     config: &Config,
     metrics: Arc<Metrics>,
     redis_url: Option<&str>,
+    database_url: Option<&str>,
 ) -> Result<Router, String> {
     let stores = RuntimeStores::open(redis_url).await?;
-    Ok(router_from(config, metrics, stores))
+    let devices = crate::device_store::open(database_url, &config.data_dir).await?;
+    Ok(router_from(config, metrics, stores, devices))
 }
 
-fn router_from(config: &Config, metrics: Arc<Metrics>, stores: RuntimeStores) -> Router {
+fn router_from(
+    config: &Config,
+    metrics: Arc<Metrics>,
+    stores: RuntimeStores,
+    devices: Arc<dyn crate::device_store::DeviceAuthStore>,
+) -> Router {
     let backend = Arc::new(FileBackend::new(&config.data_dir));
     let token = if config.token.is_empty() {
         None
@@ -166,6 +174,7 @@ fn router_from(config: &Config, metrics: Arc<Metrics>, stores: RuntimeStores) ->
         allow_enroll: config.allow_enroll,
         sessions: stores.sessions,
         rate_limit: stores.rate_limit,
+        devices,
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -203,11 +212,18 @@ pub async fn serve(
     config: Config,
     metrics: Arc<Metrics>,
     redis_url: Option<String>,
+    database_url: Option<String>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
     prepare_data_dir(&config.data_dir).await?;
     let addr = config.listen_addr()?;
-    let app = build_router(&config, metrics, redis_url.as_deref()).await?;
+    let app = build_router(
+        &config,
+        metrics,
+        redis_url.as_deref(),
+        database_url.as_deref(),
+    )
+    .await?;
 
     tracing::info!(
         listen = %addr,
@@ -239,9 +255,10 @@ pub async fn serve_until_ctrl_c(
     config: Config,
     metrics: Arc<Metrics>,
     redis_url: Option<String>,
+    database_url: Option<String>,
 ) -> Result<(), String> {
     let (tx, rx) = watch::channel(false);
-    let server = serve(config, metrics, redis_url, rx);
+    let server = serve(config, metrics, redis_url, database_url, rx);
     tokio::pin!(server);
 
     tokio::select! {
@@ -256,10 +273,7 @@ pub async fn serve_until_ctrl_c(
 async fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
     let Some(presented) = bearer_raw(headers) else {
         // Open server only when neither legacy token nor device auth is configured.
-        let has_device = device_auth::load_record(&state.data_dir)
-            .ok()
-            .flatten()
-            .is_some();
+        let has_device = state.devices.load().await.ok().flatten().is_some();
         if state.token.is_none() && !has_device {
             return Ok(());
         }
@@ -342,8 +356,11 @@ async fn enroll(
     headers: HeaderMap,
     Json(body): Json<AuthKeyBody>,
 ) -> Result<StatusCode, StatusCode> {
-    let existing =
-        device_auth::load_record(&state.data_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let existing = state
+        .devices
+        .load()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if existing.is_some() {
         return Err(StatusCode::CONFLICT);
     }
@@ -360,7 +377,10 @@ async fn enroll(
         verifier,
         created_at_unix: device_auth::unix_now(),
     };
-    device_auth::save_record(&state.data_dir, &record)
+    state
+        .devices
+        .save(&record)
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -383,7 +403,10 @@ async fn device_auth_login(
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
     }
-    let record = device_auth::load_record(&state.data_dir)
+    let record = state
+        .devices
+        .load()
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let auth_key =
@@ -554,6 +577,9 @@ mod tests {
             config,
             Arc::new(Metrics::default()),
             RuntimeStores::memory(),
+            Arc::new(crate::device_store::FileDeviceAuthStore::new(
+                config.data_dir.clone(),
+            )),
         )
     }
 
@@ -707,6 +733,9 @@ mod tests {
                 Arc::new(BrokenSessions),
                 Arc::new(crate::rate_limit::MemoryAuthRateLimiter::new()),
             ),
+            Arc::new(crate::device_store::FileDeviceAuthStore::new(
+                config.data_dir.clone(),
+            )),
         );
         let (status, _) = call(
             &app,

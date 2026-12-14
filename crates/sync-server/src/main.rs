@@ -8,6 +8,7 @@
 
 mod config;
 mod device_auth;
+mod device_store;
 mod mirror;
 mod rate_limit;
 mod redis_client;
@@ -35,7 +36,9 @@ use server::Metrics;
 optionally installs a systemd user unit, then shows a live status screen.\n\n\
 Use `serve` under systemd (no TUI). Flags override the config file when set.\n\n\
 Set TETHRA_SYNC_REDIS_URL (rediss://…:6380 for Azure Cache for Redis) to keep \
-sessions and sign-in rate limits in Redis. Leave it unset to keep both in memory."
+sessions and sign-in rate limits in Redis. Leave it unset to keep both in memory.\n\n\
+Set TETHRA_SYNC_DATABASE_URL (postgres://…?sslmode=require) to store the device \
+verifier in Postgres. Leave it unset to keep device-auth.json."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -95,13 +98,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(Commands::Setup) => {
             init_tracing_interactive();
             let config = setup::run_wizard()?;
-            tui::run(apply_cli(config, &cli), optional_redis_url()).await?;
+            tui::run(
+                apply_cli(config, &cli),
+                optional_redis_url(),
+                optional_database_url(),
+            )
+            .await?;
         }
         Some(Commands::Serve) => {
             init_tracing_headless();
             let config = resolve_config(&cli, true)?;
             let metrics = Arc::new(Metrics::default());
-            server::serve_until_ctrl_c(config, metrics, optional_redis_url()).await?;
+            server::serve_until_ctrl_c(
+                config,
+                metrics,
+                optional_redis_url(),
+                optional_database_url(),
+            )
+            .await?;
         }
         Some(Commands::InstallService) => {
             init_tracing_interactive();
@@ -155,7 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "token is empty; run `tethra-sync-server setup` or pass --allow-enroll".into(),
                 );
             }
-            tui::run(config, optional_redis_url()).await?;
+            tui::run(config, optional_redis_url(), optional_database_url()).await?;
         }
     }
 
@@ -179,7 +193,17 @@ fn resolve_config(cli: &Cli, require_legacy_token: bool) -> Result<Config, Strin
 /// with an empty variable keeps today's in-memory behavior. The value is not
 /// a clap argument: a flag would show up in the process list.
 fn optional_redis_url() -> Option<String> {
-    std::env::var("TETHRA_SYNC_REDIS_URL")
+    optional_env("TETHRA_SYNC_REDIS_URL")
+}
+
+/// Postgres for the device verifier. Blank keeps `device-auth.json`. Not a
+/// clap argument, for the same reason as the Redis URL.
+fn optional_database_url() -> Option<String> {
+    optional_env("TETHRA_SYNC_DATABASE_URL")
+}
+
+fn optional_env(name: &str) -> Option<String> {
+    std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
