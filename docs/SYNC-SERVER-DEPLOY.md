@@ -156,6 +156,25 @@ The Container App is configured with these environment variables (see
 - `TETHRA_SYNC_ALLOW_ENROLL`: `true` for open enrollment (prototype only)
 - `TETHRA_SYNC_TOKEN`: legacy bearer token (optional; device auth is preferred)
 - `TETHRA_SYNC_CLIENT_URL`: the desktop app's URL (for CORS)
+- `TETHRA_SYNC_REDIS_URL` (optional): Redis for device sessions and the sign-in
+  rate limit. Use `rediss://` and port 6380 for Azure Cache for Redis, with the
+  access key percent-encoded. Leave it unset to keep both in memory. Store the
+  value in Key Vault (`tethra-kv`) and reference it from the Container App.
+  The server will not start if the variable is set and Redis cannot be reached.
+- `TETHRA_SYNC_DATABASE_URL` (optional): Postgres for the device verifier.
+  Use `sslmode=verify-full` so the certificate is checked (`sslmode=require`
+  encrypts but does not check it). Leave it unset to keep `device-auth.json`.
+  An existing file is copied in once if the table is empty. The server will
+  not start if the variable is set and Postgres cannot be reached. Store the
+  URL in Key Vault, same as Redis.
+
+`GET /v1/events` is a device-authenticated server-sent event stream. After a
+push, a connected device is told the new cursor and the item count (never
+vault plaintext) and pulls immediately. With Redis configured, every replica
+hears it. Without Redis, only devices on that one process do. The desktop app
+keeps its 5-minute poll when the stream is missing. Container Apps may close a
+long response; the app reconnects when that happens. No new environment
+variable.
 
 **Never commit these values to this repo.** They are set in the Container App's
 configuration in Azure Portal.
@@ -164,8 +183,12 @@ configuration in Azure Portal.
 
 The sync server's `/data` directory is an **Azure Files** mount
 (`tethrastorage` storage account, `tethra-sync-data` file share, 100 GiB quota).
-Data survives container restarts and re-deployments. Device-auth sessions and
-vault items are stored here as JSON files.
+Data survives container restarts and re-deployments. Vault ciphertext is
+stored here as JSON files. The device verifier is `device-auth.json` in this
+share unless `TETHRA_SYNC_DATABASE_URL` is set, in which case the file is
+imported once into Postgres and then left alone. Device sessions and the
+sign-in rate limit stay in memory unless `TETHRA_SYNC_REDIS_URL` is set; they
+are not written to the share.
 
 ## Future automation
 
