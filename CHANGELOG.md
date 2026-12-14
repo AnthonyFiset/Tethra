@@ -7,7 +7,8 @@
 - **Blocks on the native Metal engine, design only:** [`docs/METAL-BLOCKS.md`](docs/METAL-BLOCKS.md) is the plan for headers, the sticky header, the prompt box and input methods on the Metal engine. Nothing is implemented. Auto still uses xterm.js while blocks are on, which is the decision of 2026-12-08.
 - **tmux control mode, the protocol reader:** `tmux -CC` notifications, including `%output` with its octal escapes, are read in `crates/core/src/terminal/tmux_control`.
 - **tmux control mode, the pane:** once tmux speaks, the active pane's bytes are what a terminal would draw, and a resize or a second pane does not drop them. Keys go back as `send-keys -H`.
-- **tmux control mode, off until reviewed:** Settings → Terminal → "Draw tmux panes in Tethra" (off). On, new project and host tabs attach with `tmux -CC` and Tethra draws the pane. Off, tmux draws the screen, which is what tabs do today. Tabs already open stay as they are. A tab that comes back does not paste tmux's picture of the screen in front of the pane's bytes.
+- **tmux control mode, off until reviewed:** Settings → Terminal → "Draw tmux panes in Tethra" (off). On, new project and host tabs attach with `tmux -CC` and Tethra draws the pane. Off, tmux draws the screen, which is what tabs do today. Tabs already open stay as they are.
+- **tmux control mode keeps the scrollback:** on attach, and when tmux pauses a pane, the rows it has kept are read with `capture-pane` and drawn before anything newer. A paused pane is continued only after that.
 
 ## v0.6.0 — 2026-12-13
 

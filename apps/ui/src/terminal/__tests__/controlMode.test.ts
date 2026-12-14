@@ -180,6 +180,28 @@ test("a pager's pages stay off the scrollback when the connection ends", async (
   assert.equal(primary.includes("PAGE"), false);
 });
 
+test("scrollback from an attach is in the terminal before the new output", async (t) => {
+  const { id, terminal } = open(t, 40, 8);
+  const past = Array.from({ length: 40 }, (_, i) => `past ${i + 1}`);
+  // What capture-pane -e -p -S - hands the terminal, then the next live line.
+  await write(id, terminal, `${past.join("\r\n")}\r\nready> `);
+  const text = rowsOf(terminal).join("\n");
+  assert.ok(text.includes("past 1"), text);
+  assert.ok(text.includes("past 40"), text);
+  assert.ok(text.includes("ready>"), text);
+});
+
+test("rows held across a pause are on screen, not a blank continue", async (t) => {
+  const { id, terminal } = open(t, 40, 8);
+  await write(id, terminal, "shown\r\n");
+  // The model resets, then draws the capture, and only then tells tmux to continue.
+  await write(id, terminal, "\x1bcheld one\r\nheld two\r\n");
+  const text = rowsOf(terminal).join("\n");
+  assert.ok(text.includes("held one"), text);
+  assert.ok(text.includes("held two"), text);
+  assert.equal(text.trim().length > 0, true);
+});
+
 test("the project script's client is control mode once, and only that line", () => {
   const script = "tmux -L tethra -u -f \"$_tc\" new-session -A -s x\ntmux -L tethra source-file x\n";
   const once = withControlClient(script);

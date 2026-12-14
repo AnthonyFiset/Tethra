@@ -2,10 +2,12 @@
 //!
 //! Until tmux speaks, bytes pass through unchanged, so a shell that has not
 //! started `tmux -CC` yet is a normal terminal. After that, `%output` of the
-//! active pane is what the terminal draws. tmux is not asked to draw a screen,
-//! so a resize, a pause and a second pane cannot drop or rewrite those bytes.
+//! active pane is what the terminal draws. On attach the scrollback is read
+//! with `capture-pane` before live output is shown. A `%pause` is answered
+//! the same way: the rows tmux held back are captured, and only then is the
+//! pane continued.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 
 use super::parse::{Item, Notice, Parser};
@@ -57,6 +59,35 @@ struct Pane {
     held: Vec<u8>,
 }
 
+/// Whether the scrollback has been asked for yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum History {
+    /// Ask once a pane is known.
+    Needed,
+    /// `capture-pane` is in flight. Live output waits.
+    Waiting,
+    Done,
+}
+
+/// What the next command answer from tmux is for. Answers arrive in the
+/// order the commands were sent, and a notification never arrives inside one.
+#[derive(Debug)]
+enum Reply {
+    /// `refresh-client`, `send-keys`, and the continue after a pause.
+    Discard,
+    /// Scrollback at attach.
+    History,
+    /// Rows tmux did not send while the pane was paused.
+    Held { pane: u32 },
+}
+
+#[derive(Debug)]
+struct OpenReply {
+    number: u64,
+    reply: Reply,
+    lines: Vec<Vec<u8>>,
+}
+
 /// The control client of one tab.
 #[derive(Debug)]
 pub struct Session {
@@ -73,6 +104,13 @@ pub struct Session {
     panes: BTreeMap<u32, Pane>,
     /// Keys typed before a pane id was known.
     input_hold: Vec<u8>,
+    history: History,
+    /// Command answers not started yet, oldest first.
+    replies: VecDeque<Reply>,
+    open: Option<OpenReply>,
+    /// `%output` that arrived while a capture was in flight. It is already
+    /// in the snapshot, so it is not drawn again.
+    staged: Vec<u8>,
 }
 
 impl Session {
@@ -90,15 +128,21 @@ impl Session {
             window: None,
             panes: BTreeMap::new(),
             input_hold: Vec::new(),
+            history: History::Needed,
+            replies: VecDeque::new(),
+            open: None,
+            staged: Vec::new(),
         }
     }
 
     /// Already in control mode, for a stream that is only the protocol.
-    /// Does not queue a size command on the first read.
+    /// Does not queue a size command on the first read, and does not ask
+    /// for scrollback: the stream is the whole session.
     pub fn live(cols: u16, rows: u16) -> Self {
         let mut session = Self::new(cols, rows);
         session.latched = true;
         session.sized = true;
+        session.history = History::Done;
         session
     }
 
@@ -143,7 +187,7 @@ impl Session {
             self.buffer_input(data);
             return Some(Vec::new());
         };
-        Some(send_keys(pane, data))
+        Some(self.send_keys(pane, data))
     }
 
     /// The window changed size. Remembered either way; sent only once tmux
@@ -209,7 +253,14 @@ impl Session {
                     view.extend(line);
                     view.push(b'\n');
                 }
-                Item::BlockLine { .. } => {}
+                Item::BlockLine { number, line } => self.reply_line(number, line),
+                Item::Notice(Notice::Begin(guard)) => self.begin_reply(guard.number),
+                Item::Notice(Notice::End(guard) | Notice::Error(guard)) => {
+                    if let Some((drawn, more)) = self.finish_reply(guard.number) {
+                        view.extend(drawn);
+                        commands.extend(more);
+                    }
+                }
                 Item::Notice(notice) => self.notice(notice, &mut view, &mut commands),
             }
         }
@@ -229,6 +280,13 @@ impl Session {
             Notice::Output { pane, bytes } | Notice::ExtendedOutput { pane, bytes, .. } => {
                 // Keys typed before any pane was known go out with the first one.
                 let first = self.active.is_none();
+                // The first look at a pane asks for its scrollback before any
+                // of its live output is drawn, so the history is not missing
+                // and is not drawn twice.
+                if self.history == History::Needed {
+                    self.history = History::Waiting;
+                    commands.extend(self.capture_line(pane, Reply::History));
+                }
                 view.extend(self.pane_bytes(pane, &bytes));
                 if first {
                     commands.extend(self.take_input());
@@ -249,7 +307,9 @@ impl Session {
                 }
             }
             Notice::Pause { pane } => {
-                let _ = writeln!(commands, "refresh-client -A '%{pane}:continue'");
+                // The rows tmux stopped sending are still in its history.
+                // Continue only after that capture has been drawn.
+                commands.extend(self.capture_line(pane, Reply::Held { pane }));
             }
             Notice::Exit { .. } => {
                 self.latched = false;
@@ -262,6 +322,10 @@ impl Session {
         self.ensure(pane);
         if self.active.is_none() {
             self.active = Some(pane);
+        }
+        if self.holding_output() && self.active == Some(pane) {
+            self.staged.extend_from_slice(bytes);
+            return Vec::new();
         }
         if self.active == Some(pane) {
             return bytes.to_vec();
@@ -281,6 +345,10 @@ impl Session {
             return;
         }
         self.active = Some(pane);
+        if self.history == History::Needed {
+            self.history = History::Waiting;
+            commands.extend(self.capture_line(pane, Reply::History));
+        }
         if let Some(pane) = self.panes.get_mut(&pane) {
             view.extend(std::mem::take(&mut pane.held));
         }
@@ -329,22 +397,109 @@ impl Session {
         if data.is_empty() {
             Vec::new()
         } else {
-            send_keys(pane, &data)
+            self.send_keys(pane, &data)
         }
     }
 
-    fn size_command(&self) -> Vec<u8> {
+    fn size_command(&mut self) -> Vec<u8> {
+        self.replies.push_back(Reply::Discard);
         format!("refresh-client -C {}x{}\n", self.cols, self.rows).into_bytes()
+    }
+
+    /// `capture-pane` from the start of tmux's history, escapes included.
+    /// One command, so one answer.
+    fn capture_line(&mut self, pane: u32, reply: Reply) -> Vec<u8> {
+        self.replies.push_back(reply);
+        format!("capture-pane -e -p -t %{pane} -S -\n").into_bytes()
+    }
+
+    fn holding_output(&self) -> bool {
+        self.history == History::Waiting
+            || self.replies.iter().any(|reply| reply.holds())
+            || self.open.as_ref().is_some_and(|open| open.reply.holds())
+    }
+
+    fn begin_reply(&mut self, number: u64) {
+        let reply = self.replies.pop_front().unwrap_or(Reply::Discard);
+        self.open = Some(OpenReply {
+            number,
+            reply,
+            lines: Vec::new(),
+        });
+    }
+
+    fn reply_line(&mut self, number: u64, line: Vec<u8>) {
+        if let Some(open) = self.open.as_mut()
+            && open.number == number
+        {
+            open.lines.push(line);
+        }
+    }
+
+    /// The bytes to draw and the commands to send, when this answer is the
+    /// one that was open.
+    fn finish_reply(&mut self, number: u64) -> Option<(Vec<u8>, Vec<u8>)> {
+        let open = self.open.take()?;
+        if open.number != number {
+            self.open = Some(open);
+            return None;
+        }
+        match open.reply {
+            Reply::Discard => None,
+            Reply::History => {
+                self.history = History::Done;
+                // What arrived as %output while tmux was copying the pane is
+                // in that copy. Drawing it as well would show it twice.
+                self.staged.clear();
+                Some((join_capture(&open.lines), Vec::new()))
+            }
+            Reply::Held { pane } => {
+                self.staged.clear();
+                let mut drawn = Vec::new();
+                if !open.lines.is_empty() {
+                    // The terminal already has the rows from before the
+                    // pause. The capture is the whole history, so start
+                    // again from it rather than appending a second copy.
+                    drawn.extend_from_slice(b"\x1bc");
+                    drawn.extend(join_capture(&open.lines));
+                }
+                self.replies.push_back(Reply::Discard);
+                let command = format!("refresh-client -A '%{pane}:continue'\n").into_bytes();
+                Some((drawn, command))
+            }
+        }
+    }
+
+    fn send_keys(&mut self, pane: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for chunk in data.chunks(KEY_CHUNK) {
+            self.replies.push_back(Reply::Discard);
+            let _ = write!(&mut out, "send-keys -t %{pane} -H");
+            for byte in chunk {
+                let _ = write!(&mut out, " {byte:02x}");
+            }
+            out.push(b'\n');
+        }
+        out
     }
 }
 
-fn send_keys(pane: u32, data: &[u8]) -> Vec<u8> {
+impl Reply {
+    fn holds(&self) -> bool {
+        matches!(self, Self::History | Self::Held { .. })
+    }
+}
+
+/// Lines of a `capture-pane` answer, with the newlines tmux put between them.
+fn join_capture(lines: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
-    for chunk in data.chunks(KEY_CHUNK) {
-        let _ = write!(&mut out, "send-keys -t %{pane} -H");
-        for byte in chunk {
-            let _ = write!(&mut out, " {byte:02x}");
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            out.push(b'\n');
         }
+        out.extend_from_slice(line);
+    }
+    if !lines.is_empty() {
         out.push(b'\n');
     }
     out
@@ -461,8 +616,17 @@ mod tests {
         assert_eq!(session.push_input(b"ls\n"), None);
         let started = session.push_output(&line(0, b"ls\r\n"));
         assert!(session.latched());
-        assert_eq!(started.view, b"ls\r\n");
-        assert!(started.commands.starts_with(b"refresh-client -C 80x24\n"));
+        // The live bytes wait: the scrollback capture comes first.
+        assert!(started.view.is_empty());
+        let commands = String::from_utf8(started.commands).unwrap();
+        assert!(
+            commands.starts_with("refresh-client -C 80x24\n"),
+            "{commands}"
+        );
+        assert!(
+            commands.contains("capture-pane -e -p -t %0 -S -\n"),
+            "{commands}"
+        );
     }
 
     #[test]
@@ -476,9 +640,43 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_pane_is_continued() {
-        let commands = Session::live(80, 24).push_output(b"%pause %2\n").commands;
-        assert_eq!(commands, b"refresh-client -A '%2:continue'\n");
+    fn attach_replays_scrollback_before_anything_live() {
+        let mut session = Session::new(80, 24);
+        assert_eq!(session.push_output(b"boot\n").view, b"boot\n");
+        let started = session.push_output(&line(0, b"live\r\n"));
+        assert!(started.view.is_empty(), "live output waits for the history");
+        // The size command was sent first, so its empty answer comes first.
+        assert!(
+            session
+                .push_output(b"%begin 1 0 1\n%end 1 0 1\n")
+                .view
+                .is_empty()
+        );
+        let history = session.push_output(b"%begin 2 1 1\nold row\nstill there\n%end 2 1 1\n");
+        let text = String::from_utf8(history.view).unwrap();
+        assert!(text.starts_with("old row\nstill there\n"), "{text}");
+        assert!(!text.contains("live"), "{text}");
+        assert_eq!(session.push_output(&line(0, b"next\r\n")).view, b"next\r\n");
+    }
+
+    #[test]
+    fn a_pause_fetches_held_rows_before_continuing() {
+        let mut session = Session::live(80, 24);
+        assert_eq!(
+            session.push_output(&line(3, b"shown\r\n")).view,
+            b"shown\r\n"
+        );
+        let paused = session.push_output(b"%pause %3\n");
+        let asked = String::from_utf8(paused.commands).unwrap();
+        assert!(asked.contains("capture-pane -e -p -t %3 -S -\n"), "{asked}");
+        assert!(!asked.contains("continue"), "{asked}");
+        let caught = session.push_output(b"%begin 9 4 1\nheld one\nheld two\n%end 9 4 1\n");
+        let text = String::from_utf8(caught.view).unwrap();
+        assert!(text.contains("held one\nheld two\n"), "{text}");
+        assert_eq!(
+            String::from_utf8(caught.commands).unwrap(),
+            "refresh-client -A '%3:continue'\n"
+        );
     }
 
     #[test]
