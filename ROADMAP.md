@@ -141,7 +141,8 @@ PostgreSQL Flexible Server 18 (`tethra-pg`, Canada Central, Standard_B2s), App
 Service (`tethra-accounts` on `tethra-api-plan`, B3, East US), Azure Cache for
 Redis (`tethra-redis`, Standard C0, East US), Azure Web PubSub (`tethra-pubsub`,
 Standard S1, East US), and Key Vault (`tethra-kv`) are live. No Tethra schema
-exists in PostgreSQL yet, the accounts API runs a placeholder container, Redis
+exists in PostgreSQL yet, the App Service runs the deployed update service
+(the accounts API is not built), Redis
 and Web PubSub are unused, and Key Vault holds only server-side secrets for the
 sync server. See `docs/AZURE.md` for the full inventory and credit rules.
 
