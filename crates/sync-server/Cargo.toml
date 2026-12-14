@@ -12,15 +12,21 @@ path = "src/main.rs"
 
 [dependencies]
 argon2 = { workspace = true }
+async-stream = "0.3"
+async-trait = { workspace = true }
 axum = "0.8"
 base64 = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.28"
+futures-core = "0.3"
+hmac = "0.12"
 inquire = "0.7"
 rand = { workspace = true }
 ratatui = "0.29"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 ssh-client-core = { package = "core", path = "../core" }
 subtle = "2"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "signal", "sync", "time", "process", "io-util"] }
@@ -28,6 +34,10 @@ toml = "0.8"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
+http-body-util = "0.1"
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

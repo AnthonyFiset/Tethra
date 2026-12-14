@@ -18,6 +18,9 @@ use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
+use uuid::Uuid;
+
+use crate::alerts::Alerts;
 use crate::config::Config;
 use crate::device_auth;
 use crate::updates;
@@ -83,16 +86,17 @@ impl MetricsSnapshot {
 }
 
 #[derive(Clone)]
-struct AppState {
-    backend: Arc<FileBackend>,
-    token: Option<String>,
-    metrics: Arc<Metrics>,
-    data_dir: PathBuf,
+pub(crate) struct AppState {
+    pub(crate) backend: Arc<FileBackend>,
+    pub(crate) token: Option<String>,
+    pub(crate) metrics: Arc<Metrics>,
+    pub(crate) data_dir: PathBuf,
     /// Base URL clients use to reach this server, for rewriting asset links.
-    client_url: Option<String>,
-    allow_enroll: bool,
-    sessions: Arc<device_auth::SessionStore>,
-    rate_limit: Arc<device_auth::AuthRateLimiter>,
+    pub(crate) client_url: Option<String>,
+    pub(crate) allow_enroll: bool,
+    pub(crate) sessions: Arc<device_auth::SessionStore>,
+    pub(crate) rate_limit: Arc<device_auth::AuthRateLimiter>,
+    pub(crate) alerts: Arc<Alerts>,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +145,15 @@ struct AuthResponse {
 }
 
 pub fn build_router(config: &Config, metrics: Arc<Metrics>) -> Result<Router, String> {
+    let alerts = Arc::new(Alerts::from_env(&config.data_dir));
+    build_router_with(config, metrics, alerts)
+}
+
+pub(crate) fn build_router_with(
+    config: &Config,
+    metrics: Arc<Metrics>,
+    alerts: Arc<Alerts>,
+) -> Result<Router, String> {
     let backend = Arc::new(FileBackend::new(&config.data_dir));
     let token = if config.token.is_empty() {
         None
@@ -156,6 +169,7 @@ pub fn build_router(config: &Config, metrics: Arc<Metrics>) -> Result<Router, St
         allow_enroll: config.allow_enroll,
         sessions: Arc::new(device_auth::SessionStore::default()),
         rate_limit: Arc::new(device_auth::AuthRateLimiter::default()),
+        alerts,
     };
     Ok(Router::new()
         .route("/healthz", get(healthz))
@@ -164,6 +178,23 @@ pub fn build_router(config: &Config, metrics: Arc<Metrics>) -> Result<Router, St
         .route("/v1/auth", axum::routing::post(device_auth_login))
         .route("/v1/items", get(pull_items).post(push_items))
         .route("/v1/header", get(get_header).put(put_header))
+        .route(
+            "/v1/devices",
+            get(crate::alerts::list_devices).post(crate::alerts::register_device),
+        )
+        .route(
+            "/v1/devices/{device_id}",
+            axum::routing::delete(crate::alerts::revoke_device),
+        )
+        .route(
+            "/v1/alerts",
+            axum::routing::post(crate::alerts::publish_alert),
+        )
+        .route(
+            "/v1/alerts/token",
+            axum::routing::post(crate::alerts::mint_token),
+        )
+        .route("/v1/alerts/stream", get(crate::alerts::alert_stream))
         // Unauthenticated: payloads are minisign-verified by the client, and
         // requiring the sync token here would block updates whenever a device
         // is misconfigured — exactly when it most needs to update.
@@ -272,6 +303,18 @@ fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
     Err(StatusCode::UNAUTHORIZED)
 }
 
+pub(crate) fn require_alert_auth(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+    // The open-server bypass in `authorize` is for a fresh sync box. Alerts
+    // need a real bearer: a device-auth session or the legacy shared token.
+    let Some(presented) = bearer_raw(headers) else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    if state.sessions.valid(&presented) || legacy_token_ok(state, headers) {
+        return Ok(());
+    }
+    Err(StatusCode::UNAUTHORIZED)
+}
+
 fn bearer_raw(headers: &HeaderMap) -> Option<String> {
     let header = headers.get(axum::http::header::AUTHORIZATION)?;
     let value = header.to_str().ok()?;
@@ -340,6 +383,7 @@ async fn enroll(
     let record = device_auth::DeviceAuthRecord {
         verifier,
         created_at_unix: device_auth::unix_now(),
+        vault_id: Some(Uuid::new_v4()),
     };
     device_auth::save_record(&state.data_dir, &record)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

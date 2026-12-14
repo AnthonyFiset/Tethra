@@ -15,6 +15,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 const VERIFIER_FILE: &str = "device-auth.json";
 const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -26,6 +27,10 @@ pub struct DeviceAuthRecord {
     /// PHC-encoded argon2id hash of the 32-byte auth_key.
     pub verifier: String,
     pub created_at_unix: u64,
+    /// Stable id for this vault's alert group. Absent on records written
+    /// before alerts existed; the alert routes fill it in on first use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_id: Option<Uuid>,
 }
 
 #[derive(Debug, Default)]
@@ -101,7 +106,7 @@ pub fn save_record(data_dir: &Path, record: &DeviceAuthRecord) -> Result<(), Str
     write_private(&path, &bytes).map_err(|e| format!("write device-auth: {e}"))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -195,6 +200,7 @@ mod tests {
         let record = DeviceAuthRecord {
             verifier: hash_auth_key(&[7u8; 32]).unwrap(),
             created_at_unix: 1,
+            vault_id: None,
         };
         save_record(dir.path(), &record).unwrap();
         let loaded = load_record(dir.path()).unwrap().unwrap();
@@ -225,6 +231,7 @@ mod empty_record_tests {
         let record = DeviceAuthRecord {
             verifier: "x".into(),
             created_at_unix: 1,
+            vault_id: None,
         };
         save_record(&dir, &record).unwrap();
         assert_eq!(load_record(&dir).unwrap().unwrap().verifier, "x");

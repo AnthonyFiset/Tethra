@@ -156,6 +156,15 @@ The Container App is configured with these environment variables (see
 - `TETHRA_SYNC_ALLOW_ENROLL`: `true` for open enrollment (prototype only)
 - `TETHRA_SYNC_TOKEN`: legacy bearer token (optional; device auth is preferred)
 - `TETHRA_SYNC_CLIENT_URL`: the desktop app's URL (for CORS)
+- `TETHRA_SYNC_WEBPUBSUB_CONNECTION`: optional connection string for Web PubSub
+  resource `tethra-pubsub`. Unset on a self-hosted server; alerts then use
+  `GET /v1/alerts/stream` on this process. Do not put the value in `config.toml`
+  or in this repo. Leave `TETHRA_PUBSUB_HUB` unset (the hub name is `alerts`).
+
+One-time hub setup, done by a person, not by this repo: in Web PubSub
+`tethra-pubsub`, create a hub named `alerts` and do not attach an event
+handler. Copy the connection string into the Container App setting named
+above. Deploying a new sync-server image is still a separate manual step.
 
 **Never commit these values to this repo.** They are set in the Container App's
 configuration in Azure Portal.
