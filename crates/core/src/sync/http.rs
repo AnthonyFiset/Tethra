@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -195,6 +196,156 @@ impl HttpBackend {
             Err(other) => Err(other),
         }
     }
+
+    /// Wait until another device has pushed, or until `timeout`.
+    ///
+    /// [`VaultWatch::Unavailable`] means this server has no event stream (or it
+    /// cannot be reached). The caller keeps the periodic pull. A timeout with
+    /// the stream still open is [`VaultWatch::TimedOut`]: reconnect, do not pull.
+    pub async fn wait_for_vault_change(&self, timeout: Duration) -> VaultWatch {
+        #[cfg(feature = "sync-http")]
+        {
+            self.wait_for_vault_change_http(timeout).await
+        }
+        #[cfg(not(feature = "sync-http"))]
+        {
+            let _ = timeout;
+            VaultWatch::Unavailable
+        }
+    }
+
+    #[cfg(feature = "sync-http")]
+    async fn wait_for_vault_change_http(&self, timeout: Duration) -> VaultWatch {
+        match self.read_vault_event(timeout).await {
+            WatchAttempt::Event(event) => VaultWatch::Changed(event),
+            WatchAttempt::TimedOut => VaultWatch::TimedOut,
+            WatchAttempt::Unauthorized if self.auth.lock().await.auth_key.is_some() => {
+                if self.refresh_session().await.is_err() {
+                    return VaultWatch::Unavailable;
+                }
+                match self.read_vault_event(timeout).await {
+                    WatchAttempt::Event(event) => VaultWatch::Changed(event),
+                    WatchAttempt::TimedOut => VaultWatch::TimedOut,
+                    WatchAttempt::Unauthorized | WatchAttempt::Unavailable => {
+                        VaultWatch::Unavailable
+                    }
+                }
+            }
+            WatchAttempt::Unauthorized | WatchAttempt::Unavailable => VaultWatch::Unavailable,
+        }
+    }
+
+    #[cfg(feature = "sync-http")]
+    async fn read_vault_event(&self, timeout: Duration) -> WatchAttempt {
+        use futures_util::StreamExt;
+        use reqwest::Client;
+
+        let Ok(client) = Client::builder().timeout(timeout).build() else {
+            return WatchAttempt::Unavailable;
+        };
+        let url = format!("{}/v1/events", self.base_url);
+        let auth = self.active_auth_header().await;
+        let mut builder = client.get(&url).header("accept", "text/event-stream");
+        if let Some(header) = auth.as_ref() {
+            builder = builder.header("authorization", header.as_str());
+        }
+        let response = match builder.send().await {
+            Ok(response) => response,
+            Err(err) if err.is_timeout() => return WatchAttempt::TimedOut,
+            Err(_) => return WatchAttempt::Unavailable,
+        };
+        let status = response.status();
+        if status.as_u16() == 401 {
+            return WatchAttempt::Unauthorized;
+        }
+        if status.as_u16() == 404 || status.as_u16() == 405 || !status.is_success() {
+            return WatchAttempt::Unavailable;
+        }
+        let mut body = response.bytes_stream();
+        let mut buffer = String::new();
+        loop {
+            match body.next().await {
+                Some(Ok(chunk)) => {
+                    let text = String::from_utf8_lossy(&chunk);
+                    if let Some(event) = push_sse(&mut buffer, &text) {
+                        return WatchAttempt::Event(event);
+                    }
+                }
+                Some(Err(err)) if err.is_timeout() => return WatchAttempt::TimedOut,
+                // The stream opened and then ended (a proxy idle limit, the
+                // server closing it). Reconnect. A missing endpoint never gets
+                // here: that is a 404 before the body.
+                Some(Err(_)) | None => return WatchAttempt::TimedOut,
+            }
+        }
+    }
+}
+
+/// What a waiting device hears from `GET /v1/events`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultWatch {
+    Changed(VaultChanged),
+    /// The stream stayed up and nothing was pushed.
+    TimedOut,
+    /// No stream, or it cannot be reached. Keep the periodic pull.
+    Unavailable,
+}
+
+/// Metadata from a push. Extra fields are refused so a ciphertext row cannot
+/// ride along unnoticed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultChanged {
+    pub cursor: String,
+    pub item_count: u64,
+}
+
+#[cfg(feature = "sync-http")]
+enum WatchAttempt {
+    Event(VaultChanged),
+    TimedOut,
+    Unauthorized,
+    Unavailable,
+}
+
+/// Feed the next chunk of an event stream. Returns the first vault event in it.
+#[cfg(any(test, feature = "sync-http"))]
+fn push_sse(buffer: &mut String, chunk: &str) -> Option<VaultChanged> {
+    buffer.push_str(&chunk.replace("\r\n", "\n"));
+    while let Some(at) = buffer.find("\n\n") {
+        let frame = buffer[..at].to_string();
+        *buffer = buffer[at + 2..].to_string();
+        if let Some(event) = parse_vault_frame(&frame) {
+            return Some(event);
+        }
+    }
+    None
+}
+
+#[cfg(any(test, feature = "sync-http"))]
+fn parse_vault_frame(frame: &str) -> Option<VaultChanged> {
+    let mut event = String::new();
+    let mut data = String::new();
+    for line in frame.lines() {
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("event:") {
+            event = name.trim().to_string();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value.trim_start());
+        }
+    }
+    if !event.is_empty() && event != "vault" {
+        return None;
+    }
+    if data.is_empty() {
+        return None;
+    }
+    serde_json::from_str(&data).ok()
 }
 
 #[derive(serde::Serialize)]
@@ -424,5 +575,76 @@ mod tests {
         let ended = login.await.unwrap();
         assert!(matches!(ended, Err(Error::VaultLocked)), "{ended:?}");
         assert!(!http.has_auth().await);
+    }
+
+    #[test]
+    fn an_event_is_only_the_cursor_and_the_count() {
+        let mut buffer = String::new();
+        let noise = ": ping\n\n";
+        assert!(push_sse(&mut buffer, noise).is_none());
+        let frame =
+            "event: vault\ndata: {\"cursor\":\"3\",\"item_count\":2,\"ciphertext\":\"no\"}\n\n";
+        assert!(
+            push_sse(&mut buffer, frame).is_none(),
+            "extra fields are refused"
+        );
+        buffer.clear();
+        let event = push_sse(
+            &mut buffer,
+            "event: vault\ndata: {\"cursor\":\"3\",\"item_count\":2}\n\n",
+        )
+        .unwrap();
+        assert_eq!(
+            event,
+            VaultChanged {
+                cursor: "3".into(),
+                item_count: 2,
+            }
+        );
+    }
+
+    #[cfg(feature = "sync-http")]
+    #[tokio::test]
+    async fn a_missing_event_stream_falls_back() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let http = HttpBackend::new(url, None);
+        let task =
+            tokio::spawn(async move { http.wait_for_vault_change(Duration::from_secs(2)).await });
+        let (mut sock, _) = server.accept().await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = sock.read(&mut buf).await.unwrap();
+        sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(task.await.unwrap(), VaultWatch::Unavailable);
+    }
+
+    #[cfg(feature = "sync-http")]
+    #[tokio::test]
+    async fn a_vault_event_wakes_the_client() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let http = HttpBackend::new(url, None);
+        let task =
+            tokio::spawn(async move { http.wait_for_vault_change(Duration::from_secs(2)).await });
+        let (mut sock, _) = server.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = sock.read(&mut buf).await.unwrap();
+        let body = "event: vault\ndata: {\"cursor\":\"8\",\"item_count\":1}\n\n";
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(answer.as_bytes()).await.unwrap();
+        assert_eq!(
+            task.await.unwrap(),
+            VaultWatch::Changed(VaultChanged {
+                cursor: "8".into(),
+                item_count: 1,
+            })
+        );
     }
 }

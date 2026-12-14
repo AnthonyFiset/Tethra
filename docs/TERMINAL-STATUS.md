@@ -1,6 +1,8 @@
 # The terminal overhaul: where it stands
 
-**As of 2026-12-13.** Branch `claude/terminal-warp-parity`, with a draft PR into `main`. Not merged, not released.
+**As of 2026-12-14.** v0.6.0 shipped the overhaul this file describes. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on.
+
+**As of 2026-12-13.** Branch `claude/terminal-warp-parity`, with a draft PR into `main`. Not merged, not released. The notes below are the record of that branch at the release.
 Read this before you work on the terminal. The other documents answer other questions:
 
 - What changed for a user: [`CHANGELOG.md`](../CHANGELOG.md), "Unreleased".

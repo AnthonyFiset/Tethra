@@ -28,10 +28,14 @@ struct UiState {
     started: SystemTime,
 }
 
-pub async fn run(config: Config) -> Result<(), String> {
+pub async fn run(
+    config: Config,
+    redis_url: Option<String>,
+    database_url: Option<String>,
+) -> Result<(), String> {
     if !stdio_is_tty() {
         let metrics = Arc::new(Metrics::default());
-        return serve_until_ctrl_c_simple(config, metrics).await;
+        return serve_until_ctrl_c_simple(config, metrics, redis_url, database_url).await;
     }
 
     print_client_block(&config);
@@ -41,8 +45,16 @@ pub async fn run(config: Config) -> Result<(), String> {
 
     let server_config = config.clone();
     let server_metrics = Arc::clone(&metrics);
-    let server_task =
-        tokio::spawn(async move { serve(server_config, server_metrics, shutdown_rx).await });
+    let server_task = tokio::spawn(async move {
+        serve(
+            server_config,
+            server_metrics,
+            redis_url,
+            database_url,
+            shutdown_rx,
+        )
+        .await
+    });
 
     // Give the listener a moment to bind before drawing "listening".
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -53,8 +65,13 @@ pub async fn run(config: Config) -> Result<(), String> {
     result.and(server_result)
 }
 
-async fn serve_until_ctrl_c_simple(config: Config, metrics: Arc<Metrics>) -> Result<(), String> {
-    crate::server::serve_until_ctrl_c(config, metrics).await
+async fn serve_until_ctrl_c_simple(
+    config: Config,
+    metrics: Arc<Metrics>,
+    redis_url: Option<String>,
+    database_url: Option<String>,
+) -> Result<(), String> {
+    crate::server::serve_until_ctrl_c(config, metrics, redis_url, database_url).await
 }
 
 fn stdio_is_tty() -> bool {
