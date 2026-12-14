@@ -5,6 +5,11 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+  # setup-node and rust-cache save and restore the runner cache.
+  actions: write
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
