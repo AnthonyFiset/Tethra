@@ -206,7 +206,13 @@ fn router_from(
         .route("/v1/items", get(pull_items).post(push_items))
         .route("/v1/events", get(vault_events))
         .route("/v1/header", get(get_header).put(put_header))
-        .route("/v1/assist", get(assist_status).post(assist_complete))
+        .merge(
+            Router::new()
+                .route("/v1/assist", get(assist_status).post(assist_complete))
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::assist::MAX_BODY_BYTES,
+                )),
+        )
         // Unauthenticated: payloads are minisign-verified by the client, and
         // requiring the sync token here would block updates whenever a device
         // is misconfigured — exactly when it most needs to update.
@@ -396,16 +402,38 @@ async fn assist_status(
 async fn assist_complete(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<Json<crate::assist::AssistRequest>, axum::extract::rejection::JsonRejection>,
 ) -> axum::response::Response {
     let presented = match authorize_device(&state, &headers).await {
         Ok(presented) => presented,
         Err(status) => return assist_denied(status),
     };
+    // The rejection text can quote the payload. Do not log it or send it back.
+    let Json(request) = match body {
+        Ok(request) => request,
+        Err(_) => {
+            return axum::response::Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(r#"{"error":"bad_request"}"#))
+                .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()));
+        }
+    };
     let Some(runtime) = state.assist.clone() else {
         return crate::assist::unavailable_response();
     };
-    crate::assist::proxy(runtime, crate::assist::device_key(&presented), &body).await
+    let request_bytes = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    crate::assist::proxy(
+        runtime,
+        crate::assist::device_key(&presented),
+        request,
+        request_bytes,
+    )
+    .await
 }
 
 fn bearer_raw(headers: &HeaderMap) -> Option<String> {
