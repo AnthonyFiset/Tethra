@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A release waits for CI.** The tag workflow gave up after 30 minutes. The full check now takes 33 to 39 minutes, so v0.6.0 timed out while CI was still running. A tag waits 75 minutes.
+- **The pager replay on Chrome.** One look in `pager-tmux-zsh` was taken while the pager's page was still on screen. The look now waits until the rows tmux kept have been put back, and then until they have stopped changing for longer than that fill takes. What the look has to show is unchanged.
+
 ## v0.6.0 — 2026-12-13
 
 ### Security

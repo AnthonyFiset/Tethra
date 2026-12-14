@@ -14,9 +14,22 @@
 const input = JSON.parse(arg);
 const scenario = input.scenario;
 // `still` has to outlast the calm after which the terminal fills rows it does
-// not have (missingRows.ts, 300 ms). A shorter rest snaps the picture from
-// before that fill.
-const limits = { ready: 20000, parse: 4000, box: 1500, quiet: 3000, still: 420, flood: 60000, ...(input.options || {}) };
+// not have (missingRows.ts, CALM_MS 300) and the pause before it asks whose
+// screen a pager might still hold (LOOK_MS 100). A named look waits longer
+// (`snapStill`): on the CI Mac, Chrome once settled pager-tmux-zsh for 420 ms
+// while "sheet 1" was still on screen and "line 73" was not, then filled the
+// rows. The look is the same check; it is taken after that fill.
+const limits = {
+  ready: 20000,
+  parse: 4000,
+  box: 1500,
+  quiet: 3000,
+  still: 420,
+  snapStill: 1500,
+  snapQuiet: 8000,
+  flood: 60000,
+  ...(input.options || {}),
+};
 
 const report = {
   name: scenario.name,
@@ -467,7 +480,7 @@ try {
    * is too busy to give the page one. Reports whether the page came to rest
    * within the limit; breaks the replay off when the page was not painted in
    * all that time, because it shows an old picture from here on. */
-  async function quiet(still) {
+  async function quiet(still, budget = limits.quiet) {
     const start = performance.now();
     let last = look();
     let since = performance.now();
@@ -493,10 +506,10 @@ try {
         const state = hooks.state(sessionId);
         const pending = state && state.model && typeof state.model.pending === "number" ? state.model.pending : 0;
         if (pending === 0 && now - since >= still && frames >= 2) return true;
-        if (now - start > limits.quiet) {
+        if (now - start > budget) {
           if (painted >= 2) return false;
           report.starved = true;
-          throw new Error(`the page was not being painted: ${painted} frames in ${limits.quiet} ms`);
+          throw new Error(`the page was not being painted: ${painted} frames in ${budget} ms`);
         }
       }
     } finally {
@@ -665,7 +678,10 @@ try {
     }
 
     if (step.snap) {
-      const settled = await quiet(limits.still);
+      // Ask again for rows tmux kept: the first ask can return before the
+      // calm timer (300 ms) has armed the fill this look has to see.
+      if (step.kept) await hooks.rowsSettled(sessionId);
+      const settled = await quiet(limits.snapStill, limits.snapQuiet);
       report.snaps.push({ ...snapshot(step.snap, index, "snap"), all: hooks.rows(sessionId), settled });
     } else if (index > 0 && index % 5 === 0) {
       // A look in the middle of things, after the same rest as a named one.
