@@ -19,7 +19,6 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -386,39 +385,169 @@ pub(crate) struct DevicePublic {
     revoked: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PublishRequest {
     device_id: Uuid,
-    #[serde(deserialize_with = "nonce_b64")]
     nonce: String,
-    #[serde(deserialize_with = "ciphertext_b64")]
     ciphertext: String,
 }
 
-fn nonce_b64<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    bounded_string::<D, MAX_NONCE_B64>(deserializer)
-}
-
-fn ciphertext_b64<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    bounded_string::<D, MAX_CIPHERTEXT_B64>(deserializer)
-}
-
-fn bounded_string<'de, D, const MAX: usize>(deserializer: D) -> Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = String::deserialize(deserializer)?;
-    if value.len() > MAX {
-        return Err(de::Error::custom("field is too long"));
+/// Read the publish body without a general JSON deserializer.
+///
+/// The only accepted shape is an object of three strings: `device_id`,
+/// `nonce`, and `ciphertext`. Any other key, a nested value, or a string
+/// longer than its cap is rejected while scanning, so the bytes are never
+/// turned into an unbounded `String` by serde.
+fn parse_publish(body: &[u8]) -> Result<PublishRequest, StatusCode> {
+    let mut scan = JsonScan { input: body, i: 0 };
+    scan.skip_ws();
+    if !scan.eat(b'{') {
+        return Err(StatusCode::BAD_REQUEST);
     }
-    Ok(value)
+    let mut device_id = None;
+    let mut nonce = None;
+    let mut ciphertext = None;
+    scan.skip_ws();
+    if !scan.eat(b'}') {
+        loop {
+            scan.skip_ws();
+            let key = scan.string(16).map_err(|_| StatusCode::BAD_REQUEST)?;
+            scan.skip_ws();
+            if !scan.eat(b':') {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            scan.skip_ws();
+            let max = match key.as_str() {
+                "device_id" => 36,
+                "nonce" => MAX_NONCE_B64,
+                "ciphertext" => MAX_CIPHERTEXT_B64,
+                _ => return Err(StatusCode::BAD_REQUEST),
+            };
+            let value = scan.string(max).map_err(|_| StatusCode::BAD_REQUEST)?;
+            match key.as_str() {
+                "device_id" => {
+                    if device_id.is_some() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    device_id = Some(Uuid::parse_str(&value).map_err(|_| StatusCode::BAD_REQUEST)?);
+                }
+                "nonce" => {
+                    if nonce.is_some() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    let raw = B64
+                        .decode(value.as_bytes())
+                        .map_err(|_| StatusCode::BAD_REQUEST)?;
+                    if raw.len() != 24 {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    nonce = Some(value);
+                }
+                "ciphertext" => {
+                    if ciphertext.is_some() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    let raw = B64
+                        .decode(value.as_bytes())
+                        .map_err(|_| StatusCode::BAD_REQUEST)?;
+                    if raw.is_empty() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    if raw.len() + 24 > MAX_BLOB_BYTES {
+                        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                    }
+                    ciphertext = Some(value);
+                }
+                _ => return Err(StatusCode::BAD_REQUEST),
+            }
+            scan.skip_ws();
+            if scan.eat(b',') {
+                continue;
+            }
+            if scan.eat(b'}') {
+                break;
+            }
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    scan.skip_ws();
+    if scan.i != scan.input.len() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(PublishRequest {
+        device_id: device_id.ok_or(StatusCode::BAD_REQUEST)?,
+        nonce: nonce.ok_or(StatusCode::BAD_REQUEST)?,
+        ciphertext: ciphertext.ok_or(StatusCode::BAD_REQUEST)?,
+    })
+}
+
+struct JsonScan<'a> {
+    input: &'a [u8],
+    i: usize,
+}
+
+impl JsonScan<'_> {
+    fn skip_ws(&mut self) {
+        while matches!(self.input.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        if self.input.get(self.i).copied() == Some(byte) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Copy one JSON string, stopping at `max` bytes of decoded text.
+    fn string(&mut self, max: usize) -> Result<String, ()> {
+        if !self.eat(b'"') {
+            return Err(());
+        }
+        let mut out = String::new();
+        loop {
+            let Some(byte) = self.input.get(self.i).copied() else {
+                return Err(());
+            };
+            self.i += 1;
+            let ch = match byte {
+                b'"' => return Ok(out),
+                b'\\' => self.escape()?,
+                0x20..=0x7e => byte as char,
+                _ => return Err(()),
+            };
+            if out.len() + ch.len_utf8() > max {
+                return Err(());
+            }
+            out.push(ch);
+        }
+    }
+
+    fn escape(&mut self) -> Result<char, ()> {
+        let Some(esc) = self.input.get(self.i).copied() else {
+            return Err(());
+        };
+        self.i += 1;
+        Ok(match esc {
+            b'"' | b'\\' | b'/' => esc as char,
+            b'b' => '\u{0008}',
+            b'f' => '\u{000c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let end = self.i.checked_add(4).ok_or(())?;
+                let hex = self.input.get(self.i..end).ok_or(())?;
+                self.i = end;
+                let text = std::str::from_utf8(hex).map_err(|_| ())?;
+                let code = u32::from_str_radix(text, 16).map_err(|_| ())?;
+                char::from_u32(code).ok_or(())?
+            }
+            _ => return Err(()),
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -575,24 +704,10 @@ pub(crate) async fn publish_alert(
     if body.len() > MAX_PUBLISH_BODY {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    // Closed struct: a device id plus two length-capped base64 strings.
-    // Unknown fields are rejected. The body itself is at most 8 KiB.
-    // codeql[rust/unsafe-deserialization]
-    let request: PublishRequest = match serde_json::from_slice(&body) {
+    let request = match parse_publish(&body) {
         Ok(request) => request,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(code) => return code.into_response(),
     };
-    let nonce = match B64.decode(request.nonce.as_bytes()) {
-        Ok(nonce) if nonce.len() == 24 => nonce,
-        _ => return StatusCode::BAD_REQUEST.into_response(),
-    };
-    let ciphertext = match B64.decode(request.ciphertext.as_bytes()) {
-        Ok(ciphertext) if !ciphertext.is_empty() => ciphertext,
-        _ => return StatusCode::BAD_REQUEST.into_response(),
-    };
-    if nonce.len() + ciphertext.len() > MAX_BLOB_BYTES {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
     {
         let book = state.alerts.book.lock().unwrap_or_else(|p| p.into_inner());
         if !book.is_active(request.device_id) {
@@ -862,7 +977,7 @@ mod tests {
         let raw = format!(
             r#"{{"device_id":"11111111-1111-4111-8111-111111111111","nonce":"{nonce}","ciphertext":"{ciphertext}","host_label":"tethra-vm"}}"#
         );
-        assert!(serde_json::from_str::<PublishRequest>(&raw).is_err());
+        assert!(parse_publish(raw.as_bytes()).is_err());
     }
 
     #[test]
