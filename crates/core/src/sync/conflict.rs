@@ -1,32 +1,44 @@
 //! Last-write-wins conflict resolution.
+//!
+//! `version` is a per-device edit counter. A laptop that kept editing while
+//! offline can hold a higher counter than the change made later on another
+//! machine, so the counter is only a tie-break. The later `updated_at` is the
+//! edit that happened last.
+
+use std::cmp::Ordering;
 
 use crate::sync::types::SyncItem;
 use crate::vault::ItemRow;
 
-/// Returns true when `incoming` should replace `local` under PROJECT §8 rules:
-/// higher `version`, then later `updated_at`, then lexicographic `id`.
+/// `Greater` when `incoming` is the later edit.
+fn order_against(
+    incoming: &SyncItem,
+    stored_version: u64,
+    stored_at: chrono::DateTime<chrono::Utc>,
+) -> Ordering {
+    match incoming.updated_at.cmp(&stored_at) {
+        Ordering::Equal => incoming.version.cmp(&stored_version),
+        other => other,
+    }
+}
+
+/// Returns true when `incoming` should replace `local`.
+/// Later `updated_at` wins. A higher `version` wins only when the times match.
 pub fn wins_over(incoming: &SyncItem, local: &ItemRow) -> bool {
     debug_assert_eq!(incoming.id, local.id);
-    if incoming.version != local.version {
-        return incoming.version > local.version;
-    }
-    if incoming.updated_at != local.updated_at {
-        return incoming.updated_at > local.updated_at;
-    }
-    // Equal version + timestamp: keep local on exact equality.
-    false
+    order_against(incoming, local.version, local.updated_at).is_gt()
 }
 
 /// Compare two sync items that share an id.
 pub fn item_wins_over(incoming: &SyncItem, other: &SyncItem) -> bool {
     debug_assert_eq!(incoming.id, other.id);
-    if incoming.version != other.version {
-        return incoming.version > other.version;
-    }
-    if incoming.updated_at != other.updated_at {
-        return incoming.updated_at > other.updated_at;
-    }
-    false
+    order_against(incoming, other.version, other.updated_at).is_gt()
+}
+
+/// True when applying `incoming` would replace a later edit.
+pub fn item_is_older(incoming: &SyncItem, stored: &SyncItem) -> bool {
+    debug_assert_eq!(incoming.id, stored.id);
+    order_against(incoming, stored.version, stored.updated_at).is_lt()
 }
 
 #[cfg(test)]
@@ -65,9 +77,18 @@ mod tests {
     }
 
     #[test]
-    fn higher_version_wins() {
-        assert!(wins_over(&item(3, 0), &row(2, 100)));
-        assert!(!wins_over(&item(2, 100), &row(3, 0)));
+    fn later_edit_wins_over_a_higher_version() {
+        // The offline device counted to 9. The other device edited later, at 2.
+        assert!(wins_over(&item(2, 100), &row(9, 0)));
+        assert!(!wins_over(&item(9, 0), &row(2, 100)));
+    }
+
+    #[test]
+    fn equal_time_higher_version_wins() {
+        let incoming = item(3, 0);
+        let mut local = row(2, 0);
+        local.updated_at = incoming.updated_at;
+        assert!(wins_over(&incoming, &local));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use tokio::fs;
 use uuid::Uuid;
 
 use crate::sync::SyncBackend;
-use crate::sync::conflict::item_wins_over;
+use crate::sync::conflict::{item_is_older, item_wins_over};
 use crate::sync::types::{SyncCursor, SyncItem, SyncedVaultHeader};
 use crate::{Error, Result};
 
@@ -43,14 +43,19 @@ impl Default for Manifest {
     }
 }
 
-#[derive(Debug, Clone)]
 pub struct FileBackend {
     root: PathBuf,
+    /// One writer at a time, so a push either sees the revision it named or
+    /// it is rejected. Readers take it too: a pull must not observe a half-written push.
+    gate: tokio::sync::Mutex<()>,
 }
 
 impl FileBackend {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            gate: tokio::sync::Mutex::new(()),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -113,6 +118,7 @@ impl FileBackend {
 #[async_trait]
 impl SyncBackend for FileBackend {
     async fn pull(&self, since: &SyncCursor) -> Result<(Vec<SyncItem>, SyncCursor)> {
+        let _gate = self.gate.lock().await;
         self.ensure_layout().await?;
         let manifest = self.read_manifest().await?;
         let since_rev = since.parse_revision();
@@ -126,33 +132,48 @@ impl SyncBackend for FileBackend {
         Ok((items, SyncCursor::from_revision(manifest.revision)))
     }
 
-    async fn push(&self, items: &[SyncItem]) -> Result<SyncCursor> {
+    async fn push(&self, observed: Option<&SyncCursor>, items: &[SyncItem]) -> Result<SyncCursor> {
+        let _gate = self.gate.lock().await;
         self.ensure_layout().await?;
+        let manifest = self.read_manifest().await?;
+        // A named revision that has already moved is a stale push. Write nothing.
+        if let Some(observed) = observed
+            && observed.parse_revision() != manifest.revision
+        {
+            return Err(Error::SyncConflict);
+        }
         if items.is_empty() {
-            let manifest = self.read_manifest().await?;
             return Ok(SyncCursor::from_revision(manifest.revision));
         }
 
-        let mut changed = false;
+        // Read first. A stale item rejects the whole push before any write,
+        // when the caller named the revision it read.
+        let mut writes: Vec<&SyncItem> = Vec::new();
         for incoming in items {
             let path = self.item_path(incoming.id);
-            let winner = if path.exists() {
-                let bytes = fs::read(&path).await?;
-                let existing: SyncItem = serde_json::from_slice(&bytes)
-                    .map_err(|e| Error::Other(format!("sync item {}: {e}", incoming.id)))?;
-                if item_wins_over(incoming, &existing) {
-                    Some(incoming)
-                } else {
-                    None
-                }
-            } else {
-                Some(incoming)
-            };
-
-            if let Some(item) = winner {
-                atomic_write_json(&path, item).await?;
-                changed = true;
+            if !path.exists() {
+                writes.push(incoming);
+                continue;
             }
+            let bytes = fs::read(&path).await?;
+            let existing: SyncItem = serde_json::from_slice(&bytes)
+                .map_err(|e| Error::Other(format!("sync item {}: {e}", incoming.id)))?;
+            if item_is_older(incoming, &existing) {
+                if observed.is_some() {
+                    return Err(Error::SyncConflict);
+                }
+                // Old client: leave the newer row, keep going.
+                continue;
+            }
+            if item_wins_over(incoming, &existing) {
+                writes.push(incoming);
+            }
+        }
+
+        let mut changed = false;
+        for item in writes {
+            atomic_write_json(&self.item_path(item.id), item).await?;
+            changed = true;
         }
 
         let mut manifest = self.read_manifest().await?;
@@ -164,6 +185,7 @@ impl SyncBackend for FileBackend {
     }
 
     async fn get_header(&self) -> Result<Option<SyncedVaultHeader>> {
+        let _gate = self.gate.lock().await;
         self.ensure_layout().await?;
         let path = self.root.join(HEADER_NAME);
         if !path.exists() {
@@ -176,6 +198,7 @@ impl SyncBackend for FileBackend {
     }
 
     async fn put_header(&self, header: &SyncedVaultHeader) -> Result<()> {
+        let _gate = self.gate.lock().await;
         self.ensure_layout().await?;
         atomic_write_json(&self.root.join(HEADER_NAME), header).await?;
         let mut manifest = self.read_manifest().await?;
@@ -202,16 +225,17 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::Error;
 
-    fn sample_item(version: u64) -> SyncItem {
+    fn sample_item(version: u64, at: chrono::DateTime<Utc>, ciphertext: &str) -> SyncItem {
         SyncItem {
             id: Uuid::nil(),
             kind: "host".into(),
             version,
-            updated_at: Utc::now(),
+            updated_at: at,
             deleted: false,
             nonce: "AQID".into(),
-            ciphertext: "BAUG".into(),
+            ciphertext: ciphertext.into(),
         }
     }
 
@@ -219,7 +243,13 @@ mod tests {
     async fn push_pull_roundtrip() {
         let dir = tempdir().unwrap();
         let backend = FileBackend::new(dir.path());
-        let cursor = backend.push(&[sample_item(1)]).await.unwrap();
+        let cursor = backend
+            .push(
+                Some(&SyncCursor::from_revision(0)),
+                &[sample_item(1, Utc::now(), "BAUG")],
+            )
+            .await
+            .unwrap();
         assert_eq!(cursor.parse_revision(), 1);
         let (items, next) = backend.pull(&SyncCursor::default()).await.unwrap();
         assert_eq!(items.len(), 1);
@@ -229,12 +259,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn push_keeps_newer_existing_item() {
+    async fn a_stale_push_does_not_replace_a_newer_item() {
         let dir = tempdir().unwrap();
         let backend = FileBackend::new(dir.path());
-        backend.push(&[sample_item(3)]).await.unwrap();
-        backend.push(&[sample_item(2)]).await.unwrap();
+        let now = Utc::now();
+        let cursor = backend
+            .push(
+                Some(&SyncCursor::from_revision(0)),
+                &[sample_item(2, now, "newer")],
+            )
+            .await
+            .unwrap();
+
+        // Higher counter, older timestamp: the offline device.
+        let stale = sample_item(9, now - chrono::Duration::hours(5), "stale");
+        let err = backend.push(Some(&cursor), &[stale]).await.unwrap_err();
+        assert!(matches!(err, Error::SyncConflict));
+
+        // The revision it read is already gone. Also a reject, and still no write.
+        let err = backend
+            .push(
+                Some(&SyncCursor::from_revision(0)),
+                &[sample_item(1, now, "other")],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::SyncConflict));
+
+        let (items, after) = backend.pull(&SyncCursor::default()).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].ciphertext, "newer");
+        assert_eq!(after, cursor);
+    }
+
+    #[tokio::test]
+    async fn an_old_client_cannot_replace_a_newer_item() {
+        let dir = tempdir().unwrap();
+        let backend = FileBackend::new(dir.path());
+        let now = Utc::now();
+        backend
+            .push(
+                Some(&SyncCursor::from_revision(0)),
+                &[sample_item(2, now, "newer")],
+            )
+            .await
+            .unwrap();
+        // No base cursor: the push is accepted, and the newer row stays.
+        let cursor = backend
+            .push(
+                None,
+                &[sample_item(9, now - chrono::Duration::hours(5), "stale")],
+            )
+            .await
+            .unwrap();
         let (items, _) = backend.pull(&SyncCursor::default()).await.unwrap();
-        assert_eq!(items[0].version, 3);
+        assert_eq!(items[0].ciphertext, "newer");
+        assert_eq!(cursor.parse_revision(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_later_edit_replaces_a_higher_version() {
+        let dir = tempdir().unwrap();
+        let backend = FileBackend::new(dir.path());
+        let now = Utc::now();
+        let cursor = backend
+            .push(
+                Some(&SyncCursor::from_revision(0)),
+                &[sample_item(9, now - chrono::Duration::hours(5), "old")],
+            )
+            .await
+            .unwrap();
+        let next = backend
+            .push(Some(&cursor), &[sample_item(2, now, "later")])
+            .await
+            .unwrap();
+        assert!(next.parse_revision() > cursor.parse_revision());
+        let (items, _) = backend.pull(&SyncCursor::default()).await.unwrap();
+        assert_eq!(items[0].ciphertext, "later");
+        assert_eq!(items[0].version, 2);
     }
 }

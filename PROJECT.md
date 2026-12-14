@@ -268,6 +268,10 @@ returns everything changed since a cursor.
 ```
 GET  /v1/items?since=<cursor>   -> { items: [...], cursor: "..." }
 POST /v1/items                  -> { cursor: "..." }
+     body: { "base_cursor": "<revision last pulled>", "items": [...] }
+     409 when that revision is stale, or an item is older than the stored one.
+         The body is not written. Omitting base_cursor is an old client:
+         a newer stored item is kept, and the request still succeeds.
 ```
 
 Row shape (all the server ever sees):
@@ -284,8 +288,12 @@ Row shape (all the server ever sees):
 }
 ```
 
-**Conflict resolution:** last-write-wins on `version`, tie-broken by
-`updated_at`, then by `id` for determinism. Deletes are tombstones retained for
+**Conflict resolution:** last-write-wins on `updated_at` (the later edit),
+tie-broken by `version`, then keep the copy already stored. `version` is a
+per-device counter, so a higher one is not a newer edit. A push names the
+revision it read (`base_cursor`). The server rejects that push, and writes
+nothing, when the revision has moved or any item is older than the stored row.
+The client pulls, merges, and retries. Deletes are tombstones retained for
 30 days, never hard deletes — a hard delete on one device racing a sync on
 another silently resurrects the row.
 

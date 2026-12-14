@@ -34,7 +34,11 @@ use crate::Result;
 #[async_trait]
 pub trait SyncBackend: Send + Sync {
     async fn pull(&self, since: &SyncCursor) -> Result<(Vec<SyncItem>, SyncCursor)>;
-    async fn push(&self, items: &[SyncItem]) -> Result<SyncCursor>;
+    /// `observed` is the revision this push was read from.
+    /// `None` is an old client: a newer stored item is left in place, and the
+    /// push still succeeds. `Some` rejects the whole push when that revision
+    /// has moved or any item is older than the stored one.
+    async fn push(&self, observed: Option<&SyncCursor>, items: &[SyncItem]) -> Result<SyncCursor>;
     async fn get_header(&self) -> Result<Option<SyncedVaultHeader>>;
     async fn put_header(&self, header: &SyncedVaultHeader) -> Result<()>;
 }
@@ -49,7 +53,11 @@ impl SyncBackend for LocalOnly {
         Ok((Vec::new(), since.clone()))
     }
 
-    async fn push(&self, _items: &[SyncItem]) -> Result<SyncCursor> {
+    async fn push(
+        &self,
+        _observed: Option<&SyncCursor>,
+        _items: &[SyncItem],
+    ) -> Result<SyncCursor> {
         Ok(SyncCursor::default())
     }
 

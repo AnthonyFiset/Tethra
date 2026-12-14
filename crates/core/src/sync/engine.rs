@@ -1,4 +1,4 @@
-//! Orchestrates pull → LWW apply → push for a configured backend.
+//! Orchestrates pull, keep the later edit, then push that revision.
 
 use std::sync::Arc;
 
@@ -188,7 +188,10 @@ impl SyncEngine {
         Ok(true)
     }
 
-    /// Pull remote changes, apply LWW, push local non-`local_only` rows.
+    /// Pull remote changes, keep the later edit, push local non-`local_only` rows.
+    ///
+    /// A rejected push is pulled and merged again. The stored rows are unchanged
+    /// until a push names the revision it just read.
     pub async fn sync_now(&self) -> Result<SyncReport> {
         let _run = self.run.lock().await;
         if !self.vault.is_unlocked().await? {
@@ -222,6 +225,22 @@ impl SyncEngine {
         // when this device's vault key differs from the one already published.
         self.publish_header().await?;
 
+        // A stale push is rejected with nothing written. Read the whole vault
+        // again and retry. Four attempts covers a peer pushing between them.
+        const ATTEMPTS: u32 = 4;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match self.reconcile_once().await {
+                Err(Error::SyncConflict) if attempt < ATTEMPTS => {
+                    *self.cursor.lock().await = SyncCursor::default();
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn reconcile_once(&self) -> Result<SyncReport> {
         let since = self.cursor.lock().await.clone();
         let (remote_items, remote_cursor) = self.backend.pull(&since).await?;
         let pulled = remote_items.len() as u32;
@@ -245,7 +264,9 @@ impl SyncEngine {
         let local_rows = self.vault.list_sync_eligible_items().await?;
         let outgoing: Vec<_> = local_rows.iter().map(sync_item_from_row).collect();
         let pushed = outgoing.len() as u32;
-        let push_cursor = self.backend.push(&outgoing).await?;
+        // Name the revision this push was read from. A peer that wrote in
+        // between is a conflict: nothing of this push is stored.
+        let push_cursor = self.backend.push(Some(&remote_cursor), &outgoing).await?;
 
         // Advance to the max of pull/push cursors.
         let next = if push_cursor.parse_revision() > remote_cursor.parse_revision() {
@@ -353,8 +374,9 @@ mod tests {
     use super::*;
     use crate::model::{AuthMaterial, SecretString};
     use crate::ssh::AuthProvider;
-    use crate::sync::FileBackend;
+    use crate::sync::{FileBackend, SyncCursor, SyncItem, SyncedVaultHeader};
     use crate::vault::{CreateHostRequest, VaultRepository};
+    use crate::{Error, Result};
 
     async fn vault_at(path: &std::path::Path) -> Arc<Vault> {
         let paths = Arc::new(FixedAppPaths {
@@ -363,6 +385,23 @@ mod tests {
         });
         let secrets = Arc::new(MemorySecretStore::default());
         Arc::new(Vault::open_with_idle(paths, secrets, Duration::from_secs(3600)).unwrap())
+    }
+
+    fn host_request(label: &str) -> CreateHostRequest {
+        CreateHostRequest {
+            use_default_keys: false,
+            label: label.into(),
+            hostname: "192.0.2.10".into(),
+            port: 22,
+            username: "anthony".into(),
+            password: None,
+            identity_id: None,
+            sync_secret: false,
+            color: None,
+            shell_integration: Default::default(),
+            tunnels: Vec::new(),
+            forward_agent: false,
+        }
     }
 
     #[tokio::test]
@@ -710,5 +749,153 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// A laptop that sat offline can hold a higher `version` than the edit
+    /// made yesterday on another machine. That counter is not a clock: the
+    /// later edit has to survive the stale push.
+    #[tokio::test]
+    async fn stale_device_does_not_overwrite_a_newer_edit() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let created = repo_a.create_host(host_request("original")).await.unwrap();
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        // Device B edited this host many times while it was offline, then sat
+        // for a month. The counter is ahead. The timestamp is not.
+        let (mut record, row) =
+            crate::vault::get_encrypted_json::<crate::vault::HostRecord>(&device_b, created.id)
+                .await
+                .unwrap();
+        record.label = "stale-from-b".into();
+        crate::vault::put_encrypted_json(
+            &device_b,
+            created.id,
+            crate::vault::ItemKind::Host,
+            row.version + 30,
+            false,
+            false,
+            &record,
+        )
+        .await
+        .unwrap();
+        device_b
+            .with_db_mut(|db| {
+                let mut stored = db.get_item(created.id)?.expect("host row");
+                stored.updated_at -= chrono::Duration::days(30);
+                db.upsert_item(&stored)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        repo_a
+            .update_host(created.id, host_request("kept"))
+            .await
+            .unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        engine_b.sync_now().await.unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        let label_a = repo_a.list_hosts().await.unwrap()[0].label.clone();
+        let repo_b = VaultRepository::new(device_b);
+        let label_b = repo_b.list_hosts().await.unwrap()[0].label.clone();
+        assert_eq!(label_a, "kept", "device A lost the newer label");
+        assert_eq!(label_b, "kept", "device B kept its stale label");
+    }
+
+    /// The first push is rejected, as a peer that wrote in between would be.
+    /// The engine pulls again and the host still lands.
+    #[tokio::test]
+    async fn sync_retries_after_a_rejected_push() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let device = vault_at(&root.path().join("a")).await;
+        device
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo = VaultRepository::new(Arc::clone(&device));
+        repo.create_host(host_request("kept")).await.unwrap();
+
+        let backend = Arc::new(RejectFirstPush {
+            inner: FileBackend::new(&sync_dir),
+            reject: std::sync::atomic::AtomicBool::new(true),
+            pushes: std::sync::atomic::AtomicU32::new(0),
+        });
+        let engine = SyncEngine::new(Arc::clone(&device), Arc::clone(&backend) as _, "file");
+        engine.sync_now().await.unwrap();
+        assert_eq!(backend.pushes.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (items, _) = FileBackend::new(&sync_dir)
+            .pull(&SyncCursor::default())
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        let again = engine.sync_now().await.unwrap();
+        assert_eq!(again.pushed, 1);
+        assert_eq!(backend.pushes.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    struct RejectFirstPush {
+        inner: FileBackend,
+        reject: std::sync::atomic::AtomicBool,
+        pushes: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::sync::SyncBackend for RejectFirstPush {
+        async fn pull(&self, since: &SyncCursor) -> Result<(Vec<SyncItem>, SyncCursor)> {
+            self.inner.pull(since).await
+        }
+
+        async fn push(
+            &self,
+            observed: Option<&SyncCursor>,
+            items: &[SyncItem],
+        ) -> Result<SyncCursor> {
+            self.pushes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.reject.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::SyncConflict);
+            }
+            self.inner.push(observed, items).await
+        }
+
+        async fn get_header(&self) -> Result<Option<SyncedVaultHeader>> {
+            self.inner.get_header().await
+        }
+
+        async fn put_header(&self, header: &SyncedVaultHeader) -> Result<()> {
+            self.inner.put_header(header).await
+        }
     }
 }
