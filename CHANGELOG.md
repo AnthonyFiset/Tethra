@@ -9,6 +9,7 @@
 ### Updates
 
 - **Updater endpoint:** a release build can try an update service before GitHub Releases. `release.yml` passes the repository variable `TETHRA_UPDATES_ENDPOINT` into the compile. It is empty by default. With it unset, the app lists only GitHub's `latest.json`, the same list v0.6.0 uses. An https value is tried first and GitHub stays second. Minisign checking is unchanged.
+- **Update service:** `tethra-update-service` caches the public GitHub Release `latest.json` and serves those bytes unchanged, signatures and download URLs included. `/download/<platform>` redirects to that release's asset. `/healthz` answers while the process is up. It listens on `PORT` (or `WEBSITES_PORT`) for the `tethra-accounts` App Service. Logs are anonymous counts of platform and version. CI builds the container image and does not push it. Installs of v0.6.0 keep polling GitHub Releases directly.
 
 ### Sync
 

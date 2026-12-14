@@ -76,6 +76,7 @@ jobs:
       - run: scripts/ci-check.sh --step mark-parity
       - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step test-sync-server
+      - run: scripts/ci-check.sh --step test-updates
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step dev-profile
       - run: scripts/ci-check.sh --step test-shells
@@ -172,6 +173,9 @@ jobs:
 
       - name: Test the sync server
         run: cargo test -p tethra-sync-server --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the update service
+        run: cargo test -p tethra-update-service --target x86_64-pc-windows-msvc --locked
 
       - name: Test the terminal engine stub
         run: cargo test -p terminal-metal --target x86_64-pc-windows-msvc --locked
@@ -273,8 +277,20 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # The registry pull has failed once with a TLS handshake timeout before
+      # any test ran. Retry the pull; a later failure is still a real failure.
       - name: Start OpenSSH server
-        run: docker compose -f crates/core/tests/docker-compose.yml up -d
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if docker compose -f crates/core/tests/docker-compose.yml up -d; then
+              exit 0
+            fi
+            echo "OpenSSH image pull failed (attempt ${attempt} of 3)"
+            docker compose -f crates/core/tests/docker-compose.yml down -v || true
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Wait for SSH
         run: |

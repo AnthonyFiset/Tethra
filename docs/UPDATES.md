@@ -60,6 +60,28 @@ Every platform key needs a non-empty signature length. Download macOS `.dmg`
 **through a browser** when checking Gatekeeper (“damaged” often means quarantine
 + missing ad-hoc signature; `curl` alone won’t reproduce quarantine).
 
+## Update service
+
+`tethra-update-service` (`crates/update-service`) is the process meant for the
+`tethra-accounts` App Service. It fetches the GitHub `latest.json` above, caches
+it, and serves those bytes at `/latest.json` and at
+`/updates/<target>/<arch>/<current-version>`. Signatures and asset URLs are not
+rewritten. `/download/<platform>` (a manifest key such as `darwin-aarch64` or
+`windows-x86_64-nsis`) redirects to the asset URL in that file, and only when
+the URL is https on `github.com` or `githubusercontent.com`. `/healthz` is the
+process check.
+
+It listens on `PORT`, then `WEBSITES_PORT`, then 8080. A missing or unusable
+manifest is **503**, not a 200 with an error page. The desktop updater tries
+the next endpoint after a non-2xx response or a connection error, and it does
+not after a 200 whose body is not JSON. A cached copy is served for
+15 minutes after its 60 second TTL if GitHub cannot be reached again; after
+that the service returns 503 so the client uses GitHub. v0.6.0 installs never
+call this host. They keep the GitHub endpoint that was compiled into them.
+
+CI (`.github/workflows/update-service-image.yml`) builds the image and does not
+push it. Nothing in this repo deploys it.
+
 ## Sync server (vault only)
 
 `tethra-sync-server` still syncs vault ciphertext. Its optional `fetch-updates`
