@@ -261,7 +261,8 @@ When the connection string is unset, the same endpoint returns:
 {
   "transport": "sse",
   "stream": "/v1/alerts/stream",
-  "expires_in": 900
+  "expires_in": 900,
+  "group": "v-<vault_id>"
 }
 ```
 

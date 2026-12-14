@@ -394,6 +394,7 @@ pub(crate) enum TokenResponse {
     Sse {
         stream: &'static str,
         expires_in: u64,
+        group: String,
     },
 }
 
@@ -481,6 +482,7 @@ pub(crate) async fn mint_token(
         Transport::Sse => TokenResponse::Sse {
             stream: "/v1/alerts/stream",
             expires_in: 900,
+            group,
         },
         Transport::Broken => {
             tracing::warn!("web pubsub token mint failed");
