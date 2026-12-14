@@ -667,6 +667,15 @@ export function onTerminalEvent(
   });
 }
 
+/** A local shell that started with no hook. The tab stays a plain terminal. */
+export function onPlainShell(
+  handler: (sessionId: string, shell: string) => void,
+): Promise<UnlistenFn> {
+  return listen<{ sessionId: string; shell: string }>("terminal-plain-shell", (event) => {
+    handler(event.payload.sessionId, event.payload.shell);
+  });
+}
+
 /**
  * Drop accidental xterm onData (dialog click-through / focus DA+OSC replies)
  * at the IPC boundary. Intentional inserts must pass `{ force: true }`.

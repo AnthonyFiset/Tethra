@@ -143,6 +143,19 @@ _tethra_files() {{
 {pwsh_start}TETHRA_EOF_START
   }} || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
 }}
+# A shell with no hook still starts. The mark is not shown; the app reads it
+# as "blocks are not available here" and leaves the tab a plain terminal.
+_tethra_plain() {{
+  _name=${{1##*/}}
+  _name=$(printf '%s' "$_name" | tr '[:upper:]' '[:lower:]')
+  _name=${{_name%.exe}}
+  _name=$(printf '%s' "$_name" | tr -cd 'a-z0-9')
+  [ -n "$_name" ] || _name=other
+  _name=$(printf '%.16s' "$_name")
+  printf '\033]133;U;sh=%s\007' "$_name"
+  shift
+  exec "$@"
+}}
 case "${{_shell##*/}}" in
   zsh)
     _tethra_files
@@ -176,9 +189,9 @@ case "${{_shell##*/}}" in
     export TETHRA_PWSH_HOOK TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
     exec "$_shell" -NoProfile -NoExit -Command ". '$_td/bootstrap.ps1'"
     ;;
-  csh|tcsh) exec "$_shell" -l ;;
-  sh|dash|ash|ksh|ksh93|mksh|fish|nu|xonsh) exec "$_shell" -l -i ;;
-  *) exec "$_shell" ;;
+  csh|tcsh) _tethra_plain "$_shell" "$_shell" -l ;;
+  sh|dash|ash|ksh|ksh93|mksh|fish|nu|xonsh) _tethra_plain "$_shell" "$_shell" -l -i ;;
+  *) _tethra_plain "$_shell" "$_shell" ;;
 esac
 "#,
         start_dir = GO_TO_START_DIR,
@@ -916,11 +929,12 @@ mod tests {
             "    exec \"$_shell\" -l -i\n    ;;\n  bash)\n",
             "    exec \"$_shell\" --rcfile \"$_td/bashrc\" -i\n    ;;\n",
             "    exec \"$_shell\" -NoProfile -NoExit -Command \". '$_td/bootstrap.ps1'\"\n    ;;\n",
-            "  csh|tcsh) exec \"$_shell\" -l ;;\n",
-            "  *) exec \"$_shell\" ;;\n",
+            "  csh|tcsh) _tethra_plain \"$_shell\" \"$_shell\" -l ;;\n",
+            "  *) _tethra_plain \"$_shell\" \"$_shell\" ;;\n",
         ] {
             assert_eq!(script.matches(line).count(), 1, "{line}");
         }
+        assert!(script.contains("printf '\\033]133;U;sh=%s\\007'"));
         assert!(ssh_persistent_wrapper_script("tethra-test1").contains(&script));
         assert!(ssh_bash_wrapper_command().contains("command -v bash"));
         assert!(ssh_zsh_wrapper_command().contains("command -v zsh"));

@@ -112,6 +112,51 @@ fn ps_single_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// The shell named by a program path, if the app has a hook for it.
+///
+/// `program` may be a full path. The check is the file name, without `.exe`,
+/// so `pwsh` and `powershell` are not mistaken for `sh`.
+pub fn hook_for_program(program: &str) -> Option<HookShell> {
+    let name = program_file_name(program);
+    if name.contains("pwsh") || name.contains("powershell") {
+        Some(HookShell::PowerShell)
+    } else if name.contains("zsh") {
+        Some(HookShell::Zsh)
+    } else if name.contains("bash") {
+        Some(HookShell::Bash)
+    } else {
+        None
+    }
+}
+
+/// A short name for a shell that has no hook, for the hint the tab shows.
+/// `None` when [`hook_for_program`] finds one: that shell gets command blocks.
+pub fn plain_shell_name(program: &str) -> Option<&'static str> {
+    if hook_for_program(program).is_some() {
+        return None;
+    }
+    Some(match program_file_name(program).as_str() {
+        "cmd" => "cmd",
+        "fish" => "fish",
+        "sh" | "dash" | "ash" => "sh",
+        "ksh" | "ksh93" | "mksh" => "ksh",
+        "csh" | "tcsh" => "csh",
+        "nu" => "nu",
+        "xonsh" => "xonsh",
+        _ => "other",
+    })
+}
+
+/// File name of `program`, lower case, without a trailing `.exe`.
+fn program_file_name(program: &str) -> String {
+    let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let file = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file);
+    file.to_ascii_lowercase()
+}
+
 /// Each start-up file behind the hook it loads. The other shells' files are
 /// here too: a shell that takes the place of this one keeps a hook.
 const START_UP_FILES: [(&str, &str); 6] = [
@@ -268,6 +313,29 @@ mod tests {
             .split_once("$PROFILE.AllUsersAllHosts")
             .expect("profiles");
         assert!(before.contains("Remove-Item Env:TETHRA_MARK_KEY"));
+    }
+
+    #[test]
+    fn a_shell_with_no_hook_is_named_and_one_with_a_hook_is_not() {
+        assert_eq!(
+            super::hook_for_program(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            Some(HookShell::PowerShell)
+        );
+        assert_eq!(
+            super::hook_for_program("/usr/bin/pwsh"),
+            Some(HookShell::PowerShell)
+        );
+        assert_eq!(super::hook_for_program("/bin/zsh"), Some(HookShell::Zsh));
+        assert_eq!(super::hook_for_program("/bin/bash"), Some(HookShell::Bash));
+        assert_eq!(super::plain_shell_name("pwsh.exe"), None);
+        assert_eq!(
+            super::plain_shell_name(r"C:\Windows\System32\cmd.exe"),
+            Some("cmd")
+        );
+        assert_eq!(super::plain_shell_name("/usr/bin/fish"), Some("fish"));
+        assert_eq!(super::plain_shell_name("/bin/dash"), Some("sh"));
+        assert_eq!(super::plain_shell_name("/usr/local/bin/nu"), Some("nu"));
+        assert_eq!(super::plain_shell_name("/opt/bin/elvish"), Some("other"));
     }
 
     /// A real pwsh or Windows PowerShell, when one is installed. The profile

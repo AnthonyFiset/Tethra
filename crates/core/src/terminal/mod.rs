@@ -25,4 +25,6 @@ pub use shell_integration::{
 pub use shell_marks::{
     CommandLine, Integration, MAX_MARK_BODY, Segment, ShellMark, ShellMarkParser, segment,
 };
-pub use shell_startup::{HookShell, LocalShellPlan, local_shell_plan};
+pub use shell_startup::{
+    HookShell, LocalShellPlan, hook_for_program, local_shell_plan, plain_shell_name,
+};
