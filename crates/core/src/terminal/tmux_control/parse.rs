@@ -455,8 +455,8 @@ mod tests {
         Parser::new()
             .push(bytes)
             .into_iter()
-            .filter_map(|item| match item {
-                Item::Notice(notice) => Some(notice),
+            .map(|item| match item {
+                Item::Notice(notice) => notice,
                 other => panic!("not a notice: {other:?}"),
             })
             .collect()
