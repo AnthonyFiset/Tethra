@@ -10,6 +10,7 @@ mod config;
 mod device_auth;
 mod device_store;
 mod mirror;
+mod notify;
 mod rate_limit;
 mod redis_client;
 mod server;

@@ -48,10 +48,12 @@ alert and another device receiving it; full multi-device fan-out comes later.
 
 ### (c) Live sync notifications after push via Redis pub/sub
 
-After a successful `sync push`, publish a Redis pub/sub message so other
-connected devices can pull the new vault items immediately, rather than
-waiting for the next periodic sync. This is a natural follow-on to task (a).
-The message is metadata-only (cursor, item count), never vault plaintext.
+**Done in code.** After a push, the sync server publishes a metadata-only
+vault-changed event (cursor and item count) on Redis pub/sub when
+`TETHRA_SYNC_REDIS_URL` is set, and on an in-process broadcast when it is not.
+`GET /v1/events` is a device-authenticated server-sent event stream. The
+desktop app pulls as soon as it hears one, and keeps the 5-minute poll when
+the stream is missing. Vault plaintext is not in the event.
 
 ### (d) tmux control mode for persistent and project tabs
 

@@ -168,6 +168,14 @@ The Container App is configured with these environment variables (see
   not start if the variable is set and Postgres cannot be reached. Store the
   URL in Key Vault, same as Redis.
 
+`GET /v1/events` is a device-authenticated server-sent event stream. After a
+push, a connected device is told the new cursor and the item count (never
+vault plaintext) and pulls immediately. With Redis configured, every replica
+hears it. Without Redis, only devices on that one process do. The desktop app
+keeps its 5-minute poll when the stream is missing. Container Apps may close a
+long response; the app reconnects when that happens. No new environment
+variable.
+
 **Never commit these values to this repo.** They are set in the Container App's
 configuration in Azure Portal.
 
