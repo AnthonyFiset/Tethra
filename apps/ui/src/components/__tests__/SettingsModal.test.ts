@@ -149,6 +149,7 @@ test("the rows Settings shows, by address", async () => {
     "terminal.confirmPaste",
     "terminal.clipboard",
     "terminal.blocks",
+    "terminal.tmuxControl",
     ...WITH_CODE.filter(([cap]) => TERMINAL_CAPS[cap]).map(([, row]) => row),
   ]);
   assert.deepEqual(await rowsOf("shell"), ["shell.default", "shell.login"]);
