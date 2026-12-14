@@ -865,6 +865,12 @@ function TerminalSection({ chrome }: { chrome: ChromeStyle }): React.JSX.Element
           apply();
         }}
       />
+      <FlagRow
+        row="terminal.tmuxControl"
+        title="Draw tmux panes in Tethra"
+        detail="Experimental, and off until it has been reviewed. On, new project and host tabs use tmux control mode and Tethra draws each pane. Off, tmux draws the screen, which is what tabs do today. Tabs already open stay as they are."
+        pref="tmuxControl"
+      />
       {TERMINAL_CAPS.blockSpacing && (
         <ChoiceRow
           row="terminal.blockSpacing"

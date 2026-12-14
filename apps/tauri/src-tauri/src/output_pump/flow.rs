@@ -299,7 +299,7 @@ mod tests {
                 windows: Arc::clone(&windows),
                 events: sender,
             };
-            tokio::spawn(forward(session, output, None, None, app));
+            tokio::spawn(forward(session, output, None, None, app, None));
             Self {
                 session,
                 remote,

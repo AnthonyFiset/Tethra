@@ -36,6 +36,7 @@ function unicode11(): IUnicodeVersionProvider {
 
 interface Widths {
   setMultiplexed(on: boolean): void;
+  setDrawnByUs(on: boolean): void;
   /** Gives another terminal the widths of tmux. */
   lend(to: Terminal): void;
   opened(): void;
@@ -85,10 +86,13 @@ export function installUnicode(ctx: FeatureContext): void {
   terminal.unicode.register(ofTmux(canWiden));
 
   let multiplexed = false;
+  // Control mode draws the pane's bytes, so the cursor moves as the program
+  // counted, not as tmux's screen did.
+  let drawnByUs = false;
   const choose = (): void => {
     // The app keeps tmux on the normal screen. The other multiplexer a project
     // may run in takes the alternate one, and counts code points.
-    const drawnByTmux = multiplexed && terminal.buffer.active.type === "normal";
+    const drawnByTmux = multiplexed && !drawnByUs && terminal.buffer.active.type === "normal";
     const clusters = drawnByTmux || ctx.pref("unicodeWidths") === "clusters";
     const version = clusters ? TMUX : TABLE;
     if (terminal.unicode.activeVersion !== version) terminal.unicode.activeVersion = version;
@@ -98,6 +102,10 @@ export function installUnicode(ctx: FeatureContext): void {
   const own: Widths = {
     setMultiplexed: (on) => {
       multiplexed = on;
+      choose();
+    },
+    setDrawnByUs: (on) => {
+      drawnByUs = on;
       choose();
     },
     lend: (to) => {
@@ -122,6 +130,11 @@ export function installUnicode(ctx: FeatureContext): void {
 /** Say whether the app started a session inside a multiplexer. */
 export function setMultiplexedWidths(sessionId: string, multiplexed: boolean): void {
   sessions.get(sessionId)?.setMultiplexed(multiplexed);
+}
+
+/** This session draws the pane itself, so widths are not tmux's screen. */
+export function setDrawnByUs(sessionId: string, on: boolean): void {
+  sessions.get(sessionId)?.setDrawnByUs(on);
 }
 
 /** Has `to` count cells as tmux does. Its rows can then be the session's. */

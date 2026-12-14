@@ -418,8 +418,10 @@ impl Clock {
 
 /// The command that attaches to a tmux session and leaves it as it is. `-u`:
 /// the app's terminal is UTF-8 whatever locale the host has.
-fn attach_command(name: &str, former: Option<MuxClient>) -> String {
-    let script = format!("{PATH_PRELUDE}exec tmux -u -L tethra attach-session -t '={name}'\n");
+fn attach_command(name: &str, former: Option<MuxClient>, control: bool) -> String {
+    let client = if control { "-u -CC" } else { "-u" };
+    let script =
+        format!("{PATH_PRELUDE}exec tmux {client} -L tethra attach-session -t '={name}'\n");
     in_tmux(name, former, &script)
 }
 
@@ -442,16 +444,18 @@ enum Opens<'a> {
         prompt_row: bool,
         start_dir: Option<&'a str>,
         former: Option<MuxClient>,
+        /// `tmux -CC`: this process draws the pane. Off, tmux draws the screen.
+        control: bool,
     },
-    /// A tmux session that is there, as it is.
-    Session(&'a str, Option<MuxClient>),
+    /// A tmux session that is there, as it is. The flag is the same `control`.
+    Session(&'a str, Option<MuxClient>, bool),
 }
 
 impl<'a> Opens<'a> {
     fn mux_session(self) -> Option<&'a str> {
         match self {
             Self::Shell { mux_session, .. } => mux_session,
-            Self::Session(name, _) => Some(name),
+            Self::Session(name, _, _) => Some(name),
         }
     }
 }
@@ -562,6 +566,28 @@ impl SessionManager {
             prompt_row,
             start_dir: start_dir.filter(|dir| is_start_dir(dir)),
             former: None,
+            control: false,
+        };
+        let open = self.open_unlocked(host_id, size, opens);
+        self.links.vault.unless_set(open).await
+    }
+
+    /// [`open_pty_spaced`](Self::open_pty_spaced) with `tmux -CC`. The app draws
+    /// the pane. The shell, the server and the settings are the same.
+    pub async fn open_pty_control(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: Option<&str>,
+        prompt_row: bool,
+        start_dir: Option<&str>,
+    ) -> Result<PtyOpenResult> {
+        let opens = Opens::Shell {
+            mux_session,
+            prompt_row,
+            start_dir: start_dir.filter(|dir| is_start_dir(dir)),
+            former: None,
+            control: true,
         };
         let open = self.open_unlocked(host_id, size, opens);
         self.links.vault.unless_set(open).await
@@ -577,11 +603,38 @@ impl SessionManager {
         prompt_row: bool,
         former: Option<MuxClient>,
     ) -> Result<PtyOpenResult> {
+        self.open_again(host_id, size, mux_session, prompt_row, former, false)
+            .await
+    }
+
+    /// [`open_pty_again`](Self::open_pty_again) with `tmux -CC`.
+    pub async fn open_pty_again_control(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: &str,
+        prompt_row: bool,
+        former: Option<MuxClient>,
+    ) -> Result<PtyOpenResult> {
+        self.open_again(host_id, size, mux_session, prompt_row, former, true)
+            .await
+    }
+
+    async fn open_again(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: &str,
+        prompt_row: bool,
+        former: Option<MuxClient>,
+        control: bool,
+    ) -> Result<PtyOpenResult> {
         let opens = Opens::Shell {
             mux_session: Some(mux_session),
             prompt_row,
             start_dir: None,
             former,
+            control,
         };
         let open = self.open_unlocked(host_id, size, opens);
         self.links.vault.unless_set(open).await
@@ -599,7 +652,31 @@ impl SessionManager {
         mux_session: &str,
         former: Option<MuxClient>,
     ) -> Result<PtyOpenResult> {
-        let open = self.open_unlocked(host_id, size, Opens::Session(mux_session, former));
+        self.attach_in(host_id, size, mux_session, former, false)
+            .await
+    }
+
+    /// [`attach_pty`](Self::attach_pty) with `tmux -CC`.
+    pub async fn attach_pty_control(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: &str,
+        former: Option<MuxClient>,
+    ) -> Result<PtyOpenResult> {
+        self.attach_in(host_id, size, mux_session, former, true)
+            .await
+    }
+
+    async fn attach_in(
+        &self,
+        host_id: Uuid,
+        size: PtySize,
+        mux_session: &str,
+        former: Option<MuxClient>,
+        control: bool,
+    ) -> Result<PtyOpenResult> {
+        let open = self.open_unlocked(host_id, size, Opens::Session(mux_session, former, control));
         self.links.vault.unless_set(open).await
     }
 
@@ -727,8 +804,8 @@ impl SessionManager {
 
         let mut secret = None;
         match opens {
-            Opens::Session(name, former) => {
-                let cmd = attach_command(name, former);
+            Opens::Session(name, former, control) => {
+                let cmd = attach_command(name, former, control);
                 channel.exec(true, cmd.as_str()).await?;
             }
             Opens::Shell {
@@ -736,10 +813,14 @@ impl SessionManager {
                 prompt_row,
                 start_dir,
                 former,
+                control,
             } if integrate => {
                 let wrapper = match mux_session {
                     Some(name) => {
-                        let script = crate::terminal::ssh_persistent_wrapper_script(name);
+                        let mut script = crate::terminal::ssh_persistent_wrapper_script(name);
+                        if control {
+                            script = crate::terminal::tmux_control::with_control_client(&script);
+                        }
                         in_tmux(name, former, &with_start_dir(&script, start_dir))
                     }
                     None => {
@@ -756,9 +837,13 @@ impl SessionManager {
                 mux_session: Some(name),
                 start_dir,
                 former,
+                control,
                 ..
             } => {
-                let script = crate::terminal::ssh_persistent_plain_script(name);
+                let mut script = crate::terminal::ssh_persistent_plain_script(name);
+                if control {
+                    script = crate::terminal::tmux_control::with_control_client(&script);
+                }
                 let cmd = in_tmux(name, former, &with_start_dir(&script, start_dir));
                 channel.exec(true, cmd.as_str()).await?;
             }

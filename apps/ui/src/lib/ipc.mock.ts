@@ -1233,7 +1233,7 @@ export function openTerminal(
   _cols: number,
   _rows: number,
   _muxSession?: string,
-  _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig; tmuxControl?: boolean },
 ): Promise<OpenTerminalResultDto> {
   const sessionId = uid("term");
   hostSessions.add(sessionId);
@@ -1319,7 +1319,7 @@ export function openLocalTerminal(
   _cols: number,
   _rows: number,
   _cwd?: string,
-  _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  _opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig; tmuxControl?: boolean },
 ): Promise<string> {
   const sessionId = uid("local");
   // The app has to know the session before its first output arrives.

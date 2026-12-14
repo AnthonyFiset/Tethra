@@ -1,6 +1,8 @@
 # The terminal overhaul: where it stands
 
-**As of 2026-12-14.** v0.6.0 shipped the overhaul this file describes. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on. The eight tmux display faults are still those listed under task (d) in `NEXT.md`. A reader and a pane model for `tmux -CC` live in `crates/core/src/terminal/tmux_control`. They are not used by a tab yet, so the client that draws the screen is unchanged. The tests of the pane model replay the eight faults on the bytes a control client would hand the terminal: nothing is dropped when a lot is printed, when the window changes size, when a region below the first row scrolls, when a line of wide or Indic characters wraps, when `clear` and a command share a line, when a command's end follows a flood, or when a program takes the screen and gives it back.
+**As of 2026-12-14.** v0.6.0 shipped the overhaul this file describes. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on. The eight tmux display faults are still those listed under task (d) in `NEXT.md`. `tmux -CC` is in `crates/core/src/terminal/tmux_control` and is **off** unless Settings → Terminal → "Draw tmux panes in Tethra" is on. Off, host and project tabs attach with the client that draws the screen, unchanged. On, new tabs of those kinds attach with control mode: the output pump turns `%output` into the pane's bytes before the terminal and the native engine see them, keys go back as `send-keys -H`, and a resize is `refresh-client -C`. The hole filler is not asked, and columns are counted as in a session without tmux, which is what closes the wrong columns for Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer.
+
+What that does not do yet, on purpose, until it is reviewed: it does not replay tmux's history when a tab comes back (the screen fills from output after the attach), and a pause is continued immediately rather than by fetching the rows tmux held back. The eight faults, replayed as the bytes a control client hands the terminal, are covered by `terminal::tmux_control::session` and `apps/ui/src/terminal/__tests__/controlMode.test.ts`.
 
 **As of 2026-12-13.** Branch `claude/terminal-warp-parity`, with a draft PR into `main`. Not merged, not released. The notes below are the record of that branch at the release.
 Read this before you work on the terminal. The other documents answer other questions:
@@ -111,7 +113,7 @@ Those that come from tmux are under task (d) in `NEXT.md`. Besides them:
 - A folder listing over SFTP that never ends grows in memory until its tab is closed. Recursive downloads have limits.
 - Clear while a program prints very fast (a line every 2 to 10 ms) can leave one row made of two lines, 3 to 5 times in 60.
 - bash 3.2 on a Mac: a command of two lines becomes two entries.
-- Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer stand in wrong columns in tabs that run in tmux.
+- Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer stand in wrong columns in tabs that run in tmux. With "Draw tmux panes in Tethra" on, those tabs use the same columns as a session without tmux. The setting is off, so the client that draws the screen still has this.
 - `997;1n` was typed once into a new host tab, as if the answer about light and dark had come too late. Not seen again.
 - The prompt box says tmux on a host that has none (`shell_integration.rs`).
 - Six protections have no test of their own.

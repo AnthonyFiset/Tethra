@@ -1,4 +1,5 @@
 import type { AgentSpecDto } from "../lib/ipc";
+import { withControlClient } from "../terminal/controlMode";
 import { shellSingleQuote, shellWord } from "../terminal/pure/ptyText";
 import {
   TETHRA_TMUX_ATTACH,
@@ -151,6 +152,8 @@ export function projectLaunchScript(options: {
   muxAvailable?: boolean;
   /** When true, PTY already started in `path` — skip cd. */
   cwdAlreadySet?: boolean;
+  /** `tmux -CC`: Tethra draws the pane. Off, tmux draws the screen. */
+  control?: boolean;
   /**
    * Absolute path to a `0600` file (local or remote) that exports the agent's
    * keys. Read, then unlinked. In tmux only the agent gets the keys: not the
@@ -242,7 +245,7 @@ export function projectLaunchScript(options: {
     : [];
 
   // ASCII only, for the same reason as in `typedPath`: the messages too.
-  return typedLines([
+  const script = typedLines([
     ...takeKeys,
     ...pathBootstrap,
     ...ensureRemote,
@@ -279,6 +282,7 @@ export function projectLaunchScript(options: {
     `fi`,
     RESET_AFTER_TUI,
   ]);
+  return options.control ? withControlClient(script) : script;
 }
 
 /**

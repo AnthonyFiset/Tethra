@@ -502,7 +502,7 @@ export function openTerminal(
   cols: number,
   rows: number,
   muxSession?: string,
-  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig; tmuxControl?: boolean },
   /** The folder of the host that its shell starts in, if there is one. */
   cwd?: string,
 ): Promise<OpenTerminalResultDto> {
@@ -515,6 +515,7 @@ export function openTerminal(
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
     promptRow: getPromptRow(),
+    tmuxControl: opts?.tmuxControl ?? false,
   });
 }
 
@@ -548,7 +549,7 @@ export function openLocalTerminal(
   cols: number,
   rows: number,
   cwd?: string,
-  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig },
+  opts?: { nativeEngine?: boolean; nativeConfig?: NativeTerminalConfig; tmuxControl?: boolean },
 ): Promise<string> {
   return invoke<string>("open_local_terminal", {
     cols,
@@ -559,6 +560,7 @@ export function openLocalTerminal(
     promptRow: getPromptRow(),
     nativeEngine: opts?.nativeEngine ?? false,
     nativeConfig: opts?.nativeConfig ?? null,
+    tmuxControl: opts?.tmuxControl ?? false,
   });
 }
 
@@ -1173,6 +1175,8 @@ export function muxPaneState(sessionId: string): Promise<PaneStateDto> {
 export interface KeptSessionOpts {
   nativeEngine?: boolean;
   nativeConfig?: NativeTerminalConfig;
+  /** `tmux -CC` for this attach. Off, tmux draws the screen. */
+  tmuxControl?: boolean;
   /**
    * For a terminal that has nothing yet: how many of the lines that the host
    * keeps above the screen come first in its output, as text and colours.
@@ -1207,6 +1211,7 @@ export function reopenTerminal(
     sessionId: sessionId ?? null,
     historyRows: opts?.historyRows ?? 0,
     former: opts?.former ?? null,
+    tmuxControl: opts?.tmuxControl ?? false,
   });
 }
 
@@ -1282,6 +1287,7 @@ export function attachTerminal(
     sessionId: sessionId ?? null,
     historyRows: opts?.historyRows ?? 0,
     former: opts?.former ?? null,
+    tmuxControl: opts?.tmuxControl ?? false,
   });
 }
 

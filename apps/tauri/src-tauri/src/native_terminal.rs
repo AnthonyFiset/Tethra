@@ -611,8 +611,13 @@ impl QueueWriter {
         while let Some(msg) = self.next().await {
             match msg {
                 PtyMsg::Data(data) => {
+                    // Control mode turns keys into send-keys. A session that
+                    // is not one gets the bytes back unchanged. The queue
+                    // counted the keys, not the command they became.
+                    let waiting_for = data.len();
+                    let data = crate::tmux_cc::encode_input(self.session_id, data);
                     let written = self.write(&data).await;
-                    self.waiting.fetch_sub(data.len(), Ordering::Relaxed);
+                    self.waiting.fetch_sub(waiting_for, Ordering::Relaxed);
                     let lost = written.is_err();
                     self.keep(written);
                     if lost {
@@ -621,6 +626,12 @@ impl QueueWriter {
                 }
                 PtyMsg::Resize { cols, rows } => {
                     let told = self.hand_over(&PtyWork::Resize { cols, rows }).await;
+                    if let Some(line) = crate::tmux_cc::resize_command(self.session_id, cols, rows)
+                    {
+                        // The line is already a tmux command. `write` would
+                        // encode it again.
+                        let _ = self.hand_over(&PtyWork::Write(line)).await;
+                    }
                     if self.queue.is_closed() {
                         continue;
                     }
