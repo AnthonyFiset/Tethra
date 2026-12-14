@@ -156,6 +156,11 @@ The Container App is configured with these environment variables (see
 - `TETHRA_SYNC_ALLOW_ENROLL`: `true` for open enrollment (prototype only)
 - `TETHRA_SYNC_TOKEN`: legacy bearer token (optional; device auth is preferred)
 - `TETHRA_SYNC_CLIENT_URL`: the desktop app's URL (for CORS)
+- `TETHRA_SYNC_REDIS_URL` (optional): Redis for device sessions and the sign-in
+  rate limit. Use `rediss://` and port 6380 for Azure Cache for Redis, with the
+  access key percent-encoded. Leave it unset to keep both in memory. Store the
+  value in Key Vault (`tethra-kv`) and reference it from the Container App.
+  The server will not start if the variable is set and Redis cannot be reached.
 
 **Never commit these values to this repo.** They are set in the Container App's
 configuration in Azure Portal.
@@ -164,8 +169,10 @@ configuration in Azure Portal.
 
 The sync server's `/data` directory is an **Azure Files** mount
 (`tethrastorage` storage account, `tethra-sync-data` file share, 100 GiB quota).
-Data survives container restarts and re-deployments. Device-auth sessions and
-vault items are stored here as JSON files.
+Data survives container restarts and re-deployments. The device verifier
+(`device-auth.json`) and vault ciphertext are stored here as JSON files.
+Device sessions and the sign-in rate limit stay in memory unless
+`TETHRA_SYNC_REDIS_URL` is set; they are not written to the share.
 
 ## Future automation
 

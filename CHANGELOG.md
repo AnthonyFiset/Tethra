@@ -6,6 +6,10 @@
 
 - **Blocks on the native Metal engine, design only:** [`docs/METAL-BLOCKS.md`](docs/METAL-BLOCKS.md) is the plan for headers, the sticky header, the prompt box and input methods on the Metal engine. Nothing is implemented. Auto still uses xterm.js while blocks are on, which is the decision of 2026-12-08.
 
+### Sync
+
+- The sync server can keep device sessions and the sign-in rate limit in Redis (`TETHRA_SYNC_REDIS_URL`, including `rediss://` on port 6380). With the variable unset or blank, both stay in memory and the server behaves as before. A configured Redis that cannot be reached stops the process instead of silently falling back. Session keys are a hash of the bearer, so a copy of Redis is not a list of usable tokens. Vault plaintext is not stored there.
+
 ## v0.6.0 — 2026-12-13
 
 ### Security

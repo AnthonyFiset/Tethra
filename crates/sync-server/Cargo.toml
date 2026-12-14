@@ -12,14 +12,18 @@ path = "src/main.rs"
 
 [dependencies]
 argon2 = { workspace = true }
+async-trait = { workspace = true }
 axum = "0.8"
 base64 = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.28"
 inquire = "0.7"
+hex = { workspace = true }
 rand = { workspace = true }
 ratatui = "0.29"
+redis = { version = "1.8.5", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"] }
 serde = { workspace = true }
+sha2 = { workspace = true }
 serde_json = { workspace = true }
 ssh-client-core = { package = "core", path = "../core" }
 subtle = "2"
@@ -30,4 +34,6 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+http-body-util = "0.1"
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

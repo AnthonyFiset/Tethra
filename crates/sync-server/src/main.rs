@@ -9,9 +9,13 @@
 mod config;
 mod device_auth;
 mod mirror;
+mod rate_limit;
+mod redis_client;
 mod server;
 mod service;
+mod sessions;
 mod setup;
+mod stores;
 mod tui;
 mod updates;
 
@@ -29,7 +33,9 @@ use server::Metrics;
     about = "Host Tethra vault sync over HTTP (Tailscale-friendly)",
     long_about = "First run opens a setup wizard, saves ~/.config/tethra-sync/config.toml, \
 optionally installs a systemd user unit, then shows a live status screen.\n\n\
-Use `serve` under systemd (no TUI). Flags override the config file when set."
+Use `serve` under systemd (no TUI). Flags override the config file when set.\n\n\
+Set TETHRA_SYNC_REDIS_URL (rediss://…:6380 for Azure Cache for Redis) to keep \
+sessions and sign-in rate limits in Redis. Leave it unset to keep both in memory."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -89,13 +95,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(Commands::Setup) => {
             init_tracing_interactive();
             let config = setup::run_wizard()?;
-            tui::run(apply_cli(config, &cli)).await?;
+            tui::run(apply_cli(config, &cli), optional_redis_url()).await?;
         }
         Some(Commands::Serve) => {
             init_tracing_headless();
             let config = resolve_config(&cli, true)?;
             let metrics = Arc::new(Metrics::default());
-            server::serve_until_ctrl_c(config, metrics).await?;
+            server::serve_until_ctrl_c(config, metrics, optional_redis_url()).await?;
         }
         Some(Commands::InstallService) => {
             init_tracing_interactive();
@@ -149,7 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "token is empty; run `tethra-sync-server setup` or pass --allow-enroll".into(),
                 );
             }
-            tui::run(config).await?;
+            tui::run(config, optional_redis_url()).await?;
         }
     }
 
@@ -167,6 +173,16 @@ fn resolve_config(cli: &Cli, require_legacy_token: bool) -> Result<Config, Strin
         );
     }
     Ok(config)
+}
+
+/// Redis for sessions and rate limits. Blank counts as unset so a container
+/// with an empty variable keeps today's in-memory behavior. The value is not
+/// a clap argument: a flag would show up in the process list.
+fn optional_redis_url() -> Option<String> {
+    std::env::var("TETHRA_SYNC_REDIS_URL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn apply_cli(base: Config, cli: &Cli) -> Config {
