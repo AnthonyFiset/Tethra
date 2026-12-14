@@ -1758,6 +1758,8 @@ pub fn run() {
             assist::delete_api_key,
             assist::assist_propose,
             assist::assist_ask,
+            assist::assist_builtin_status,
+            assist::assist_builtin_ask,
             assist::assist_explain,
             preview_ssh_config,
             import_ssh_config,

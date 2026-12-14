@@ -147,6 +147,8 @@ const KEYS = {
   terminalOpacity: "tethra.terminal.opacity",
   defaultShell: "tethra.shell.default",
   loginShell: "tethra.shell.login",
+  assistOwnProvider: "tethra.assist.ownProvider",
+  assistProxyNoticeSeen: "tethra.assist.proxyNotice",
 } as const;
 
 export const DEFAULTS = {
@@ -218,6 +220,10 @@ export const DEFAULTS = {
   terminalOpacity: 100,
   defaultShell: "",
   loginShell: true,
+  /** Advanced: a saved key replaces Tethra (built-in). */
+  assistOwnProvider: false,
+  /** The one-time notice that built-in Assist is not end-to-end encrypted. */
+  assistProxyNoticeSeen: false,
 };
 
 export const IDLE_LOCK_OPTIONS: Array<{ secs: number; label: string }> = [
@@ -538,6 +544,8 @@ export const PREFS = {
     readDecimals: 0,
   }),
   clearTerminalsOnLock: flag(KEYS.clearTerminalsOnLock, DEFAULTS.clearTerminalsOnLock),
+  assistOwnProvider: flag(KEYS.assistOwnProvider, DEFAULTS.assistOwnProvider),
+  assistProxyNoticeSeen: flag(KEYS.assistProxyNoticeSeen, DEFAULTS.assistProxyNoticeSeen),
 } as const;
 
 export type PrefName = keyof typeof PREFS;

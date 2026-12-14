@@ -97,6 +97,7 @@ struct AppState {
     rate_limit: Arc<dyn crate::rate_limit::AuthRateLimiter>,
     devices: Arc<dyn crate::device_store::DeviceAuthStore>,
     changes: Arc<VaultHub>,
+    assist: Option<Arc<crate::assist::AssistRuntime>>,
 }
 
 #[derive(Deserialize)]
@@ -153,7 +154,21 @@ pub async fn build_router(
     let stores = RuntimeStores::open(redis_url).await?;
     let devices = crate::device_store::open(database_url, &config.data_dir).await?;
     let changes = Arc::new(VaultHub::open(redis_url).await?);
-    Ok(router_from(config, metrics, stores, devices, changes))
+    let assist = match crate::assist::AssistSettings::from_env() {
+        Some(settings) => {
+            tracing::info!(model = %settings.model, "assist upstream configured");
+            Some(Arc::new(
+                crate::assist::AssistRuntime::open(settings, redis_url).await?,
+            ))
+        }
+        None => {
+            tracing::info!("assist upstream not configured");
+            None
+        }
+    };
+    Ok(router_from(
+        config, metrics, stores, devices, changes, assist,
+    ))
 }
 
 fn router_from(
@@ -162,6 +177,7 @@ fn router_from(
     stores: RuntimeStores,
     devices: Arc<dyn crate::device_store::DeviceAuthStore>,
     changes: Arc<VaultHub>,
+    assist: Option<Arc<crate::assist::AssistRuntime>>,
 ) -> Router {
     let backend = Arc::new(FileBackend::new(&config.data_dir));
     let token = if config.token.is_empty() {
@@ -180,6 +196,7 @@ fn router_from(
         rate_limit: stores.rate_limit,
         devices,
         changes,
+        assist,
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -189,6 +206,7 @@ fn router_from(
         .route("/v1/items", get(pull_items).post(push_items))
         .route("/v1/events", get(vault_events))
         .route("/v1/header", get(get_header).put(put_header))
+        .route("/v1/assist", get(assist_status).post(assist_complete))
         // Unauthenticated: payloads are minisign-verified by the client, and
         // requiring the sync token here would block updates whenever a device
         // is misconfigured — exactly when it most needs to update.
@@ -320,6 +338,74 @@ fn legacy_presented(state: &AppState, presented: &str) -> bool {
     }
     // Also accept the raw token string.
     device_auth::ct_eq(presented.as_bytes(), expected.as_bytes())
+}
+
+/// Assist never uses the open-server path. A caller needs a live session or
+/// the legacy shared secret.
+async fn authorize_device(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
+    let Some(presented) = bearer_raw(headers) else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    match state.sessions.valid(&presented).await {
+        Ok(true) => return Ok(presented),
+        Ok(false) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "session check failed");
+            if legacy_presented(state, &presented) {
+                return Ok(presented);
+            }
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    if legacy_presented(state, &presented) {
+        return Ok(presented);
+    }
+    Err(StatusCode::UNAUTHORIZED)
+}
+
+fn assist_denied(status: StatusCode) -> axum::response::Response {
+    let body = match status {
+        StatusCode::UNAUTHORIZED => r#"{"error":"unauthorized"}"#,
+        StatusCode::SERVICE_UNAVAILABLE => r#"{"error":"unavailable"}"#,
+        _ => r#"{"error":"denied"}"#,
+    };
+    axum::response::Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body))
+        .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()))
+}
+
+async fn assist_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if let Err(status) = authorize_device(&state, &headers).await {
+        return assist_denied(status);
+    }
+    match state.assist {
+        Some(_) => axum::response::Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(crate::assist::available_body()))
+            .unwrap_or_else(|_| crate::assist::unavailable_response()),
+        None => crate::assist::unavailable_response(),
+    }
+}
+
+async fn assist_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let presented = match authorize_device(&state, &headers).await {
+        Ok(presented) => presented,
+        Err(status) => return assist_denied(status),
+    };
+    let Some(runtime) = state.assist.clone() else {
+        return crate::assist::unavailable_response();
+    };
+    crate::assist::proxy(runtime, crate::assist::device_key(&presented), &body).await
 }
 
 fn bearer_raw(headers: &HeaderMap) -> Option<String> {
@@ -585,6 +671,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt as SubscriberExt;
 
     #[test]
     fn metrics_snapshot_labels() {
@@ -627,6 +714,7 @@ mod tests {
                 config.data_dir.clone(),
             )),
             Arc::new(VaultHub::memory()),
+            None,
         )
     }
 
@@ -784,6 +872,7 @@ mod tests {
                 config.data_dir.clone(),
             )),
             Arc::new(VaultHub::memory()),
+            None,
         );
         let (status, _) = call(
             &app,
@@ -866,6 +955,326 @@ mod tests {
         assert!(got.contains("event: vault"), "{got}");
         assert!(got.contains("\"item_count\":1"), "{got}");
         assert!(!got.contains("CIPHERTEXT-NOT-FOR-THE-BUS"), "{got}");
+    }
+
+    fn router_with_assist(
+        config: &Config,
+        assist: Option<Arc<crate::assist::AssistRuntime>>,
+    ) -> Router {
+        router_from(
+            config,
+            Arc::new(Metrics::default()),
+            RuntimeStores::memory(),
+            Arc::new(crate::device_store::FileDeviceAuthStore::new(
+                config.data_dir.clone(),
+            )),
+            Arc::new(VaultHub::memory()),
+            assist,
+        )
+    }
+
+    async fn session_token(app: &Router) -> String {
+        let (status, _) = call(app, post_json("/v1/enroll", &auth_key_body(), None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, body) = call(
+            app,
+            post_json("/v1/auth", &auth_key_body(), Some("203.0.113.40")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        parsed["token"].as_str().unwrap().to_string()
+    }
+
+    fn authed(
+        uri: &str,
+        method: &str,
+        token: &str,
+        body: Option<&[u8]>,
+    ) -> axum::http::Request<axum::body::Body> {
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        if let Some(body) = body {
+            builder = builder.header("content-type", "application/json");
+            builder.body(axum::body::Body::from(body.to_vec())).unwrap()
+        } else {
+            builder.body(axum::body::Body::empty()).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn assist_requires_a_device_even_when_the_server_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "", false));
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/assist")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn assist_is_unavailable_until_the_upstream_is_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "", true));
+        let token = session_token(&app).await;
+        let (status, body) = call(&app, authed("/v1/assist", "GET", &token, None)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("assist_unconfigured"), "{text}");
+        let (status, _) = call(
+            &app,
+            authed(
+                "/v1/assist",
+                "POST",
+                &token,
+                Some(br#"{"mode":"command","prompt":"list files"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[derive(Clone)]
+    struct SeenBody(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    async fn mock_upstream(seen: SeenBody) -> String {
+        let app = Router::new()
+            .route(
+                "/openai/v1/chat/completions",
+                axum::routing::post(
+                    |State(seen): State<SeenBody>, headers: HeaderMap, body: axum::body::Bytes| async move {
+                        let key = headers
+                            .get("api-key")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or("");
+                        let mut buf = seen.0.lock().unwrap();
+                        buf.extend_from_slice(key.as_bytes());
+                        buf.push(b'\n');
+                        buf.extend_from_slice(&body);
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ls -la\"}}]}\n\ndata: [DONE]\n\n";
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            sse,
+                        )
+                    },
+                ),
+            )
+            .with_state(seen);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}/openai/v1")
+    }
+
+    async fn runtime_for(
+        url: String,
+        limits: crate::assist::AssistLimits,
+    ) -> Arc<crate::assist::AssistRuntime> {
+        let settings = crate::assist::AssistSettings::from_parts(
+            url,
+            "DeepSeek-V4.1-Flash-1017".into(),
+            "UNIQUEKEY9f3a7c".into(),
+            limits,
+        )
+        .unwrap();
+        Arc::new(
+            crate::assist::AssistRuntime::open(settings, None)
+                .await
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn assist_streams_a_mock_upstream_and_logs_no_body() {
+        let seen = SeenBody(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let url = mock_upstream(seen.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_with_assist(
+            &test_config(dir.path(), "", true),
+            Some(
+                runtime_for(
+                    url,
+                    crate::assist::AssistLimits {
+                        requests: 5,
+                        window: std::time::Duration::from_secs(60),
+                        daily_tokens: 100_000,
+                    },
+                )
+                .await,
+            ),
+        );
+        let token = session_token(&app).await;
+        let prompt = "UNIQUEPROMPT9f3a7c";
+        let payload = serde_json::json!({
+            "mode": "command",
+            "prompt": prompt,
+            "system": "CLIENTSYSTEM",
+            "messages": [{"role": "system", "content": "CLIENTSYSTEM"}],
+            "context": {"shell": "bash", "os": "linux", "cwd": "/tmp"}
+        });
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let log = Arc::new(std::sync::Mutex::new(String::new()));
+        let subscriber = tracing_subscriber::registry().with(LogGrab(log.clone()));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let (status, response) =
+            call(&app, authed("/v1/assist", "POST", &token, Some(&bytes))).await;
+        drop(_guard);
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.contains("ls -la"), "{response}");
+        assert!(response.contains("[DONE]"), "{response}");
+        let captured = seen.0.lock().unwrap().clone();
+        let upstream = String::from_utf8_lossy(&captured);
+        assert!(upstream.starts_with("UNIQUEKEY9f3a7c\n"), "{upstream}");
+        assert!(upstream.contains("DeepSeek-V4.1-Flash-1017"), "{upstream}");
+        assert!(upstream.contains("exactly one shell command"), "{upstream}");
+        assert!(upstream.contains(prompt), "{upstream}");
+        assert!(!upstream.contains("CLIENTSYSTEM"), "{upstream}");
+        let logged = log.lock().unwrap().clone();
+        assert!(logged.contains("status=200"), "{logged}");
+        assert!(!logged.contains(prompt), "{logged}");
+        assert!(!logged.contains("UNIQUEKEY9f3a7c"), "{logged}");
+        assert!(!logged.contains("ls -la"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn assist_rate_limit_and_daily_budget_return_retry_after() {
+        let seen = SeenBody(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let url = mock_upstream(seen).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_with_assist(
+            &test_config(dir.path(), "", true),
+            Some(
+                runtime_for(
+                    url.clone(),
+                    crate::assist::AssistLimits {
+                        requests: 1,
+                        window: std::time::Duration::from_secs(60),
+                        daily_tokens: 100_000,
+                    },
+                )
+                .await,
+            ),
+        );
+        let token = session_token(&app).await;
+        let payload = br#"{"mode":"command","prompt":"list"}"#;
+        let (status, _) = call(&app, authed("/v1/assist", "POST", &token, Some(payload))).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, headers, body) =
+            call_headers(&app, authed("/v1/assist", "POST", &token, Some(payload))).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(headers.get("retry-after").is_some(), "{headers:?}");
+        assert!(String::from_utf8_lossy(&body).contains("rate_limited"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_with_assist(
+            &test_config(dir.path(), "", true),
+            Some(
+                runtime_for(
+                    url,
+                    crate::assist::AssistLimits {
+                        requests: 10,
+                        window: std::time::Duration::from_secs(60),
+                        daily_tokens: 1,
+                    },
+                )
+                .await,
+            ),
+        );
+        let token = session_token(&app).await;
+        let (status, headers, body) =
+            call_headers(&app, authed("/v1/assist", "POST", &token, Some(payload))).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(String::from_utf8_lossy(&body).contains("budget_limited"));
+        let retry = headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        assert!(retry >= 1, "{headers:?}");
+    }
+
+    async fn call_headers(
+        app: &Router,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, bytes.to_vec())
+    }
+
+    struct LogGrab(Arc<std::sync::Mutex<String>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogGrab {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut visitor = FieldGrab(String::new());
+            event.record(&mut visitor);
+            let mut buf = self.0.lock().unwrap();
+            buf.push_str(&visitor.0);
+            buf.push('\n');
+        }
+    }
+
+    struct FieldGrab(String);
+
+    impl tracing::field::Visit for FieldGrab {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write;
+            let _ = write!(self.0, "{}={:?} ", field.name(), value);
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            use std::fmt::Write;
+            let _ = write!(self.0, "{}={} ", field.name(), value);
+        }
+        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+            use std::fmt::Write;
+            let _ = write!(self.0, "{}={} ", field.name(), value);
+        }
+        fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+            use std::fmt::Write;
+            let _ = write!(self.0, "{}={} ", field.name(), value);
+        }
     }
 
     struct BrokenSessions;

@@ -7075,6 +7075,7 @@ dependencies = [
  "rand 0.8.7",
  "ratatui",
  "redis",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7088,6 +7089,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

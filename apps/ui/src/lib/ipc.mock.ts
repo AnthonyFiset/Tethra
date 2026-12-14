@@ -1154,6 +1154,19 @@ export function assistAsk(args: {
   return Promise.resolve({ text, command: text, warning });
 }
 
+export function assistBuiltinStatus(): Promise<{ kind: string; retryAfterSecs: number | null }> {
+  return Promise.resolve({ kind: "no_sync", retryAfterSecs: null });
+}
+
+export function assistBuiltinAsk(_args: {
+  requestId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  return Promise.reject(new Error("builtin:unconfigured"));
+}
+
 // --- Mux / tools ---
 
 export function probeHostTools(

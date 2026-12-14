@@ -394,6 +394,89 @@ pub async fn assist_explain(
     Ok(AssistExplainResultDto { text })
 }
 
+#[derive(Clone, Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../ui/src/lib/generated/")]
+pub struct AssistBuiltinStatusDto {
+    kind: String,
+    retry_after_secs: Option<u32>,
+}
+
+fn builtin_status(kind: &str, retry_after_secs: Option<u64>) -> AssistBuiltinStatusDto {
+    AssistBuiltinStatusDto {
+        kind: kind.into(),
+        retry_after_secs: retry_after_secs
+            .map(|seconds| u32::try_from(seconds).unwrap_or(u32::MAX)),
+    }
+}
+
+#[tauri::command]
+pub async fn assist_builtin_status(
+    state: State<'_, AppState>,
+) -> Result<AssistBuiltinStatusDto, String> {
+    let backend = state.http_backend.lock().await.clone();
+    let Some(backend) = backend else {
+        return Ok(builtin_status("no_sync", None));
+    };
+    Ok(match assist::builtin_probe(&backend).await {
+        assist::BuiltinProbe::Available => builtin_status("available", None),
+        assist::BuiltinProbe::Unconfigured => builtin_status("unconfigured", None),
+        assist::BuiltinProbe::Offline => builtin_status("offline", None),
+        assist::BuiltinProbe::Unauthorized => builtin_status("locked", None),
+        assist::BuiltinProbe::RateLimited { retry_after_secs } => {
+            builtin_status("rate_limited", Some(retry_after_secs))
+        }
+    })
+}
+
+#[tauri::command]
+pub async fn assist_builtin_ask(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request_id: String,
+    mode: String,
+    prompt: String,
+    context: AssistContextDto,
+) -> Result<AssistAskResultDto, String> {
+    if prompt.trim().is_empty() && context.selection.as_deref().unwrap_or("").trim().is_empty() {
+        return Err("prompt is required".into());
+    }
+    let mode = assist_mode(&mode)?;
+    let backend = state
+        .http_backend
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "builtin:offline".to_string())?;
+    let request_id_for_delta = request_id.clone();
+    let app_for_delta = app.clone();
+    let raw = assist::builtin_complete(
+        &backend,
+        mode,
+        prompt.trim(),
+        &AssistContext::from(context),
+        &|delta| {
+            let _ = app_for_delta.emit(
+                "assist-delta",
+                AssistDeltaDto {
+                    request_id: request_id_for_delta.clone(),
+                    text: delta,
+                },
+            );
+        },
+    )
+    .await
+    .map_err(|failure| failure.ipc_message())?;
+    let reply = assist::finish_reply(state.approval_gate.as_ref(), mode, raw)
+        .await
+        .map_err(redacted_error)?;
+    Ok(AssistAskResultDto {
+        text: reply.text,
+        command: reply.command,
+        warning: reply.warning.map(str::to_string),
+    })
+}
+
 #[allow(dead_code)]
 pub fn export_bindings(cfg: &ts_rs::Config) {
     ApiKeySummaryDto::export_all(cfg).unwrap();
@@ -401,6 +484,7 @@ pub fn export_bindings(cfg: &ts_rs::Config) {
     AssistExplainResultDto::export_all(cfg).unwrap();
     AssistDeltaDto::export_all(cfg).unwrap();
     AssistAskResultDto::export_all(cfg).unwrap();
+    AssistBuiltinStatusDto::export_all(cfg).unwrap();
     ProviderPresetDto::export_all(cfg).unwrap();
     TestProviderResultDto::export_all(cfg).unwrap();
 }

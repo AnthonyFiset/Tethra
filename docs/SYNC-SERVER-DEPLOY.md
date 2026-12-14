@@ -167,6 +167,35 @@ The Container App is configured with these environment variables (see
   An existing file is copied in once if the table is empty. The server will
   not start if the variable is set and Postgres cannot be reached. Store the
   URL in Key Vault, same as Redis.
+- `TETHRA_SYNC_ASSIST_ENDPOINT` (optional): base URL of an OpenAI-compatible
+  chat completions API, including the version path. Placeholder:
+  `https://RESOURCE.openai.azure.com/openai/v1`. The server posts to
+  `{endpoint}/chat/completions` and sends the key in the `api-key` header.
+  Do not put the real host in this repo.
+- `TETHRA_SYNC_ASSIST_MODEL` (optional): deployment name sent as the `model`
+  field. The production deployment is `DeepSeek-V4.1-Flash-1017`.
+- `TETHRA_SYNC_ASSIST_KEY` (optional): upstream API key. Set it as a Key Vault
+  reference on the Container App, never as a committed value and never in
+  `config.toml`.
+
+All three must be non-empty or built-in Assist stays off: `GET` and `POST`
+`/v1/assist` return 503. The route requires a device session or the legacy
+bearer even when enrollment is open. Per-device request and token counters
+use Redis when `TETHRA_SYNC_REDIS_URL` is set, and the process's memory
+otherwise. A set Redis URL that cannot be reached refuses startup, same as
+the session store.
+
+To turn it on in production, without writing the secret or the host here:
+
+1. In Key Vault `tethra-kv`, create a secret named `assist-upstream-key`
+   whose value is the Foundry key for that deployment.
+2. On Container App `tethra-sync`, set `TETHRA_SYNC_ASSIST_KEY` to a Key Vault
+   reference of `assist-upstream-key`.
+3. Set `TETHRA_SYNC_ASSIST_ENDPOINT` to the resource's `/openai/v1` base
+   (the portal's endpoint; the placeholder above is the shape) and
+   `TETHRA_SYNC_ASSIST_MODEL` to `DeepSeek-V4.1-Flash-1017`.
+4. Restart the revision. A signed-in device should then get
+   `{"available":true}` from `GET /v1/assist`.
 
 `GET /v1/events` is a device-authenticated server-sent event stream. After a
 push, a connected device is told the new cursor and the item count (never

@@ -6,6 +6,7 @@
 //! tethra-sync-server serve    # headless (systemd)
 //! ```
 
+mod assist;
 mod config;
 mod device_auth;
 mod device_store;

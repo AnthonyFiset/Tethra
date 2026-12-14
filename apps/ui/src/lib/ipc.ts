@@ -16,6 +16,7 @@ import {
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
 import type { AssistAskResultDto } from "./generated/AssistAskResultDto";
+import type { AssistBuiltinStatusDto } from "./generated/AssistBuiltinStatusDto";
 import type { AssistDeltaDto } from "./generated/AssistDeltaDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
 import type { AssistProposeResultDto } from "./generated/AssistProposeResultDto";
@@ -398,6 +399,19 @@ export function assistAsk(args: {
   context: AssistContextPayload;
 }): Promise<AssistAskResultDto> {
   return invoke<AssistAskResultDto>("assist_ask", args);
+}
+
+export function assistBuiltinStatus(): Promise<AssistBuiltinStatusDto> {
+  return invoke<AssistBuiltinStatusDto>("assist_builtin_status");
+}
+
+export function assistBuiltinAsk(args: {
+  requestId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  return invoke<AssistAskResultDto>("assist_builtin_ask", args);
 }
 
 export function onAssistDelta(

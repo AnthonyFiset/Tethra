@@ -309,12 +309,15 @@ them. Near-zero hosting cost, no content support burden, self-host stays free
 forever. Needs accounts, Stripe, server-side entitlements, one-click export.
 Azure credits could host the prototype — that's the one legitimate use for them.
 
-**Phase 3 — managed inference.** Deliberately last. It makes you an LLM reseller
-with thin margins, prepaid fraud exposure, and content liability — and it's the
-only feature that puts an asterisk on "we can't see anything," since Assist
-prompts would flow through your proxy. **Consider an OpenRouter affiliate
-arrangement instead:** users get credits, you get a cut, you never touch a prompt
-or a payment. Preserve the seam (`Transport::Managed`) either way.
+**Phase 3 — managed inference.** Deliberately last as a billed product. It makes
+you an LLM reseller with thin margins, prepaid fraud exposure, and content
+liability — and it puts an asterisk on "we can't see anything." Built-in Assist
+on the sync server is that asterisk for Assist only: a signed-in device's
+prompt is plaintext on the server over TLS, then forwarded to the Foundry
+deployment `DeepSeek-V4.1-Flash-1017`. The upstream key is a Key Vault
+reference, not a value in this repo. Vault items stay ciphertext. A saved
+bring-your-own-key still goes to the user's provider and never through the
+server. See [`docs/ASSIST.md`](docs/ASSIST.md).
 
 ---
 

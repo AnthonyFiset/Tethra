@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   assistAsk,
+  assistBuiltinAsk,
+  assistBuiltinStatus,
   listApiKeys,
   onAssistDelta,
   probeHostTools,
@@ -8,7 +10,14 @@ import {
   type AssistContextPayload,
 } from "../lib/ipc";
 import { detectChromeStyle } from "../lib/chrome";
-import { getDefaultShell } from "../lib/prefs";
+import { getDefaultShell, getPref, setPref } from "../lib/prefs";
+import {
+  builtinFailureMessage,
+  chooseAssistProvider,
+  readBuiltinFailure,
+  type AssistRoute,
+  type BuiltinAssistKind,
+} from "../assist/providerChoice";
 import type { AssistAsk } from "../assist/ask";
 import { reportedShell } from "../terminal/blocks";
 import { armShellInjectGate, injectShellText } from "../terminal/inject";
@@ -76,7 +85,7 @@ export function AssistCard({
   onClose,
   reloadToken = 0,
 }: AssistCardProps): React.JSX.Element {
-  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [route, setRoute] = useState<AssistRoute | null>(null);
   const [apiKeyId, setApiKeyId] = useState("");
   const [draft, setDraft] = useState(ask.prompt);
   const [includeOutput, setIncludeOutput] = useState(ask.includeOutput);
@@ -92,11 +101,30 @@ export function AssistCard({
 
   useEffect(() => {
     let gone = false;
-    void listApiKeys()
-      .then((keys) => {
+    void Promise.all([assistBuiltinStatus(), listApiKeys()])
+      .then(([status, keys]) => {
         if (gone) return;
-        setHasKey(keys.length > 0);
         setApiKeyId(keys[0]?.id ?? "");
+        const kind = status.kind as BuiltinAssistKind;
+        setRoute(
+          chooseAssistProvider({
+            ownProvider: getPref("assistOwnProvider"),
+            noticeSeen: getPref("assistProxyNoticeSeen"),
+            status: {
+              kind:
+                kind === "available" ||
+                kind === "unconfigured" ||
+                kind === "offline" ||
+                kind === "locked" ||
+                kind === "no_sync" ||
+                kind === "rate_limited"
+                  ? kind
+                  : "offline",
+              retryAfterSecs: status.retryAfterSecs ?? undefined,
+            },
+            hasByok: keys.length > 0,
+          }),
+        );
       })
       .catch((reason) => {
         if (!gone) setError(String(reason));
@@ -106,13 +134,29 @@ export function AssistCard({
     };
   }, [reloadToken]);
 
+  async function contextFor(text: string): Promise<AssistContextPayload> {
+    const os = await osName(isLocal, hostId);
+    return {
+      cwd,
+      hostLabel,
+      isLocal,
+      shell: shellName(ask.sessionId, isLocal),
+      os,
+      transcriptTail: includeOutput ? recentTerminalOutput(ask.sessionId) : "",
+      includeOutput,
+      selection: ask.mode === "explain" ? text : undefined,
+      lastCommand: ask.mode === "fix" ? text : undefined,
+    };
+  }
+
   async function send(prompt: string): Promise<void> {
     const text = prompt.trim();
     if (!text) {
       setError("Enter a request.");
       return;
     }
-    if (!apiKeyId) {
+    const usingBuiltin = route?.kind === "builtin";
+    if (!usingBuiltin && !apiKeyId) {
       setError("Add a provider first.");
       return;
     }
@@ -129,25 +173,10 @@ export function AssistCard({
       setStream((current) => current + delta.text);
     });
     try {
-      const os = await osName(isLocal, hostId);
-      const context: AssistContextPayload = {
-        cwd,
-        hostLabel,
-        isLocal,
-        shell: shellName(ask.sessionId, isLocal),
-        os,
-        transcriptTail: includeOutput ? recentTerminalOutput(ask.sessionId) : "",
-        includeOutput,
-        selection: ask.mode === "explain" ? text : undefined,
-        lastCommand: ask.mode === "fix" ? text : undefined,
-      };
-      const result = await assistAsk({
-        requestId,
-        apiKeyId,
-        mode: ask.mode,
-        prompt: text,
-        context,
-      });
+      const context = await contextFor(text);
+      const result = usingBuiltin
+        ? await assistBuiltinAsk({ requestId, mode: ask.mode, prompt: text, context })
+        : await assistAsk({ requestId, apiKeyId, mode: ask.mode, prompt: text, context });
       if (result.command) {
         setCommand(result.command);
         setStream("");
@@ -155,9 +184,41 @@ export function AssistCard({
         setExplanation(result.text);
         setStream("");
       }
-      setWarning(result.warning);
+      setWarning(result.warning ?? null);
     } catch (reason) {
-      setError(String(reason));
+      const failure = readBuiltinFailure(String(reason));
+      if (failure?.kind === "rate_limited") {
+        setError(builtinFailureMessage(failure));
+      } else if (
+        usingBuiltin &&
+        apiKeyId &&
+        (failure?.kind === "unconfigured" || failure?.kind === "offline")
+      ) {
+        setRoute({
+          kind: "byok",
+          note: `Using your own provider. ${builtinFailureMessage(failure)}`,
+        });
+        try {
+          const context = await contextFor(text);
+          const result = await assistAsk({
+            requestId,
+            apiKeyId,
+            mode: ask.mode,
+            prompt: text,
+            context,
+          });
+          if (result.command) setCommand(result.command);
+          else setExplanation(result.text);
+          setWarning(result.warning ?? null);
+          setStream("");
+        } catch (fallback) {
+          setError(String(fallback));
+        }
+      } else if (failure) {
+        setError(builtinFailureMessage(failure));
+      } else {
+        setError(String(reason));
+      }
     } finally {
       unlisten();
       setBusy(false);
@@ -165,25 +226,59 @@ export function AssistCard({
   }
 
   useEffect(() => {
-    if (started.current || hasKey !== true || !ask.prompt.trim()) return;
+    if (started.current || !route || !ask.prompt.trim()) return;
+    if (route.kind === "builtin" && route.needsNotice) return;
+    if (route.kind === "unavailable" || route.kind === "rate_limited") return;
+    if (route.kind === "byok" && !apiKeyId) return;
     started.current = true;
     void send(ask.prompt);
-    // The opening request is sent once, when the key list has loaded.
+    // The opening request is sent once, after the provider is chosen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasKey]);
+  }, [route, apiKeyId]);
 
   useEffect(() => {
-    if (hasKey && !ask.prompt.trim()) field.current?.focus();
-  }, [hasKey, ask.prompt]);
+    if (route && route.kind !== "unavailable" && !ask.prompt.trim()) field.current?.focus();
+  }, [route, ask.prompt]);
 
-  if (hasKey === false) {
+  if (route?.kind === "builtin" && route.needsNotice) {
     return (
       <div className="border-t border-line bg-elevated px-3 py-3">
-        <p className="m-0 text-ui text-fg">Assist is off until a provider is set up.</p>
+        <p className="m-0 text-ui text-fg">Tethra (built-in)</p>
         <p className="mt-1 mb-3 text-micro text-fg-muted">
-          Add Azure OpenAI (endpoint, deployment name, and key) or any
-          OpenAI-compatible API. Nothing is sent until you ask, and nothing runs
-          until you press Run.
+          Built-in Assist sends this request to your sync server over TLS, then
+          to the model. This path is not end-to-end encrypted. Vault passwords
+          and keys are not included, and obvious tokens are removed before
+          anything is sent. Nothing runs until you press Run.
+        </p>
+        <div className="flex gap-2">
+          <Button
+            variant="primary"
+            onClick={() => {
+              setPref("assistProxyNoticeSeen", true);
+              setRoute({ kind: "builtin", needsNotice: false });
+              if (ask.prompt.trim()) {
+                started.current = true;
+                void send(ask.prompt);
+              }
+            }}
+          >
+            Continue
+          </Button>
+          <Button variant="subtle" onClick={onClose}>
+            Not now
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (route?.kind === "unavailable" || route?.kind === "rate_limited") {
+    return (
+      <div className="border-t border-line bg-elevated px-3 py-3">
+        <p className="m-0 text-ui text-fg">{route.message}</p>
+        <p className="mt-1 mb-3 text-micro text-fg-muted">
+          You can add Azure OpenAI or any OpenAI-compatible API under Advanced
+          and turn on Use my own provider. Nothing runs until you press Run.
         </p>
         <div className="flex gap-2">
           <Button variant="primary" onClick={onOpenSettings}>
@@ -206,7 +301,9 @@ export function AssistCard({
         <span className="text-micro font-semibold tracking-[0.1em] text-fg-subtle uppercase">
           {title}
         </span>
-        <span className="truncate text-micro text-fg-muted">{hostLabel}</span>
+        <span className="truncate text-micro text-fg-muted">
+          {route?.kind === "builtin" ? "Tethra (built-in)" : hostLabel}
+        </span>
         <button
           type="button"
           className="relative ml-auto text-micro text-fg-subtle after:absolute after:-inset-x-1.5 after:-top-2 after:-bottom-1.5 hover:text-fg"
@@ -215,6 +312,9 @@ export function AssistCard({
           Esc
         </button>
       </div>
+      {route?.kind === "byok" && route.note && (
+        <p className="mb-2 text-micro text-fg-muted">{route.note}</p>
+      )}
       {error && (
         <div className="mb-2">
           <ErrorBanner>{error}</ErrorBanner>
@@ -240,7 +340,7 @@ export function AssistCard({
               if (event.key === "Escape") onClose();
             }}
             placeholder="Ask for a command… nothing runs until you press Run"
-            disabled={busy || hasKey === null}
+            disabled={busy || route === null}
             rows={2}
             className={`${inputClass} h-auto py-1.5`}
           />
@@ -253,7 +353,7 @@ export function AssistCard({
             Include recent output
           </label>
           <div className="flex justify-end gap-2">
-            <Button variant="primary" type="submit" disabled={busy || hasKey === null}>
+            <Button variant="primary" type="submit" disabled={busy || route === null}>
               {busy ? "…" : "Ask"}
             </Button>
           </div>

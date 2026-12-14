@@ -51,20 +51,21 @@ See [`docs/milestones/M6.md`](docs/milestones/M6.md) and [`docs/UPDATES.md`](doc
 | Sync server sees ciphertext only | Active PTY session contents |
 | Private keys stay device-local | Anything you type into a live shell |
 | Passwords sync only with `sync_secret` | A leaked updater **private** signing key |
-| Assist keys sync as ciphertext when you leave Sync on | A prompt you choose to send to your model provider |
+| Assist keys you save sync as ciphertext when you leave Sync on | A prompt you send. Built-in Assist delivers it to the sync server over TLS, then to the model; that hop is not end-to-end encrypted. A key you save yourself is sent to your provider, not through the sync server |
 
 Fuller notes: [`SECURITY.md`](SECURITY.md).
 
 ## Assist
 
-In a terminal, `# find the 10 biggest files` (or ⌘I / Ctrl+I) asks your own
-model for one command. You Insert it or Run it; Assist never runs it alone.
-A failed command can suggest a fix, and a selected command can be explained.
+In a terminal, `# find the 10 biggest files` (or ⌘I / Ctrl+I) asks for one
+command. You Insert it or Run it; Assist never runs it alone. A failed
+command can suggest a fix, and a selected command can be explained.
 
-The provider is Azure OpenAI (resource endpoint, deployment name, and key) or
-any OpenAI-compatible API. The key lives in the vault and, by default, syncs
-to your other devices as ciphertext. Nothing is sent until a provider is
-saved. Guide: [`docs/ASSIST.md`](docs/ASSIST.md).
+Signed in to sync, the provider is **Tethra (built-in)** when the server has
+it turned on: nothing to paste. The first request shows that this path is
+not end-to-end encrypted. Advanced still takes Azure OpenAI or any
+OpenAI-compatible API; that key lives in the vault and, by default, syncs as
+ciphertext. Guide: [`docs/ASSIST.md`](docs/ASSIST.md).
 
 ## Docs
 
