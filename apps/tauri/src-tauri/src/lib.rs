@@ -1572,10 +1572,58 @@ pub fn run() {
                 background_sync_gen: Arc::new(AtomicU64::new(0)),
             });
 
-            // Periodic background sync while unlocked.
+            // Periodic background sync while unlocked. A live event stream, when
+            // the server has one, pulls as soon as another device pushes. The
+            // timer stays: it is the fallback when that stream is missing.
             let sync_app = app_handle.clone();
             let sync_vault = Arc::clone(&vault);
             let sync_engine_slot = app.state::<AppState>().sync_engine.clone();
+            let nudge_engine = sync_engine_slot.clone();
+            let nudge_app = sync_app.clone();
+            let nudge_vault = Arc::clone(&sync_vault);
+            let http_slot = app.state::<AppState>().http_backend.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if !nudge_vault.is_unlocked().await.unwrap_or(false) {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
+                    }
+                    let http = http_slot.lock().await.clone();
+                    let Some(http) = http else {
+                        tokio::time::sleep(sync::BACKGROUND_SYNC_INTERVAL).await;
+                        continue;
+                    };
+                    let watch = http
+                        .wait_for_vault_change(sync::BACKGROUND_SYNC_INTERVAL)
+                        .await;
+                    if !matches!(watch, ssh_client_core::sync::VaultWatch::Changed(_)) {
+                        let pause =
+                            if matches!(watch, ssh_client_core::sync::VaultWatch::Unavailable) {
+                                sync::BACKGROUND_SYNC_INTERVAL
+                            } else {
+                                // Timed out or the stream closed. Reconnect, but
+                                // not in a tight loop if it dies immediately.
+                                Duration::from_secs(1)
+                            };
+                        tokio::time::sleep(pause).await;
+                        continue;
+                    }
+                    if !nudge_vault.is_unlocked().await.unwrap_or(false) {
+                        continue;
+                    }
+                    let engine = nudge_engine.lock().await.clone();
+                    let Some(engine) = engine else {
+                        continue;
+                    };
+                    match engine.sync_now().await {
+                        Ok(report) => {
+                            let _ = nudge_app
+                                .emit("sync-completed", sync::SyncReportDto::from(&report));
+                        }
+                        Err(err) => tracing::debug!(%err, "sync nudge skipped"),
+                    }
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(sync::BACKGROUND_SYNC_INTERVAL);
                 ticker.tick().await; // skip immediate first tick
