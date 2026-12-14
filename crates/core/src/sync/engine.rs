@@ -95,6 +95,8 @@ pub struct SyncEngine {
     backend: Arc<dyn SyncBackend>,
     cursor: tokio::sync::Mutex<SyncCursor>,
     status: tokio::sync::Mutex<SyncStatus>,
+    /// One sync at a time. The interval poll and a live nudge can otherwise overlap.
+    run: tokio::sync::Mutex<()>,
 }
 
 impl SyncEngine {
@@ -108,6 +110,7 @@ impl SyncEngine {
             vault,
             backend,
             cursor: tokio::sync::Mutex::new(SyncCursor::default()),
+            run: tokio::sync::Mutex::new(()),
             status: tokio::sync::Mutex::new(SyncStatus {
                 configured: true,
                 backend_kind,
@@ -187,6 +190,7 @@ impl SyncEngine {
 
     /// Pull remote changes, apply LWW, push local non-`local_only` rows.
     pub async fn sync_now(&self) -> Result<SyncReport> {
+        let _run = self.run.lock().await;
         if !self.vault.is_unlocked().await? {
             return Err(Error::VaultLocked);
         }

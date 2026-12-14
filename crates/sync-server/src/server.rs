@@ -20,6 +20,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::device_auth;
+use crate::notify::VaultHub;
 use crate::stores::RuntimeStores;
 use crate::updates;
 
@@ -95,6 +96,7 @@ struct AppState {
     sessions: Arc<dyn crate::sessions::SessionStore>,
     rate_limit: Arc<dyn crate::rate_limit::AuthRateLimiter>,
     devices: Arc<dyn crate::device_store::DeviceAuthStore>,
+    changes: Arc<VaultHub>,
 }
 
 #[derive(Deserialize)]
@@ -150,7 +152,8 @@ pub async fn build_router(
 ) -> Result<Router, String> {
     let stores = RuntimeStores::open(redis_url).await?;
     let devices = crate::device_store::open(database_url, &config.data_dir).await?;
-    Ok(router_from(config, metrics, stores, devices))
+    let changes = Arc::new(VaultHub::open(redis_url).await?);
+    Ok(router_from(config, metrics, stores, devices, changes))
 }
 
 fn router_from(
@@ -158,6 +161,7 @@ fn router_from(
     metrics: Arc<Metrics>,
     stores: RuntimeStores,
     devices: Arc<dyn crate::device_store::DeviceAuthStore>,
+    changes: Arc<VaultHub>,
 ) -> Router {
     let backend = Arc::new(FileBackend::new(&config.data_dir));
     let token = if config.token.is_empty() {
@@ -175,6 +179,7 @@ fn router_from(
         sessions: stores.sessions,
         rate_limit: stores.rate_limit,
         devices,
+        changes,
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -182,6 +187,7 @@ fn router_from(
         .route("/v1/enroll", axum::routing::post(enroll))
         .route("/v1/auth", axum::routing::post(device_auth_login))
         .route("/v1/items", get(pull_items).post(push_items))
+        .route("/v1/events", get(vault_events))
         .route("/v1/header", get(get_header).put(put_header))
         // Unauthenticated: payloads are minisign-verified by the client, and
         // requiring the sync token here would block updates whenever a device
@@ -452,7 +458,47 @@ async fn push_items(
         .push(&body.items)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let item_count = u64::try_from(body.items.len()).unwrap_or(u64::MAX);
+    if let Err(err) = state
+        .changes
+        .publish(crate::notify::VaultChanged {
+            cursor: cursor.0.clone(),
+            item_count,
+        })
+        .await
+    {
+        // The push is already stored. Devices still pull on their timer.
+        tracing::warn!(error = %err, "vault change notify failed");
+    }
     Ok(Json(PushResponse { cursor }))
+}
+
+async fn vault_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<
+    axum::response::sse::Sse<
+        impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
+    >,
+    StatusCode,
+> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    use tokio_stream::wrappers::BroadcastStream;
+
+    authorize(&state, &headers).await?;
+    let incoming = BroadcastStream::new(state.changes.subscribe());
+    let stream = incoming.filter_map(|message| async move {
+        let event = message.ok()?;
+        let data = serde_json::to_string(&event).ok()?;
+        Some(Ok(Event::default().event("vault").data(data)))
+    });
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    ))
 }
 
 async fn get_header(
@@ -580,6 +626,7 @@ mod tests {
             Arc::new(crate::device_store::FileDeviceAuthStore::new(
                 config.data_dir.clone(),
             )),
+            Arc::new(VaultHub::memory()),
         )
     }
 
@@ -736,6 +783,7 @@ mod tests {
             Arc::new(crate::device_store::FileDeviceAuthStore::new(
                 config.data_dir.clone(),
             )),
+            Arc::new(VaultHub::memory()),
         );
         let (status, _) = call(
             &app,
@@ -759,6 +807,65 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_push_wakes_the_event_stream_without_the_ciphertext() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "", true));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut events = tokio::net::TcpStream::connect(addr).await.unwrap();
+        events
+            .write_all(b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = vec![0u8; 2048];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), events.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(head.contains("200"), "{head}");
+
+        let body = serde_json::json!({
+            "items": [{
+                "id": "11111111-1111-1111-1111-111111111111",
+                "kind": "host",
+                "version": 1,
+                "updated_at": "2026-12-14T00:00:00Z",
+                "deleted": false,
+                "nonce": "bm9uY2U=",
+                "ciphertext": "CIPHERTEXT-NOT-FOR-THE-BUS"
+            }]
+        });
+        let payload = serde_json::to_vec(&body).unwrap();
+        let mut push = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST /v1/items HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        push.write_all(req.as_bytes()).await.unwrap();
+        push.write_all(&payload).await.unwrap();
+        let mut resp = Vec::new();
+        push.read_to_end(&mut resp).await.unwrap();
+        let resp = String::from_utf8_lossy(&resp);
+        assert!(resp.contains("200"), "{resp}");
+
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), events.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let got = format!("{head}{}", String::from_utf8_lossy(&buf[..n]));
+        assert!(got.contains("event: vault"), "{got}");
+        assert!(got.contains("\"item_count\":1"), "{got}");
+        assert!(!got.contains("CIPHERTEXT-NOT-FOR-THE-BUS"), "{got}");
     }
 
     struct BrokenSessions;
