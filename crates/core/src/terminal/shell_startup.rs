@@ -315,6 +315,79 @@ mod tests {
         assert!(before.contains("Remove-Item Env:TETHRA_MARK_KEY"));
     }
 
+    /// The same command, exit status and directory, whether bash or PowerShell
+    /// sent the marks. Only the shell's name differs.
+    #[test]
+    fn powershell_marks_match_bash_for_the_same_command() {
+        use crate::terminal::{ShellMark, ShellMarkParser};
+
+        let key = "000102030405060708090a0b0c0d0e0f";
+        let stream = |shell: &str| {
+            let osc = |body: &str| format!("\u{1b}]{body}\u{7}");
+            let k = format!(";k={key}");
+            let enclose = |letter: &str, content: &str| {
+                let n = format!("{:06}", content.len());
+                osc(&format!("133;{letter}{k};n={n}{k};{content}{k}"))
+            };
+            let url = "file://rig/home/rig";
+            format!(
+                "{cwd}{branch}{start}{report}PS> {begin}{command}one\r\n{end}",
+                cwd = osc(&format!("7;{url}")),
+                branch = enclose("G", &format!(";cwd={url}")),
+                start = osc(&format!("133;A;v=2;sh={shell};bp=0{k}")),
+                report = osc(&format!("7701;I;v=1;s={shell};c=0;esc=0{k}")),
+                begin = osc(&format!("133;B{k}")),
+                command = enclose("C", "cmdline_url=echo%20one"),
+                end = osc(&format!("133;D;0{k}")),
+            )
+        };
+        let read = |shell: &str| {
+            let mut parser = ShellMarkParser::with_key(crate::terminal::MarkKey::from_hex(key));
+            parser.push(stream(shell).as_bytes())
+        };
+        let bash = read("bash");
+        let pwsh = read("pwsh");
+        let kind = |mark: &ShellMark| match mark {
+            ShellMark::PromptStart { .. } => "A",
+            ShellMark::CommandStart { .. } => "B",
+            ShellMark::OutputStart { .. } => "C",
+            ShellMark::CommandEnd { .. } => "D",
+            ShellMark::Cwd { .. } => "cwd",
+            ShellMark::Branch { .. } => "branch",
+            ShellMark::LineReport { .. } => "line",
+        };
+        let kinds = |marks: &[ShellMark]| marks.iter().map(kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&bash), kinds(&pwsh));
+        let command = |marks: &[ShellMark]| {
+            marks.iter().find_map(|mark| match mark {
+                ShellMark::OutputStart {
+                    command: Some(command),
+                } => Some(command.text.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(command(&bash).as_deref(), Some("echo one"));
+        assert_eq!(command(&bash), command(&pwsh));
+        let exit = |marks: &[ShellMark]| {
+            marks.iter().find_map(|mark| match mark {
+                ShellMark::CommandEnd { exit_code } => Some(*exit_code),
+                _ => None,
+            })
+        };
+        assert_eq!(exit(&bash), Some(Some(0)));
+        assert_eq!(exit(&bash), exit(&pwsh));
+        let shell_of = |marks: &[ShellMark]| {
+            marks.iter().find_map(|mark| match mark {
+                ShellMark::PromptStart {
+                    integration: Some(integration),
+                } => Some(integration.shell.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(shell_of(&bash).as_deref(), Some("bash"));
+        assert_eq!(shell_of(&pwsh).as_deref(), Some("pwsh"));
+    }
+
     #[test]
     fn a_shell_with_no_hook_is_named_and_one_with_a_hook_is_not() {
         assert_eq!(
