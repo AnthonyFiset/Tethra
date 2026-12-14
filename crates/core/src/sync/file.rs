@@ -236,6 +236,8 @@ mod tests {
             deleted: false,
             nonce: "AQID".into(),
             ciphertext: ciphertext.into(),
+            hlc: None,
+            previous: None,
         }
     }
 

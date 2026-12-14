@@ -372,12 +372,33 @@ pub async fn sync_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, S
 }
 
 #[tauri::command]
-pub async fn sync_now(state: State<'_, AppState>) -> Result<SyncReportDto, String> {
-    run_sync_now(&state).await
+pub async fn sync_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncReportDto, String> {
+    run_sync_now(&app, &state).await
+}
+
+/// Runs one sync and tells the page when it starts and when it settles.
+/// The page refreshes hosts from `sync-completed`. `sync-settled` fires either way.
+pub async fn run_and_emit(
+    app: &tauri::AppHandle,
+    engine: &SyncEngine,
+) -> Result<SyncReportDto, String> {
+    let _ = app.emit("sync-started", ());
+    let result = engine.sync_now().await.map_err(|e| e.to_string());
+    let _ = app.emit("sync-settled", ());
+    let report = result?;
+    let dto = SyncReportDto::from(&report);
+    let _ = app.emit("sync-completed", &dto);
+    Ok(dto)
 }
 
 /// Best-effort sync used after unlock / mutations / interval / focus.
-pub async fn run_sync_now(state: &AppState) -> Result<SyncReportDto, String> {
+pub async fn run_sync_now(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<SyncReportDto, String> {
     // Without a vault there is one to fetch. Behind a locked one the server is
     // not spoken to.
     let vault = state.repo.vault().status().await.map_err(host_error)?;
@@ -394,8 +415,34 @@ pub async fn run_sync_now(state: &AppState) -> Result<SyncReportDto, String> {
         .bootstrap_from_backend_if_needed()
         .await
         .map_err(|e| e.to_string())?;
-    let report = engine.sync_now().await.map_err(|e| e.to_string())?;
-    Ok(SyncReportDto::from(&report))
+    run_and_emit(app, &engine).await
+}
+
+/// Puts one identity secret on the clipboard. The page is told only that it worked.
+#[tauri::command]
+pub async fn copy_identity_secret(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    field: String,
+) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    let id = uuid::Uuid::parse_str(&id).map_err(|_| "invalid identity id".to_string())?;
+    let which = match field.as_str() {
+        "password" => ssh_client_core::vault::ClipboardField::Password,
+        "privateKey" => ssh_client_core::vault::ClipboardField::PrivateKey,
+        "publicKey" => ssh_client_core::vault::ClipboardField::PublicKey,
+        _ => return Err("unknown copy field".into()),
+    };
+    let text = state
+        .repo
+        .clipboard_secret(id, which)
+        .await
+        .map_err(host_error)?;
+    app.clipboard()
+        .write_text(text)
+        .map_err(|err| err.to_string())
 }
 
 /// Debounced background sync. Collapses bursts of mutations into one push.
@@ -419,14 +466,13 @@ pub fn schedule_background_sync(app: tauri::AppHandle, state: &AppState) {
         let Some(engine) = engine else {
             return;
         };
-        match engine.sync_now().await {
+        match run_and_emit(&app, &engine).await {
             Ok(report) => {
                 tracing::debug!(
                     pulled = report.pulled,
                     pushed = report.pushed,
                     "background sync ok"
                 );
-                let _ = app.emit("sync-completed", SyncReportDto::from(&report));
             }
             Err(err) => tracing::debug!(%err, "background sync skipped"),
         }

@@ -7,6 +7,7 @@ use chrono::Utc;
 use crate::sync::SyncBackend;
 use crate::sync::conflict::wins_over;
 use crate::sync::encode::{item_row_from_sync, sync_item_from_row};
+use crate::sync::merge::{Keep, choose_plaintext};
 use crate::sync::types::{RekeyFrom, SyncCursor, SyncedVaultHeader};
 use crate::vault::Vault;
 use crate::vault::crypto::{self, VaultKey};
@@ -247,18 +248,9 @@ impl SyncEngine {
 
         let mut applied = 0u32;
         for item in &remote_items {
-            let local = self.vault.with_db(|db| db.get_item(item.id)).await?;
-            let should_apply = match local {
-                Some(ref row) if row.local_only => false,
-                Some(ref row) => wins_over(item, row),
-                None => true,
-            };
-            if !should_apply {
-                continue;
+            if self.fold_remote(item).await? {
+                applied += 1;
             }
-            let row = item_row_from_sync(item)?;
-            self.vault.with_db_mut(|db| db.upsert_item(&row)).await?;
-            applied += 1;
         }
 
         let local_rows = self.vault.list_sync_eligible_items().await?;
@@ -267,6 +259,8 @@ impl SyncEngine {
         // Name the revision this push was read from. A peer that wrote in
         // between is a conflict: nothing of this push is stored.
         let push_cursor = self.backend.push(Some(&remote_cursor), &outgoing).await?;
+        // The rows we just agreed are the parent of the next field merge.
+        self.remember_base().await?;
 
         // Advance to the max of pull/push cursors.
         let next = if push_cursor.parse_revision() > remote_cursor.parse_revision() {
@@ -282,6 +276,158 @@ impl SyncEngine {
             pushed,
             cursor: next.0,
         })
+    }
+
+    /// Apply one remote row. True when the local row changed.
+    async fn fold_remote(&self, item: &crate::sync::SyncItem) -> Result<bool> {
+        if let Some(clock) = &item.hlc {
+            self.vault.observe_clock(clock);
+        }
+        let local = self.vault.with_db(|db| db.get_item(item.id)).await?;
+        let Some(local) = local else {
+            let row = item_row_from_sync(item)?;
+            self.vault.with_db_mut(|db| db.upsert_item(&row)).await?;
+            return Ok(true);
+        };
+        if local.local_only {
+            return Ok(false);
+        }
+
+        let mut remote = item_row_from_sync(item)?;
+        remote.base = local.base.clone();
+        if local.deleted || remote.deleted {
+            if !wins_over(item, &local) {
+                return Ok(false);
+            }
+            if !local.deleted {
+                remote.previous = Some(crate::vault::store::VersionedBlob {
+                    version: local.version,
+                    blob: local.blob.clone(),
+                });
+            }
+            self.vault.with_db_mut(|db| db.upsert_item(&remote)).await?;
+            return Ok(true);
+        }
+
+        let key = self.vault.require_key().await?;
+        let local_plain =
+            match crate::vault::crypto::decrypt_item(&key, local.id, local.version, &local.blob) {
+                Ok(plain) => plain,
+                Err(_) => {
+                    if wins_over(item, &local) {
+                        self.vault.with_db_mut(|db| db.upsert_item(&remote)).await?;
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
+            };
+        let remote_plain =
+            match crate::vault::crypto::decrypt_item(&key, remote.id, remote.version, &remote.blob)
+            {
+                Ok(plain) => plain,
+                Err(_) => return Ok(false),
+            };
+        let base_plain = match &local.base {
+            Some(base) => {
+                crate::vault::crypto::decrypt_item(&key, local.id, base.version, &base.blob).ok()
+            }
+            None => None,
+        };
+        let remote_later = wins_over(item, &local);
+        let choice = choose_plaintext(
+            base_plain.as_deref(),
+            &local_plain,
+            &remote_plain,
+            remote_later,
+        );
+        match choice {
+            Keep::Local => {
+                let remote_was_an_edit = match &base_plain {
+                    Some(base) => remote_plain.as_slice() != base.as_slice(),
+                    None => remote_plain != local_plain,
+                };
+                if !remote_was_an_edit {
+                    return Ok(false);
+                }
+                if remote_later {
+                    // The server already has the later clock. Re-stamp our plaintext
+                    // so the push is not rejected as stale, and keep theirs once.
+                    self.store_merged(&key, &local, &local_plain, &remote)
+                        .await?;
+                    return Ok(true);
+                }
+                let mut row = local;
+                row.previous = Some(crate::vault::store::VersionedBlob {
+                    version: remote.version,
+                    blob: remote.blob,
+                });
+                self.vault.with_db_mut(|db| db.upsert_item(&row)).await?;
+                Ok(true)
+            }
+            Keep::Remote => {
+                let local_was_an_edit = match &base_plain {
+                    Some(base) => local_plain.as_slice() != base.as_slice(),
+                    None => local_plain != remote_plain,
+                };
+                if local_was_an_edit {
+                    remote.previous = Some(crate::vault::store::VersionedBlob {
+                        version: local.version,
+                        blob: local.blob.clone(),
+                    });
+                }
+                self.vault.with_db_mut(|db| db.upsert_item(&remote)).await?;
+                Ok(true)
+            }
+            Keep::Merged(plain) => {
+                let earlier = if remote_later { &local } else { &remote };
+                self.store_merged(&key, &local, &plain, earlier).await?;
+                Ok(true)
+            }
+        }
+    }
+
+    async fn store_merged(
+        &self,
+        key: &crate::vault::crypto::VaultKey,
+        local: &crate::vault::ItemRow,
+        plain: &[u8],
+        earlier: &crate::vault::ItemRow,
+    ) -> Result<()> {
+        let version = local.version.max(earlier.version).saturating_add(1);
+        let clock = self.vault.tick_clock();
+        let blob = crate::vault::crypto::encrypt_item(key, local.id, version, plain)?;
+        let row = crate::vault::ItemRow {
+            id: local.id,
+            kind: local.kind,
+            version,
+            updated_at: clock.to_datetime(),
+            deleted: false,
+            local_only: false,
+            blob,
+            hlc: Some(clock),
+            previous: Some(crate::vault::store::VersionedBlob {
+                version: earlier.version,
+                blob: earlier.blob.clone(),
+            }),
+            base: local.base.clone(),
+        };
+        self.vault.with_db_mut(|db| db.upsert_item(&row)).await
+    }
+
+    async fn remember_base(&self) -> Result<()> {
+        let rows = self.vault.list_sync_eligible_items().await?;
+        self.vault
+            .with_db_mut(|db| {
+                for mut row in rows {
+                    row.base = Some(crate::vault::store::VersionedBlob {
+                        version: row.version,
+                        blob: row.blob.clone(),
+                    });
+                    db.upsert_item(&row)?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     async fn adopt_remote_rekey_if_needed(&self) -> Result<()> {
@@ -388,10 +534,14 @@ mod tests {
     }
 
     fn host_request(label: &str) -> CreateHostRequest {
+        host_at(label, "192.0.2.10")
+    }
+
+    fn host_at(label: &str, hostname: &str) -> CreateHostRequest {
         CreateHostRequest {
             use_default_keys: false,
             label: label.into(),
-            hostname: "192.0.2.10".into(),
+            hostname: hostname.into(),
             port: 22,
             username: "anthony".into(),
             password: None,
@@ -829,6 +979,103 @@ mod tests {
         let label_b = repo_b.list_hosts().await.unwrap()[0].label.clone();
         assert_eq!(label_a, "kept", "device A lost the newer label");
         assert_eq!(label_b, "kept", "device B kept its stale label");
+    }
+
+    #[tokio::test]
+    async fn two_devices_keep_both_field_edits() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let created = repo_a.create_host(host_request("one")).await.unwrap();
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        repo_a
+            .update_host(created.id, host_request("from-a"))
+            .await
+            .unwrap();
+        engine_a.sync_now().await.unwrap();
+        let repo_b = VaultRepository::new(Arc::clone(&device_b));
+        repo_b
+            .update_host(created.id, host_at("one", "192.0.2.11"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        let host_a = repo_a.list_hosts().await.unwrap().remove(0);
+        let host_b = repo_b.list_hosts().await.unwrap().remove(0);
+        assert_eq!(host_a.label, "from-a");
+        assert_eq!(host_a.hostname, "192.0.2.11");
+        assert_eq!(host_b.label, "from-a");
+        assert_eq!(host_b.hostname, "192.0.2.11");
+    }
+
+    #[tokio::test]
+    async fn a_delete_is_not_resurrected_by_an_old_copy() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let created = repo_a.create_host(host_request("gone")).await.unwrap();
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        repo_a.delete_host(created.id).await.unwrap();
+        engine_a.sync_now().await.unwrap();
+        engine_b.sync_now().await.unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        assert!(repo_a.list_hosts().await.unwrap().is_empty());
+        let repo_b = VaultRepository::new(device_b);
+        assert!(repo_b.list_hosts().await.unwrap().is_empty());
     }
 
     /// The first push is rejected, as a peer that wrote in between would be.

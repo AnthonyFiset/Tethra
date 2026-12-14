@@ -17,6 +17,7 @@ mod encode;
 mod engine;
 mod file;
 mod http;
+mod merge;
 mod types;
 
 pub use conflict::wins_over;

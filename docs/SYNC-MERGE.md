@@ -143,7 +143,7 @@ separate “sync now” is required for the ordinary case. The button can stay.
 | Save | Already. A vault write schedules a sync, debounced by a couple of seconds so a burst of edits is one push. |
 | Unlock | Already. Unlock schedules the same sync, which is also the sync after wake: sleep locks the vault, and the next unlock pulls. |
 | Another device’s push | Already for HTTP. `GET /v1/events` is cursor and item count only. The client pulls. The five-minute timer remains for a server with no event stream, and for the file backend. |
-| Window focus | Not yet. Focusing the app schedules the same debounced sync. |
+| Window focus | Focusing the app schedules the same debounced sync. |
 | Offline edits | They sit in the local database at their own clock. The next trigger above merges them. A push that finds the server has moved is the retry loop, not a overwrite. |
 
 A locked vault does not sync. The key is not in memory, and the HTTP client
@@ -158,12 +158,12 @@ inside the backend; a stale revision is refused the same way as HTTP.
 The rail already has a line under the vault. It should be one of these, and
 only these:
 
-- **Synced** — configured, the last attempt worked, and we have a time.
-- **Syncing** — a sync is in flight.
-- **Waiting to sync** — configured, unlocked, nothing has succeeded yet.
-- **Sync error** — the last attempt failed. The line stays short. The
+- **synced** — configured, the last attempt worked, and we have a time.
+- **syncing** — a sync is in flight.
+- **waiting to sync** — configured, unlocked, nothing has succeeded yet.
+- **sync error** — the last attempt failed. The line stays short. The
   message is in Settings, not on the rail.
-- **Unlocked** — sync is not configured.
+- **unlocked** — sync is not configured. A locked vault still says **locked**.
 
 “Synced” must not show merely because a folder or a URL is filled in.
 

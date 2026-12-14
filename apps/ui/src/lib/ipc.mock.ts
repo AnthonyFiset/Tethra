@@ -1563,6 +1563,25 @@ export function onSyncCompleted(
   });
 }
 
+export function onSyncStarted(handler: () => void): Promise<UnlistenFn> {
+  return Promise.resolve(() => {
+    void handler;
+  });
+}
+
+export function onSyncSettled(handler: () => void): Promise<UnlistenFn> {
+  return Promise.resolve(() => {
+    void handler;
+  });
+}
+
+export function copyIdentitySecret(
+  _id: string,
+  _field: "password" | "privateKey" | "publicKey",
+): Promise<void> {
+  return Promise.resolve();
+}
+
 export function onMenuCommand(
   handler: (commandId: string) => void,
 ): Promise<UnlistenFn> {

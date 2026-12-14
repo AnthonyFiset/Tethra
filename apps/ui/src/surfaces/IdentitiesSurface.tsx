@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  copyIdentitySecret,
   identityDelete,
   identityRename,
   identitySetSyncSecret,
@@ -18,6 +19,7 @@ function IdentitiesPanel(): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string>();
+  const [copiedId, setCopiedId] = useState<string>();
   const [renaming, setRenaming] = useState<IdentitySummaryDto>();
   const [renameLabel, setRenameLabel] = useState("");
   const [pendingDelete, setPendingDelete] = useState<{
@@ -27,6 +29,23 @@ function IdentitiesPanel(): React.JSX.Element {
   const [dangerReady, setDangerReady] = useState(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const armedRowRef = useRef<HTMLLIElement>(null);
+
+  async function copyField(
+    id: string,
+    field: "password" | "privateKey" | "publicKey",
+  ): Promise<void> {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await copyIdentitySecret(id, field);
+      setCopiedId(id);
+    } catch (reason) {
+      setCopiedId(undefined);
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function refresh(): Promise<void> {
     setIdentities(await listIdentities());
@@ -151,6 +170,7 @@ function IdentitiesPanel(): React.JSX.Element {
                     {identity.fingerprint ? ` · ${identity.fingerprint}` : ""}
                     {` · used by ${identity.usageCount}`}
                     {identity.syncSecret ? " · syncs" : " · local only"}
+                    {copiedId === identity.id ? " · copied" : ""}
                   </span>
                 </span>
                 {confirming ? (
@@ -174,6 +194,32 @@ function IdentitiesPanel(): React.JSX.Element {
                   </div>
                 ) : (
                   <>
+                    {identity.kind === "password" ? (
+                      <Button
+                        variant="subtle"
+                        disabled={busy || deletingId !== null}
+                        onClick={() => void copyField(identity.id, "password")}
+                      >
+                        Copy password
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          variant="subtle"
+                          disabled={busy || deletingId !== null}
+                          onClick={() => void copyField(identity.id, "privateKey")}
+                        >
+                          Copy private key
+                        </Button>
+                        <Button
+                          variant="subtle"
+                          disabled={busy || deletingId !== null}
+                          onClick={() => void copyField(identity.id, "publicKey")}
+                        >
+                          Copy public key
+                        </Button>
+                      </>
+                    )}
                     <Button
                       variant="subtle"
                       disabled={busy || deletingId !== null}
