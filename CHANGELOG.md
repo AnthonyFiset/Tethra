@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Terminal
+
+- **Blocks on the native Metal engine, design only:** [`docs/METAL-BLOCKS.md`](docs/METAL-BLOCKS.md) is the plan for headers, the sticky header, the prompt box and input methods on the Metal engine. Nothing is implemented. Auto still uses xterm.js while blocks are on, which is the decision of 2026-12-08.
+
 ## v0.6.0 — 2026-12-13
 
 ### Security
