@@ -5,6 +5,7 @@
 ### Terminal
 
 - **Blocks on the native Metal engine, design only:** [`docs/METAL-BLOCKS.md`](docs/METAL-BLOCKS.md) is the plan for headers, the sticky header, the prompt box and input methods on the Metal engine. Nothing is implemented. Auto still uses xterm.js while blocks are on, which is the decision of 2026-12-08.
+- **tmux control mode, the protocol reader:** `tmux -CC` notifications, including `%output` with its octal escapes, are read in `crates/core/src/terminal/tmux_control`. No tab uses that client yet. Host and project tabs still attach with the client that draws the screen.
 
 ## v0.6.0 — 2026-12-13
 

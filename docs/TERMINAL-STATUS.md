@@ -1,6 +1,6 @@
 # The terminal overhaul: where it stands
 
-**As of 2026-12-14.** v0.6.0 shipped the overhaul this file describes. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on.
+**As of 2026-12-14.** v0.6.0 shipped the overhaul this file describes. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on. The eight tmux display faults are still those listed under task (d) in `NEXT.md`. A reader for `tmux -CC` lives in `crates/core/src/terminal/tmux_control` and is not used by a tab yet, so the client that draws the screen is unchanged.
 
 **As of 2026-12-13.** Branch `claude/terminal-warp-parity`, with a draft PR into `main`. Not merged, not released. The notes below are the record of that branch at the release.
 Read this before you work on the terminal. The other documents answer other questions:
