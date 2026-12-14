@@ -13,7 +13,10 @@
 
 const input = JSON.parse(arg);
 const scenario = input.scenario;
-const limits = { ready: 20000, parse: 4000, box: 1500, quiet: 3000, still: 260, flood: 60000, ...(input.options || {}) };
+// `still` has to outlast the calm after which the terminal fills rows it does
+// not have (missingRows.ts, 300 ms). A shorter rest snaps the picture from
+// before that fill.
+const limits = { ready: 20000, parse: 4000, box: 1500, quiet: 3000, still: 420, flood: 60000, ...(input.options || {}) };
 
 const report = {
   name: scenario.name,
@@ -432,6 +435,17 @@ try {
     // The overlay can sit still while the terminal is still taking the output
     // just fed to it. A look then shows the previous screen.
     const buffer = term.buffer.active;
+    // The checks read the normal buffer's rows. Those can change after the
+    // active buffer has sat still: a fill of rows the terminal did not have
+    // lands there, and a look that ignores them is the previous screen.
+    const rows = hooks.rows(sessionId);
+    let rowsHash = rows.length;
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      rowsHash = Math.imul(rowsHash, 33) + row.length;
+      for (let c = 0; c < row.length; c += 1) rowsHash = Math.imul(rowsHash, 33) + row.charCodeAt(c);
+      rowsHash |= 0;
+    }
     return JSON.stringify([
       pending,
       root ? root.innerHTML.length : -1,
@@ -443,6 +457,7 @@ try {
       buffer.viewportY,
       buffer.cursorX,
       buffer.cursorY,
+      rowsHash,
     ]);
   };
 

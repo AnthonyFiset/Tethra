@@ -42,8 +42,9 @@ line, so the merge rests on the checks below, CI and a person who has worked in 
   that was read as the next prompt, so the check saw the previous short command. The hook's cut is unchanged.
   A rig session is the shell behind the port, not the bash script that chooses it, so that shell's
   `SHLVL` is 1. `sshd -T` prints `ListenAddress` with its capitals, and the keys file as one field of its line; the check compares them in lower case and accepts the path either way.
-  A replay look waits until the terminal buffer has stopped changing, and a look taken between steps
-  waits as long as a named one: a shorter rest was a picture of the previous screen.
+  A replay look waits until the rows of the normal buffer have stopped changing, and it waits
+  longer than the 300 ms the terminal stays calm before it fills rows it does not have. A look
+  taken between steps waits as long as a named one: a shorter rest was a picture of the previous screen.
   Tests that need a Unix shell are not part of the Windows job. The Windows build's unused-import failure on
   `PathBuf` (unix-only) is fixed, and a shell name on `PATH` that is not a shell is not asked to read the hooks.
   The hook files and the Rust sources the tests read stay LF on a Windows checkout,
