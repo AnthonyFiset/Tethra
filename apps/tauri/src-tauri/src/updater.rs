@@ -1,9 +1,8 @@
-//! Self-update.
+//! Self-update from GitHub Releases (`latest.json`).
 //!
-//! The first endpoint is the Tethra update service on `tethra-accounts`.
-//! GitHub Releases `latest.json` is the fallback, and it is the only endpoint
-//! a v0.6.0 install was built with, so those installs keep updating from
-//! GitHub whether or not the service is up.
+//! A compile-time `TETHRA_UPDATES_ENDPOINT`, https only, is tried first and
+//! GitHub stays the fallback. When that variable is unset or empty, the
+//! endpoint list is GitHub only, the same list v0.6.0 was built with.
 //!
 //! Payloads are minisign-verified by `tauri-plugin-updater` against
 //! `plugins.updater.pubkey`. This module does not set a public key and does
@@ -31,40 +30,34 @@ pub struct UpdateInfoDto {
 pub const GITHUB_LATEST_JSON: &str =
     "https://github.com/AnthonyFiset/Tethra/releases/latest/download/latest.json";
 
-/// Default update-service manifest. Not a secret. A compile-time
-/// `TETHRA_UPDATES_ENDPOINT` replaces it; GitHub stays second.
-pub const DEFAULT_SERVICE_ENDPOINT: &str =
-    "https://tethra-accounts.azurewebsites.net/updates/{{target}}/{{arch}}/{{current_version}}";
-
 /// Endpoints in the order the updater tries them.
+///
+/// `None`, empty, or the GitHub URL itself is GitHub only. Any other value is
+/// tried first, then GitHub.
 pub fn updater_endpoints(service: Option<&str>) -> Vec<String> {
-    let first = service
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_SERVICE_ENDPOINT);
-    let mut urls = vec![first.to_string()];
-    if first != GITHUB_LATEST_JSON {
-        urls.push(GITHUB_LATEST_JSON.to_string());
+    let service = service.map(str::trim).filter(|value| !value.is_empty());
+    match service {
+        Some(url) if url != GITHUB_LATEST_JSON => {
+            vec![url.to_string(), GITHUB_LATEST_JSON.to_string()]
+        }
+        _ => vec![GITHUB_LATEST_JSON.to_string()],
     }
-    urls
 }
 
-/// `None` means keep the endpoints in `tauri.conf.json`. An empty value and
-/// any endpoint that is not https are ignored, so a bad build-time setting
-/// cannot replace the GitHub fallback.
+/// `None` means keep `tauri.conf.json`, which lists GitHub only.
+/// An empty value and any endpoint that is not https are ignored.
 pub fn endpoint_override(raw: Option<&str>) -> Option<Vec<String>> {
     let raw = raw.map(str::trim).filter(|value| !value.is_empty())?;
-    let urls = updater_endpoints(Some(raw));
-    if urls.iter().any(|url| !url.starts_with("https://")) {
+    if !raw.starts_with("https://") {
         return None;
     }
-    Some(urls)
+    Some(updater_endpoints(Some(raw)))
 }
 
 fn build_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app.updater_builder();
-    // Pubkey stays the one in tauri.conf.json. Only an https build-time URL
-    // replaces the endpoint list, and GitHub is still on that list.
+    // Pubkey stays the one in tauri.conf.json. An https build-time URL is
+    // inserted ahead of GitHub. Unset leaves the config list, which is GitHub.
     if let Some(urls) = endpoint_override(option_env!("TETHRA_UPDATES_ENDPOINT"))
         && let Ok(parsed) = urls
             .iter()
@@ -143,37 +136,33 @@ pub async fn update_install(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DEFAULT_SERVICE_ENDPOINT, GITHUB_LATEST_JSON, endpoint_override, updater_endpoints,
-    };
+    use super::{GITHUB_LATEST_JSON, endpoint_override, updater_endpoints};
 
     const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBRjBGRTY4MDU4RDRFRjIKUldUeVRvMEZhUDd3MmdvREZydThBUXhDaVJsTnZrMFFTcm92VGxhK3gxMWJDQ014S3hraHZQdUwK";
 
     #[test]
-    fn service_is_first_and_github_stays_second() {
-        assert_eq!(
-            updater_endpoints(None),
-            vec![
-                DEFAULT_SERVICE_ENDPOINT.to_string(),
-                GITHUB_LATEST_JSON.to_string(),
-            ]
-        );
-        let custom = updater_endpoints(Some("  https://updates.example/latest.json  "));
+    fn unset_endpoint_is_github_only() {
+        let github = vec![GITHUB_LATEST_JSON.to_string()];
+        assert_eq!(updater_endpoints(None), github);
+        assert_eq!(updater_endpoints(Some("")), github);
+        assert_eq!(updater_endpoints(Some("  ")), github);
+        assert_eq!(updater_endpoints(Some(GITHUB_LATEST_JSON)), github);
+        let custom = updater_endpoints(Some(
+            "  https://updates.example.com/updates/{{target}}/{{arch}}/{{current_version}}  ",
+        ));
         assert_eq!(
             custom,
             vec![
-                "https://updates.example/latest.json".to_string(),
+                "https://updates.example.com/updates/{{target}}/{{arch}}/{{current_version}}"
+                    .to_string(),
                 GITHUB_LATEST_JSON.to_string(),
             ]
         );
-        assert_eq!(
-            updater_endpoints(Some(GITHUB_LATEST_JSON)),
-            vec![GITHUB_LATEST_JSON.to_string()]
-        );
         assert!(endpoint_override(None).is_none());
         assert!(endpoint_override(Some("  ")).is_none());
-        assert!(endpoint_override(Some("http://insecure.example/latest.json")).is_none());
-        let over = endpoint_override(Some("https://updates.example/latest.json")).unwrap();
+        assert!(endpoint_override(Some("http://updates.example.com/latest.json")).is_none());
+        let over = endpoint_override(Some("https://updates.example.com/latest.json")).unwrap();
+        assert_eq!(over[0], "https://updates.example.com/latest.json");
         assert_eq!(over[1], GITHUB_LATEST_JSON);
     }
 
@@ -191,7 +180,7 @@ mod tests {
             .collect();
         let expected = updater_endpoints(None);
         assert_eq!(endpoints, expected);
-        assert_eq!(endpoints[1], GITHUB_LATEST_JSON);
+        assert_eq!(endpoints, vec![GITHUB_LATEST_JSON]);
         assert_eq!(config["bundle"]["createUpdaterArtifacts"], true);
     }
 }

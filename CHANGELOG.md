@@ -4,7 +4,7 @@
 
 ### Updates
 
-- **Updater endpoint:** the app asks the Tethra update service on `tethra-accounts` first, then GitHub Releases `latest.json` if that service does not answer. The service URL is the build-time value `TETHRA_UPDATES_ENDPOINT` (https only; the default is in `tauri.conf.json` and is not a secret). Minisign checking is unchanged. Installs of v0.6.0 keep using GitHub Releases only.
+- **Updater endpoint:** a release build can try an update service before GitHub Releases. `release.yml` passes the repository variable `TETHRA_UPDATES_ENDPOINT` into the compile. It is empty by default. With it unset, the app lists only GitHub's `latest.json`, the same list v0.6.0 uses. An https value is tried first and GitHub stays second. Minisign checking is unchanged.
 
 ## v0.6.0 — 2026-12-13
 

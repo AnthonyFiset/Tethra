@@ -16,26 +16,28 @@ git push origin v0.6.0
 # CI: require-ci → matrix builds → undraft release → latest.json live
 ```
 
-Clients try two endpoints, in order:
+With `TETHRA_UPDATES_ENDPOINT` unset, clients poll GitHub Releases only, the
+same list v0.6.0 was built with:
 
-1. The update service on `tethra-accounts`:
-   `https://tethra-accounts.azurewebsites.net/updates/{{target}}/{{arch}}/{{current_version}}`
-2. GitHub Releases, the same URL v0.6.0 already uses:
-   `https://github.com/AnthonyFiset/Tethra/releases/latest/download/latest.json`
+`https://github.com/AnthonyFiset/Tethra/releases/latest/download/latest.json`
 
-The service URL is not a secret. Set `TETHRA_UPDATES_ENDPOINT` when compiling
-(a repository variable of that name on the release workflow) to replace the
-first URL. The value must be https. An empty or non-https value leaves the
-list in `tauri.conf.json`. GitHub stays the fallback either way.
+That path **excludes prereleases**. Never mark a shipping tag as prerelease.
 
-v0.6.0 installs were built with only the GitHub URL. They do not call the
-service, and they keep receiving updates from GitHub Releases.
+A release build can try an update service first. `release.yml` passes the
+GitHub Actions repository variable `TETHRA_UPDATES_ENDPOINT` into the compile.
+It is empty unless a maintainer sets it. The value must be https. Example,
+not a real host:
 
-The GitHub path **excludes prereleases**. Never mark a shipping tag as prerelease.
-Do not tag a desktop release that lists the service first until that host
-returns the updater JSON. The placeholder container answers 200 with an HTML
-page, and the updater does not try GitHub after a 200 that is not JSON. A
-connection error or a non-2xx response does fall through to GitHub.
+`https://updates.example.com/updates/{{target}}/{{arch}}/{{current_version}}`
+
+`https://updates.example.com/latest.json` is the same manifest without the
+version in the path. When the variable is set, GitHub stays the second
+endpoint. When it is empty or not https, the app lists only the GitHub URL.
+v0.6.0 installs were built without the variable and keep polling GitHub only.
+
+Do not point a release at a host that answers 200 with a page that is not
+JSON. The updater does not try GitHub after that. A connection error or a
+non-2xx response does fall through.
 
 ## Key rotation note (2026-08-20)
 
