@@ -19,6 +19,7 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -36,6 +37,10 @@ const POST_WINDOW: Duration = Duration::from_secs(60);
 const TOKEN_WINDOW: Duration = Duration::from_secs(60 * 60);
 const MAX_PUBLISH_BODY: usize = 8 * 1024;
 const MAX_BLOB_BYTES: usize = 1024;
+/// 24 raw bytes in standard base64, no extra characters.
+const MAX_NONCE_B64: usize = 32;
+/// 1000 raw bytes in standard base64 (the rest of the 1024-byte blob budget).
+const MAX_CIPHERTEXT_B64: usize = 1336;
 const DEVICE_HEADER: &str = "x-tethra-device";
 
 /// What the handler asks a minter to grant. Production passes an empty role
@@ -368,8 +373,35 @@ pub(crate) struct DevicePublic {
 #[serde(deny_unknown_fields)]
 struct PublishRequest {
     device_id: Uuid,
+    #[serde(deserialize_with = "nonce_b64")]
     nonce: String,
+    #[serde(deserialize_with = "ciphertext_b64")]
     ciphertext: String,
+}
+
+fn nonce_b64<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    bounded_string::<D, MAX_NONCE_B64>(deserializer)
+}
+
+fn ciphertext_b64<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    bounded_string::<D, MAX_CIPHERTEXT_B64>(deserializer)
+}
+
+fn bounded_string<'de, D, const MAX: usize>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.len() > MAX {
+        return Err(de::Error::custom("field is too long"));
+    }
+    Ok(value)
 }
 
 #[derive(Debug, Serialize)]
@@ -522,6 +554,9 @@ pub(crate) async fn publish_alert(
     if body.len() > MAX_PUBLISH_BODY {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
+    // Closed struct: a device id plus two length-capped base64 strings.
+    // Unknown fields are rejected. The body itself is at most 8 KiB.
+    // codeql[rust/unsafe-deserialization]
     let request: PublishRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
@@ -1057,6 +1092,15 @@ mod tests {
                 .status(),
             StatusCode::BAD_REQUEST
         );
+        let long_nonce = "A".repeat(MAX_NONCE_B64 + 1);
+        let long =
+            format!(r#"{{"device_id":"{id}","nonce":"{long_nonce}","ciphertext":"{ciphertext}"}}"#);
+        assert_eq!(
+            call(&router, authed("POST", "/v1/alerts", Some(&long)))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]
@@ -1111,9 +1155,9 @@ mod tests {
             let sent = publisher.sent.lock().unwrap();
             assert_eq!(sent.len(), 1);
             let body: serde_json::Value = serde_json::from_str(&sent[0].1).unwrap();
-        assert!(body.get("host_label").is_none());
-        assert!(body.get("state").is_none());
-        assert_eq!(body["device_id"], id.to_string());
+            assert!(body.get("host_label").is_none());
+            assert!(body.get("state").is_none());
+            assert_eq!(body["device_id"], id.to_string());
         }
 
         let stream = {
