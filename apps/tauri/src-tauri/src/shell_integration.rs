@@ -64,7 +64,9 @@ fn wrap(
 /// The shell `program` is, if there is a hook for it.
 fn hook_shell(program: &Path) -> Option<HookShell> {
     let name = program.file_name()?.to_str()?.to_ascii_lowercase();
-    if name.contains("zsh") {
+    if name.contains("pwsh") || name.contains("powershell") {
+        Some(HookShell::PowerShell)
+    } else if name.contains("zsh") {
         Some(HookShell::Zsh)
     } else if name.contains("bash") {
         Some(HookShell::Bash)
