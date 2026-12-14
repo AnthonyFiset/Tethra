@@ -7,6 +7,7 @@ mod endpoint;
 #[cfg(feature = "sync-http")]
 mod http;
 mod prompt;
+mod redact;
 #[cfg(feature = "sync-http")]
 mod stream;
 
@@ -173,7 +174,8 @@ const OUTPUT_LIMIT: usize = 4_000;
 const SELECTION_LIMIT: usize = 2_000;
 
 fn bounded(text: &str, limit: usize) -> String {
-    let text = text.trim();
+    let text = redact::redact_secrets(text).trim().to_string();
+    let text = text.as_str();
     let count = text.chars().count();
     if count <= limit {
         return text.to_string();
@@ -185,10 +187,16 @@ fn bounded(text: &str, limit: usize) -> String {
 fn build_user_message(ctx: &AssistContext, prompt: &str, explain_mode: bool) -> String {
     let location = if ctx.is_local { "local" } else { "remote" };
     let mut parts = vec![
-        format!("Host: {} ({location})", ctx.host_label),
+        format!(
+            "Host: {} ({location})",
+            redact::redact_secrets(&ctx.host_label)
+        ),
         format!("Shell: {}", ctx.shell.as_deref().unwrap_or("unknown")),
         format!("OS: {}", ctx.os.as_deref().unwrap_or("unknown")),
-        format!("CWD: {}", ctx.cwd.as_deref().unwrap_or("(unknown)")),
+        format!(
+            "CWD: {}",
+            redact::redact_secrets(ctx.cwd.as_deref().unwrap_or("(unknown)"))
+        ),
     ];
     if let Some(command) = ctx.last_command.as_deref().filter(|c| !c.trim().is_empty()) {
         parts.push(format!(
@@ -211,6 +219,7 @@ fn build_user_message(ctx: &AssistContext, prompt: &str, explain_mode: bool) -> 
             parts.push(format!("Recent terminal output:\n```\n{tail}\n```"));
         }
     }
+    let prompt = redact::redact_secrets(prompt);
     let task = if explain_mode {
         format!("Explain / help with:\n{prompt}")
     } else {
@@ -302,5 +311,23 @@ mod tests {
         );
         assert!(with_output.contains("nginx failed"), "{with_output}");
         assert!(with_output.contains("Shell: unknown"), "{with_output}");
+    }
+
+    #[test]
+    fn a_secret_in_the_output_is_not_sent() {
+        let message = build_user_message(
+            &AssistContext {
+                host_label: "local".into(),
+                is_local: true,
+                include_output: true,
+                transcript_tail: "OPENAI_API_KEY=sk-live-secret-value-1234\nok".into(),
+                ..Default::default()
+            },
+            "what happened",
+            true,
+        );
+        assert!(!message.contains("sk-live"), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+        assert!(message.contains("ok"), "{message}");
     }
 }

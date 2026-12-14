@@ -217,7 +217,7 @@ function ApiKeyEditor({
     initial?.model ?? preset.defaultModel ?? "",
   );
   const [apiKey, setApiKey] = useState("");
-  const [syncSecret, setSyncSecret] = useState(initial?.syncSecret ?? false);
+  const [syncSecret, setSyncSecret] = useState(initial?.syncSecret ?? true);
   const [models, setModels] = useState<string[]>(
     initial?.model ? [initial.model] : [],
   );
@@ -526,7 +526,7 @@ function ApiKeyEditor({
             checked={syncSecret}
             onChange={(event) => setSyncSecret(event.target.checked)}
           />
-          Sync this key to other devices
+          Sync this key to your other devices. It stays encrypted; the sync server cannot read it.
         </label>
       </form>
     </Dialog>
