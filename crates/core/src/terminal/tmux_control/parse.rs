@@ -169,6 +169,13 @@ impl Parser {
         out
     }
 
+    /// Bytes of a line that has not ended. Used when the client exits and the
+    /// rest of the stream is a shell again.
+    pub fn take_pending(&mut self) -> Vec<u8> {
+        self.skip = false;
+        std::mem::take(&mut self.buf)
+    }
+
     fn line(&mut self, line: Vec<u8>) -> Item {
         if let Some(number) = self.block {
             if let Some(notice) = notice_of(&line) {

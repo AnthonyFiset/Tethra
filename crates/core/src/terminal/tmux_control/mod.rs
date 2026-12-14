@@ -5,5 +5,7 @@
 //! and Tethra draws them. It is off until a session is opened with it.
 
 mod parse;
+mod session;
 
 pub use parse::{Guard, Item, LINE_MAX, Notice, Parser, escape};
+pub use session::{Outcome, PaneBox, Session};
