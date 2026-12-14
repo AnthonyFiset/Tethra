@@ -435,6 +435,9 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
       [keysFile, keysFile.replace(/^\/private/, "")].some((path) => keysText.includes(path)),
       `sshd authorized keys: ${JSON.stringify(keysLines)}`,
     );
+    // sshd -T on Linux prints these in lower case. macOS prints the keyword
+    // as it was written, and leaves out a default it was not asked to change.
+    const folded = effective.map((line) => line.toLowerCase());
     const flags = [
       "authorizedkeyscommand none",
       "permituserrc no",
@@ -444,12 +447,13 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
       "passwordauthentication no",
       "kbdinteractiveauthentication no",
     ];
-    const missing = flags.filter((line) => !effective.includes(line));
-    assert.deepEqual(
-      missing,
-      [],
-      effective.filter((line) => /authorized|permit|allowagent|hostbased|password|kbdinteractive/.test(line)).join("\n"),
-    );
+    const wrong = flags.flatMap((want) => {
+      const keyword = want.slice(0, want.indexOf(" "));
+      const lines = folded.filter((line) => line === keyword || line.startsWith(`${keyword} `));
+      if (lines.length === 0 || lines.includes(want)) return [];
+      return [`${want}, sshd says ${lines.join(" | ")}`];
+    });
+    assert.deepEqual(wrong, []);
     const shown = spawnSync("ssh-keygen", ["-lf", `${host.dir}/etc/host_ed25519.pub`], { encoding: "utf8" });
     assert.equal(shown.stdout.split(" ")[1], host.fingerprint);
     assert.equal(host.key, `${host.dir}/etc/client_ed25519`);
