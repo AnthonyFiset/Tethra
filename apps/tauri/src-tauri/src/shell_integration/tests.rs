@@ -967,14 +967,10 @@ fn powershell_starts_with_the_hook_and_does_not_write_a_profile() {
     let account = Account::new(&[]);
     let home = account.home();
     let wrapped = wrap(spec("pwsh.exe"), true, Some(&home), NOTHING);
+    let bootstrap = format!(". '{}'", home.join(".tethra/shell/bootstrap.ps1").display());
     assert_eq!(
         wrapped.args,
-        [
-            "-NoProfile",
-            "-NoExit",
-            "-Command",
-            format!(". '{}'", home.join(".tethra/shell/bootstrap.ps1").display()),
-        ]
+        ["-NoProfile", "-NoExit", "-Command", bootstrap.as_str()]
     );
     let hook = told(&wrapped, "TETHRA_PWSH_HOOK").expect("the hook");
     assert!(hook.ends_with("tethra.ps1"), "{hook}");
