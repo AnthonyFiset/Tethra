@@ -374,6 +374,9 @@ struct PublishRequest {
 
 #[derive(Debug, Serialize)]
 struct FanoutBody<'a> {
+    /// The publisher's registered id. It is already known to the server, and
+    /// the receiver needs it as associated data. It is not a host name.
+    device_id: Uuid,
     nonce: &'a str,
     ciphertext: &'a str,
 }
@@ -546,6 +549,7 @@ pub(crate) async fn publish_alert(
         Err(err) => return book_status(err).into_response(),
     };
     let fanout = match serde_json::to_string(&FanoutBody {
+        device_id: request.device_id,
         nonce: &request.nonce,
         ciphertext: &request.ciphertext,
     }) {
@@ -902,8 +906,8 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(data).unwrap();
         assert_eq!(parsed["nonce"], nonce);
         assert_eq!(parsed["ciphertext"], ciphertext);
+        assert_eq!(parsed["device_id"], publisher.to_string());
         assert!(parsed.get("host_label").is_none());
-        assert!(parsed.get("device_id").is_none());
         assert!(parsed.get("state").is_none());
     }
 
@@ -1105,8 +1109,9 @@ mod tests {
             let sent = publisher.sent.lock().unwrap();
             assert_eq!(sent.len(), 1);
             let body: serde_json::Value = serde_json::from_str(&sent[0].1).unwrap();
-            assert!(body.get("host_label").is_none());
-            assert!(body.get("device_id").is_none());
+        assert!(body.get("host_label").is_none());
+        assert!(body.get("state").is_none());
+        assert_eq!(body["device_id"], id.to_string());
         }
 
         let stream = {

@@ -286,12 +286,17 @@ missing or the hub is unreachable.
 ```
 
 `device_id` is how the server applies the per-device rate limit and the
-revocation check. It is not a secret (the server already stores it). The
-fan-out object drops it. What Web PubSub and the SSE stream carry is only:
+revocation check. It is not a secret (the server already stores it). Web
+PubSub and the SSE stream carry the same id beside the blob, because the
+receiver binds it into the associated data and cannot learn it from the
+ciphertext first:
 
 ```json
-{ "nonce": "<base64>", "ciphertext": "<base64>" }
+{ "device_id": "<uuid>", "nonce": "<base64>", "ciphertext": "<base64>" }
 ```
+
+That id is the random device id, not a host name. `host_label` and `state`
+stay inside the ciphertext.
 
 The handler checks the bearer, the device, the rate limit, and the size. The
 decoded nonce plus ciphertext must be at most 1024 bytes, and the nonce must
