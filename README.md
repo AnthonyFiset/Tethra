@@ -63,6 +63,7 @@ Fuller notes: [`SECURITY.md`](SECURITY.md).
 | [`HANDOFF.md`](HANDOFF.md) | Agent brief: landmines, verify, release |
 | [`PROJECT.md`](PROJECT.md) | Architecture + hard rules |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute (catalogs first) |
+| [`docs/SHELLS.md`](docs/SHELLS.md) | Which shells get command blocks |
 
 ## License
 
