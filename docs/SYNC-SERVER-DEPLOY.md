@@ -161,6 +161,12 @@ The Container App is configured with these environment variables (see
   access key percent-encoded. Leave it unset to keep both in memory. Store the
   value in Key Vault (`tethra-kv`) and reference it from the Container App.
   The server will not start if the variable is set and Redis cannot be reached.
+- `TETHRA_SYNC_DATABASE_URL` (optional): Postgres for the device verifier.
+  Use `sslmode=verify-full` so the certificate is checked (`sslmode=require`
+  encrypts but does not check it). Leave it unset to keep `device-auth.json`.
+  An existing file is copied in once if the table is empty. The server will
+  not start if the variable is set and Postgres cannot be reached. Store the
+  URL in Key Vault, same as Redis.
 
 **Never commit these values to this repo.** They are set in the Container App's
 configuration in Azure Portal.
@@ -169,10 +175,12 @@ configuration in Azure Portal.
 
 The sync server's `/data` directory is an **Azure Files** mount
 (`tethrastorage` storage account, `tethra-sync-data` file share, 100 GiB quota).
-Data survives container restarts and re-deployments. The device verifier
-(`device-auth.json`) and vault ciphertext are stored here as JSON files.
-Device sessions and the sign-in rate limit stay in memory unless
-`TETHRA_SYNC_REDIS_URL` is set; they are not written to the share.
+Data survives container restarts and re-deployments. Vault ciphertext is
+stored here as JSON files. The device verifier is `device-auth.json` in this
+share unless `TETHRA_SYNC_DATABASE_URL` is set, in which case the file is
+imported once into Postgres and then left alone. Device sessions and the
+sign-in rate limit stay in memory unless `TETHRA_SYNC_REDIS_URL` is set; they
+are not written to the share.
 
 ## Future automation
 
