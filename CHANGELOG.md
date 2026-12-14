@@ -9,6 +9,10 @@
 - **The app's own build:** Vite 6.4.6, `source-map-js` 1.3.0 and `nanoid` 3.3.20. Tauri is 2.12.7, the newest 2.12 that still links the same GTK as the window-decoration plugin. Window material effects use the same `window-vibrancy` 0.8.1 that Tauri links, so the Mac build does not link that library twice.
 - **Compatible fixes in libraries the app already uses:** rustls 0.23.49, tokio 1.54.2, serde_json 1.0.157, pageant 0.2.5, and the patch releases of cookie, url, quinn, rustix, webpki and the elliptic-curve crates. Nothing here changes how a connection, a vault or a terminal behaves.
 
+### Fixed
+
+- **A command run beside an open tab no longer overflows the stack in a debug build.** With `russh` 0.66 the future that runs that command is large enough that, with the frames above it, a thread on the usual 2MB stack aborted. Those pieces of the future are boxed, so the stack frame fits again.
+
 ## v0.6.0 — 2026-12-13
 
 ### Security

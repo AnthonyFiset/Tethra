@@ -915,7 +915,9 @@ impl SessionManager {
             let mut turn = None;
             let before = self.links.so_far(host_id);
             let mut host = self.hosts.get(host_id).await?;
-            let open = self.exec_on_open(&host, cmd, input, clock.left(), &mut turn);
+            // Boxed: russh 0.66 makes this future's debug poll frame large
+            // enough that, with the frames above it, a 2MB test thread overflows.
+            let open = Box::pin(self.exec_on_open(&host, cmd, input, clock.left(), &mut turn));
             if let Some(outcome) = open.await {
                 return outcome;
             }
@@ -935,13 +937,13 @@ impl SessionManager {
             turn = Some(tried);
             if look_again {
                 host = self.hosts.get(host_id).await?;
-                let open = self.exec_on_open(&host, cmd, input, clock.left(), &mut turn);
+                let open = Box::pin(self.exec_on_open(&host, cmd, input, clock.left(), &mut turn));
                 if let Some(outcome) = open.await {
                     return outcome;
                 }
             }
 
-            let link = self.connect(&host, None);
+            let link = Box::pin(self.connect(&host, None));
             let link = clock.while_connecting(&host, link).await?;
             if let (Err(Error::HostKeyRejected), Some(turn)) = (&link, &mut turn) {
                 turn.refused = Some(Instant::now());
@@ -952,7 +954,7 @@ impl SessionManager {
             self.links.keep(host_id, &link);
             drop(turn);
             let left = clock.left();
-            exec_on(link, place, cmd, input, left, left)
+            Box::pin(exec_on(link, place, cmd, input, left, left))
                 .await
                 .map_err(Error::from)?
         };
