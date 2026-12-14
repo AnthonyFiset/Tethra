@@ -426,8 +426,16 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
       .map((line) => line.toLowerCase());
     assert.deepEqual(listens.sort(), [host.port, host.bashPort].map((port) => `listenaddress 127.0.0.1:${port}`));
     // What sshd would read in ~/.ssh, run from there or put there.
-    for (const line of [
-      `authorizedkeysfile ${host.dir}/etc/authorized_keys`,
+    // The keys file is one field of the line. A newer sshd prints the
+    // directory without the /private prefix macOS puts on /var.
+    const keysFile = `${host.dir}/etc/authorized_keys`;
+    const keysLines = effective.filter((line) => line.toLowerCase().startsWith("authorizedkeysfile"));
+    const keysText = keysLines.join("\n").replaceAll('"', "");
+    assert.ok(
+      [keysFile, keysFile.replace(/^\/private/, "")].some((path) => keysText.includes(path)),
+      `sshd authorized keys: ${JSON.stringify(keysLines)}`,
+    );
+    const flags = [
       "authorizedkeyscommand none",
       "permituserrc no",
       "permituserenvironment no",
@@ -435,9 +443,13 @@ describe("a host rig that is up", { skip: noBash || notAsked }, () => {
       "hostbasedauthentication no",
       "passwordauthentication no",
       "kbdinteractiveauthentication no",
-    ]) {
-      assert.ok(effective.includes(line), `sshd does not have "${line}"`);
-    }
+    ];
+    const missing = flags.filter((line) => !effective.includes(line));
+    assert.deepEqual(
+      missing,
+      [],
+      effective.filter((line) => /authorized|permit|allowagent|hostbased|password|kbdinteractive/.test(line)).join("\n"),
+    );
     const shown = spawnSync("ssh-keygen", ["-lf", `${host.dir}/etc/host_ed25519.pub`], { encoding: "utf8" });
     assert.equal(shown.stdout.split(" ")[1], host.fingerprint);
     assert.equal(host.key, `${host.dir}/etc/client_ed25519`);
