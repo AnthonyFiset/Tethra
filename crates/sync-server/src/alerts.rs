@@ -94,7 +94,6 @@ enum Transport {
 }
 
 pub struct Alerts {
-    data_dir: PathBuf,
     book: Mutex<DeviceBook>,
     limits: AlertRateLimiter,
     sse: broadcast::Sender<String>,
@@ -234,29 +233,23 @@ impl DeviceBook {
         Self { path, file }
     }
 
-    fn ensure_vault_id(&mut self, data_dir: &Path) -> Result<Uuid, BookError> {
+    /// `minted` is true when this call created the id, so the caller can
+    /// write it back onto the device-auth record.
+    fn ensure_vault_id(&mut self, known: Option<Uuid>) -> Result<(Uuid, bool), BookError> {
         if let Some(id) = self.file.vault_id {
-            return Ok(id);
+            return Ok((id, false));
         }
-        let from_record = device_auth::load_record(data_dir)
-            .ok()
-            .flatten()
-            .and_then(|record| record.vault_id);
-        let id = from_record.unwrap_or_else(Uuid::new_v4);
+        let minted = known.is_none();
+        let id = known.unwrap_or_else(Uuid::new_v4);
         self.file.vault_id = Some(id);
         self.save()?;
-        if from_record.is_none()
-            && let Some(mut record) =
-                device_auth::load_record(data_dir).map_err(|_| BookError::Io)?
-        {
-            record.vault_id = Some(id);
-            device_auth::save_record(data_dir, &record).map_err(|_| BookError::Io)?;
-        }
-        Ok(id)
+        Ok((id, minted))
     }
 
-    fn register(&mut self, data_dir: &Path, id: Uuid) -> Result<(), BookError> {
-        self.ensure_vault_id(data_dir)?;
+    fn register(&mut self, id: Uuid) -> Result<(), BookError> {
+        if self.file.vault_id.is_none() {
+            return Err(BookError::Io);
+        }
         if let Some(existing) = self.file.devices.iter().find(|row| row.device_id == id) {
             if existing.revoked {
                 return Err(BookError::Revoked);
@@ -332,7 +325,6 @@ impl Alerts {
         let (sse, _) = broadcast::channel(32);
         let streams = limits.streams;
         Self {
-            data_dir: data_dir.to_path_buf(),
             book: Mutex::new(DeviceBook::load(data_dir)),
             limits: AlertRateLimiter::new(limits),
             sse,
@@ -344,9 +336,34 @@ impl Alerts {
         }
     }
 
-    fn group(&self) -> Result<String, BookError> {
-        let mut book = self.book.lock().unwrap_or_else(|p| p.into_inner());
-        let id = book.ensure_vault_id(&self.data_dir)?;
+    async fn bind_vault(
+        &self,
+        devices: &dyn crate::device_store::DeviceAuthStore,
+    ) -> Result<Uuid, BookError> {
+        let known = devices
+            .load()
+            .await
+            .map_err(|_| BookError::Io)?
+            .and_then(|record| record.vault_id);
+        let (id, minted) = {
+            let mut book = self.book.lock().unwrap_or_else(|p| p.into_inner());
+            book.ensure_vault_id(known)?
+        };
+        if minted
+            && let Some(mut record) = devices.load().await.map_err(|_| BookError::Io)?
+            && record.vault_id.is_none()
+        {
+            record.vault_id = Some(id);
+            devices.save(&record).await.map_err(|_| BookError::Io)?;
+        }
+        Ok(id)
+    }
+
+    async fn group(
+        &self,
+        devices: &dyn crate::device_store::DeviceAuthStore,
+    ) -> Result<String, BookError> {
+        let id = self.bind_vault(devices).await?;
         Ok(format!("v-{id}"))
     }
 }
@@ -451,7 +468,7 @@ pub(crate) async fn list_devices(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<DeviceList>, StatusCode> {
-    require_alert_auth(&state, &headers)?;
+    require_alert_auth(&state, &headers).await?;
     let book = state.alerts.book.lock().unwrap_or_else(|p| p.into_inner());
     let devices = book
         .file
@@ -471,10 +488,14 @@ pub(crate) async fn register_device(
     headers: HeaderMap,
     Json(body): Json<DeviceBody>,
 ) -> Result<StatusCode, StatusCode> {
-    require_alert_auth(&state, &headers)?;
-    let mut book = state.alerts.book.lock().unwrap_or_else(|p| p.into_inner());
-    book.register(&state.alerts.data_dir, body.device_id)
+    require_alert_auth(&state, &headers).await?;
+    state
+        .alerts
+        .bind_vault(state.devices.as_ref())
+        .await
         .map_err(book_status)?;
+    let mut book = state.alerts.book.lock().unwrap_or_else(|p| p.into_inner());
+    book.register(body.device_id).map_err(book_status)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -483,7 +504,7 @@ pub(crate) async fn revoke_device(
     headers: HeaderMap,
     UrlPath(device_id): UrlPath<Uuid>,
 ) -> Result<StatusCode, StatusCode> {
-    require_alert_auth(&state, &headers)?;
+    require_alert_auth(&state, &headers).await?;
     let mut book = state.alerts.book.lock().unwrap_or_else(|p| p.into_inner());
     book.revoke(device_id).map_err(book_status)?;
     Ok(StatusCode::NO_CONTENT)
@@ -494,7 +515,7 @@ pub(crate) async fn mint_token(
     headers: HeaderMap,
     Json(body): Json<DeviceBody>,
 ) -> axum::response::Response {
-    if let Err(code) = require_alert_auth(&state, &headers) {
+    if let Err(code) = require_alert_auth(&state, &headers).await {
         return code.into_response();
     }
     {
@@ -506,7 +527,7 @@ pub(crate) async fn mint_token(
     if let Err(retry) = state.alerts.limits.allow_token(body.device_id) {
         return too_many(retry);
     }
-    let group = match state.alerts.group() {
+    let group = match state.alerts.group(state.devices.as_ref()).await {
         Ok(group) => group,
         Err(err) => return book_status(err).into_response(),
     };
@@ -548,7 +569,7 @@ pub(crate) async fn publish_alert(
     headers: HeaderMap,
     body: Bytes,
 ) -> axum::response::Response {
-    if let Err(code) = require_alert_auth(&state, &headers) {
+    if let Err(code) = require_alert_auth(&state, &headers).await {
         return code.into_response();
     }
     if body.len() > MAX_PUBLISH_BODY {
@@ -581,7 +602,7 @@ pub(crate) async fn publish_alert(
     if let Err(retry) = state.alerts.limits.allow_post(request.device_id) {
         return too_many(retry);
     }
-    let group = match state.alerts.group() {
+    let group = match state.alerts.group(state.devices.as_ref()).await {
         Ok(group) => group,
         Err(err) => return book_status(err).into_response(),
     };
@@ -622,7 +643,7 @@ pub(crate) async fn alert_stream(
         // on another replica. The token endpoint is how those clients connect.
         return StatusCode::CONFLICT.into_response();
     }
-    if let Err(code) = require_alert_auth(&state, &headers) {
+    if let Err(code) = require_alert_auth(&state, &headers).await {
         return code.into_response();
     }
     let device_id = match device_from_header(&headers) {

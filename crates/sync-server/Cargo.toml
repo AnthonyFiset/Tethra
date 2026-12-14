@@ -21,15 +21,20 @@ crossterm = "0.28"
 futures-core = "0.3"
 hmac = "0.12"
 inquire = "0.7"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hex = { workspace = true }
 rand = { workspace = true }
 ratatui = "0.29"
+redis = { version = "1.8.5", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
 ssh-client-core = { package = "core", path = "../core" }
 subtle = "2"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "signal", "sync", "time", "process", "io-util"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
 toml = "0.8"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = { workspace = true }
