@@ -529,6 +529,58 @@ pub(crate) async fn put_encrypted_json<T: serde::Serialize>(
     vault.with_db_mut(|db| db.upsert_item(&row)).await
 }
 
+/// Passwords, private keys, and API keys saved before sync was the default
+/// are marked to sync. The ciphertext is unchanged in kind: only the
+/// `local_only` bit and the flag inside it move. Already-syncing rows are left
+/// alone.
+pub async fn promote_secrets_for_sync(vault: &Vault) -> Result<u32> {
+    let mut changed = 0u32;
+    let identities = vault
+        .with_db(|db| db.list_items(store::ItemKind::Identity, false))
+        .await?;
+    for row in identities {
+        if !row.local_only {
+            continue;
+        }
+        let (mut identity, _) =
+            get_encrypted_json::<records::IdentityRecord>(vault, row.id).await?;
+        identity.set_sync_secret(true);
+        put_encrypted_json(
+            vault,
+            row.id,
+            store::ItemKind::Identity,
+            row.version + 1,
+            false,
+            false,
+            &identity,
+        )
+        .await?;
+        changed += 1;
+    }
+    let keys = vault
+        .with_db(|db| db.list_items(store::ItemKind::ApiKey, false))
+        .await?;
+    for row in keys {
+        if !row.local_only {
+            continue;
+        }
+        let (mut record, _) = get_encrypted_json::<records::ApiKeyRecord>(vault, row.id).await?;
+        record.sync_secret = true;
+        put_encrypted_json(
+            vault,
+            row.id,
+            store::ItemKind::ApiKey,
+            row.version + 1,
+            false,
+            false,
+            &record,
+        )
+        .await?;
+        changed += 1;
+    }
+    Ok(changed)
+}
+
 /// Decrypt a vault item into JSON.
 pub(crate) async fn get_encrypted_json<T: serde::de::DeserializeOwned>(
     vault: &Vault,

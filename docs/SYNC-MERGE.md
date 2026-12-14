@@ -40,10 +40,20 @@ delete on one device, racing a sync on another, would bring the item back.
 way until a device can say which revision it has seen. Collecting early is
 how a laptop that was in a drawer resurrects a host you deleted.
 
-Passwords and private keys sync only when that identity’s `sync_secret` is
-on. It is off by default. Hosts, projects, running-session markers, and the
-choice of which identity a host uses sync without that flag. The secret
-material stays on the device that saved it unless the flag is on.
+Hosts, projects, running-session markers, passwords, private keys, and
+assist API keys sync. A password or key saved while sync was off is marked
+to sync the next time this device syncs. The server still only sees
+ciphertext. A hardware key never leaves its device, because the vault does
+not hold that key material.
+
+There is no per-item “keep this here” switch. 1Password and Bitwarden sync
+the whole vault to every signed-in device and do not offer one. Termius
+syncs keys by default and has a single account switch for credentials, not
+a switch on each key. Tethra follows that shape with one control, under
+Vault settings: **Sync this device**. It is on. Turning it off stops this
+computer from pulling or pushing. The other devices are unchanged. The
+choice is stored next to the sync settings on this computer, not in the
+vault, so it cannot turn sync off everywhere.
 
 ## The clock
 
@@ -185,11 +195,8 @@ The public key is derived from the private key. A password identity has no
 key to copy. The page shows Copied or a short error. It does not receive
 the text.
 
-Hosts keep syncing as they do now. The password or key follows only when
-`sync_secret` is on for that identity. Turning it on is already a checkbox
-on the identity and on the host form. After this, the same checkbox is what
-makes Copy useful on the other device: the ciphertext arrives, unlock
-decrypts it, Copy reads it.
+Hosts, passwords, and private keys all ride that sync. Copy on the other
+device works after unlock because the ciphertext is already there.
 
 Signing in on a new device is the join that already exists. The device
 fetches the wrapped vault header, unlocks with the master password, and the
@@ -200,38 +207,29 @@ first sync pulls every row. No second account, no second password.
 - The server does not merge, diff, or decrypt.
 - No new cloud service. HTTP sync stays optional. Redis and Postgres stay
   optional, as they are for sessions and the verifier.
-- No rewrite of an existing vault file.
+- No change to the item format. Existing secret rows are marked to sync;
+  they are not exported in the clear.
 - No change to who may enroll, and no account system.
 - Tombstones are not collected.
 
 ## Decisions
 
-1. **New passwords and private keys.** Today `sync_secret` is off, and a
-   private key stays on the device that imported it. Recommended default:
-   leave existing identities as they are, and default **on** for a password
-   or key saved from now on. The ciphertext is what syncs. Someone who wants
-   a key to stay on one machine turns the checkbox off. This changes the
-   written rule that private keys never sync; it does not change the rule
-   that the server cannot read them.
+1. **Passwords and private keys.** Decided: sync is on for new ones and for
+   identities already in the vault. The server still cannot read them. A
+   device that must stay local uses **Sync this device**, not a checkbox on
+   each secret.
 
-2. **A field both devices changed.** Recommended default: the later clock
+2. **A field both devices changed.** Taken: the later clock
    wins that field, the other fields combine, and one previous ciphertext is
    kept. No dialog.
 
-3. **Clock.** Recommended default: the hybrid logical clock above, with
+3. **Clock.** Taken: the hybrid logical clock above, with
    `updated_at` when an item has no clock. Not wall time alone, and not the
    version counter.
 
-4. **Device id inside the clock.** Recommended default: a random UUID in
-   the local vault directory. Not the hostname, not the username, not
-   anything the server can tie to a person beyond “some device of this
-   vault.”
+4. **Device id inside the clock.** Taken: a random UUID in the local vault
+   directory. Not the hostname, not the username.
 
-5. **Showing the previous value.** Recommended default: store it, do not
-   show it yet. A control that reveals the previous password or key can
-   follow. Until then the value is only there so a bad merge is not
-   destroyed.
+5. **Showing the previous value.** Taken: store it, do not show it yet.
 
-6. **Tombstone collection.** Recommended default: do not collect. Revisit
-   when a device records the revision it has applied, and not before 30 days
-   after the delete even then.
+6. **Tombstone collection.** Taken: do not collect tombstones.

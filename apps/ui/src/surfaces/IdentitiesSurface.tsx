@@ -3,7 +3,6 @@ import {
   copyIdentitySecret,
   identityDelete,
   identityRename,
-  identitySetSyncSecret,
   listIdentities,
   type IdentitySummaryDto,
 } from "../lib/ipc";
@@ -143,6 +142,10 @@ function IdentitiesPanel(): React.JSX.Element {
   return (
     <div className="flex flex-col gap-3">
       {error && <ErrorBanner>{error}</ErrorBanner>}
+      <p className="m-0 text-micro text-fg-muted">
+        Passwords and keys are saved in the vault and synced to your other
+        devices.
+      </p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {identities.map((identity) => {
           const confirming =
@@ -169,7 +172,6 @@ function IdentitiesPanel(): React.JSX.Element {
                     {identity.kind === "sshKey" ? "SSH key" : "Password"}
                     {identity.fingerprint ? ` · ${identity.fingerprint}` : ""}
                     {` · used by ${identity.usageCount}`}
-                    {identity.syncSecret ? " · syncs" : " · local only"}
                     {copiedId === identity.id ? " · copied" : ""}
                   </span>
                 </span>
@@ -248,43 +250,6 @@ function IdentitiesPanel(): React.JSX.Element {
                     : `Used by ${identity.usageCount} host${identity.usageCount === 1 ? "" : "s"}. Force delete clears those links.`}
                 </p>
               )}
-              <label className="flex cursor-pointer items-start gap-2.5 border-t border-line pt-2">
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={identity.syncSecret}
-                  disabled={busy || deletingId !== null}
-                  onChange={(event) =>
-                    void (async () => {
-                      setBusy(true);
-                      setError(undefined);
-                      try {
-                        await identitySetSyncSecret(
-                          identity.id,
-                          event.target.checked,
-                        );
-                        await refresh();
-                      } catch (reason) {
-                        setError(String(reason));
-                      } finally {
-                        setBusy(false);
-                      }
-                    })()
-                  }
-                />
-                <span className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-ui font-medium text-fg">
-                    {identity.kind === "sshKey"
-                      ? "Sync this key to other devices"
-                      : "Sync this password to other devices"}
-                  </span>
-                  <span className="text-micro text-fg-subtle">
-                    Off by default. When on, encrypted credentials ride vault
-                    sync. Turning off stops future sync; devices that already
-                    have a copy keep it.
-                  </span>
-                </span>
-              </label>
             </li>
           );
         })}

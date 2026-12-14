@@ -984,8 +984,7 @@ impl VaultRepository {
 
     /// Import a private key file into the vault.
     ///
-    /// `sync_secret` defaults to false (device-local). When true, ciphertext
-    /// rides vault sync the same way as an opted-in password.
+    /// `sync_secret` is on for a new key. Ciphertext rides vault sync.
     pub async fn import_ssh_key_identity(
         &self,
         label: String,
@@ -1789,7 +1788,7 @@ ZPzL/y8ftsnYTWVDR71ZAAAAEHRlc3RAdGV0aHJhLmxvY2FsAQIDBA==
             other => panic!("expected private key, got {other:?}"),
         }
 
-        // Default: identity row is local_only.
+        // Imported here with sync off, so the row stays on this device until a sync promotes it.
         let row = repo
             .vault()
             .with_db(|db| db.get_item(identity.id))

@@ -212,11 +212,22 @@ interface LeftRailProps {
 
 export function vaultStateLine(
   vault: { unlocked: boolean },
-  sync: { configured: boolean; lastError: string | null; lastSyncedAt: string | null } | null | undefined,
+  sync:
+    | {
+        configured: boolean;
+        lastError: string | null;
+        lastSyncedAt: string | null;
+        deviceSync?: boolean;
+      }
+    | null
+    | undefined,
   syncing = false,
 ): { text: string; dotClass: string } {
   if (!vault.unlocked) {
     return { text: "locked", dotClass: "bg-danger" };
+  }
+  if (sync?.configured && sync.deviceSync === false) {
+    return { text: "sync off", dotClass: "bg-fg-subtle" };
   }
   if (syncing) {
     return { text: "syncing", dotClass: "bg-warning" };

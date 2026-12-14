@@ -41,4 +41,13 @@ test("the rail names the sync state and nothing else", () => {
     }).text,
     "sync error",
   );
+  assert.equal(
+    vaultStateLine(unlocked, {
+      configured: true,
+      lastError: null,
+      lastSyncedAt: "2026-12-14T00:00:00Z",
+      deviceSync: false,
+    }).text,
+    "sync off",
+  );
 });

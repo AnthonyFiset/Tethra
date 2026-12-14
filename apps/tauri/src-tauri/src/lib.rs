@@ -887,7 +887,7 @@ async fn create_host(
             username: host.username,
             password: host.password.map(SecretString::new),
             identity_id,
-            sync_secret: host.sync_secret.unwrap_or(false),
+            sync_secret: host.sync_secret.unwrap_or(true),
             color: host.color,
             shell_integration: shell_integration_from_mutation(host.shell_integration),
             tunnels,
@@ -938,7 +938,7 @@ async fn update_host(
                 username: host.username,
                 password: host.password.map(SecretString::new),
                 identity_id,
-                sync_secret: host.sync_secret.unwrap_or(false),
+                sync_secret: host.sync_secret.unwrap_or(true),
                 color: host.color,
                 shell_integration: shell_integration_from_mutation(host.shell_integration),
                 tunnels,
@@ -1019,7 +1019,7 @@ async fn identity_import(
             &key_bytes,
             passphrase.as_deref(),
             remember_passphrase,
-            sync_secret.unwrap_or(false),
+            sync_secret.unwrap_or(true),
         )
         .await
         .map_err(redacted_error)?;
@@ -1825,6 +1825,7 @@ pub fn run() {
             sync::sync_pick_folder,
             sync::sync_join_http,
             sync::sync_now,
+            sync::sync_set_device_sync,
             sync::copy_identity_secret,
             updater::update_check,
             updater::update_install,

@@ -1,6 +1,7 @@
 //! Orchestrates pull, keep the later edit, then push that revision.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 
@@ -98,6 +99,8 @@ pub struct SyncEngine {
     status: tokio::sync::Mutex<SyncStatus>,
     /// One sync at a time. The interval poll and a live nudge can otherwise overlap.
     run: tokio::sync::Mutex<()>,
+    /// This device takes part in sync. Off means no pull and no push.
+    participating: AtomicBool,
 }
 
 impl SyncEngine {
@@ -112,6 +115,7 @@ impl SyncEngine {
             backend,
             cursor: tokio::sync::Mutex::new(SyncCursor::default()),
             run: tokio::sync::Mutex::new(()),
+            participating: AtomicBool::new(true),
             status: tokio::sync::Mutex::new(SyncStatus {
                 configured: true,
                 backend_kind,
@@ -122,6 +126,16 @@ impl SyncEngine {
 
     pub async fn status(&self) -> SyncStatus {
         self.status.lock().await.clone()
+    }
+
+    /// When false, [`sync_now`](Self::sync_now) does not pull or push.
+    /// The vault on this device stays as it is.
+    pub fn set_participating(&self, on: bool) {
+        self.participating.store(on, Ordering::SeqCst);
+    }
+
+    pub fn participating(&self) -> bool {
+        self.participating.load(Ordering::SeqCst)
     }
 
     /// Publish the local password-wrapped vault header so another device can
@@ -198,6 +212,15 @@ impl SyncEngine {
         if !self.vault.is_unlocked().await? {
             return Err(Error::VaultLocked);
         }
+        if !self.participating() {
+            let cursor = self.cursor.lock().await.0.clone();
+            return Ok(SyncReport {
+                pulled: 0,
+                applied: 0,
+                pushed: 0,
+                cursor,
+            });
+        }
 
         let result = self.sync_now_inner().await;
         match &result {
@@ -225,6 +248,8 @@ impl SyncEngine {
         // Seeds the shared header on a fresh backend, and refuses to run at all
         // when this device's vault key differs from the one already published.
         self.publish_header().await?;
+        // Identities saved when secrets stayed on one device start syncing.
+        crate::vault::promote_secrets_for_sync(&self.vault).await?;
 
         // A stale push is rejected with nothing written. Read the whole vault
         // again and retry. Four attempts covers a peer pushing between them.
@@ -587,7 +612,7 @@ mod tests {
         let backend_a = Arc::new(FileBackend::new(&sync_dir));
         let engine_a = SyncEngine::new(Arc::clone(&device_a), backend_a, "file");
         let report = engine_a.sync_now().await.unwrap();
-        assert_eq!(report.pushed, 1); // host only; identity is local_only
+        assert_eq!(report.pushed, 2); // host and the password, promoted onto sync
 
         let device_b = vault_at(&root.path().join("b")).await;
         let backend_b = Arc::new(FileBackend::new(&sync_dir));
@@ -605,19 +630,18 @@ mod tests {
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].id, created.id);
         assert_eq!(hosts[0].label, "lab");
-        assert!(!hosts[0].has_password); // identity stayed on device A
-        assert!(!hosts[0].sync_secret);
+        assert!(hosts[0].has_password);
+        assert!(hosts[0].sync_secret);
 
         let host = repo_b.get_host(created.id).await.unwrap();
-        let err = repo_b.credentials_for(&host).await.unwrap_err();
-        assert!(matches!(err, Error::IdentityNotFound(_)));
-        let msg = err.to_string();
-        assert!(
-            msg.contains("credentials not available on this device"),
-            "unexpected message: {msg}"
-        );
+        match repo_b.credentials_for(&host).await.unwrap() {
+            AuthMaterial::Password { ref password } => {
+                assert_eq!(password.expose(), "s3cret");
+            }
+            _ => panic!("expected password"),
+        }
 
-        // Peer can attach a local password (optionally with sync_secret).
+        // A later edit on B replaces it and syncs back.
         let updated = repo_b
             .update_host(
                 created.id,
@@ -979,6 +1003,122 @@ mod tests {
         let label_b = repo_b.list_hosts().await.unwrap()[0].label.clone();
         assert_eq!(label_a, "kept", "device A lost the newer label");
         assert_eq!(label_b, "kept", "device B kept its stale label");
+    }
+
+    /// A key saved while secrets stayed on one device is promoted and arrives
+    /// on the other device with the next sync.
+    #[tokio::test]
+    async fn a_local_key_reaches_the_other_device() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let key_path = root.path().join("id_ed25519");
+        let status = std::process::Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-f"])
+            .arg(&key_path)
+            .args(["-N", "", "-q"])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("skipped: ssh-keygen is not installed");
+            return;
+        };
+        assert!(status.success(), "ssh-keygen");
+        let key_bytes = std::fs::read(&key_path).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let identity = repo_a
+            .import_ssh_key_identity("cloud".into(), &key_bytes, None, false, false)
+            .await
+            .unwrap();
+        assert!(!identity.sync_secret);
+        let created = repo_a
+            .create_host(CreateHostRequest {
+                use_default_keys: false,
+                label: "lab".into(),
+                hostname: "192.0.2.20".into(),
+                port: 22,
+                username: "anthony".into(),
+                password: None,
+                identity_id: Some(identity.id),
+                sync_secret: false,
+                color: None,
+                shell_integration: Default::default(),
+                tunnels: Vec::new(),
+                forward_agent: false,
+            })
+            .await
+            .unwrap();
+
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+        let promoted = repo_a.list_identities().await.unwrap();
+        assert!(
+            promoted
+                .iter()
+                .any(|item| item.id == identity.id && item.sync_secret)
+        );
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        let repo_b = VaultRepository::new(device_b);
+        let host = repo_b.get_host(created.id).await.unwrap();
+        match repo_b.credentials_for(&host).await.unwrap() {
+            AuthMaterial::PrivateKey { ref key, .. } => {
+                assert!(!key.expose().is_empty());
+            }
+            _ => panic!("expected the private key on device B"),
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_off_on_this_device_does_not_push() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let device = vault_at(&root.path().join("a")).await;
+        device
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo = VaultRepository::new(Arc::clone(&device));
+        repo.create_host(host_request("stays")).await.unwrap();
+        let engine = SyncEngine::new(
+            Arc::clone(&device),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine.set_participating(false);
+        let report = engine.sync_now().await.unwrap();
+        assert_eq!(report.pushed, 0);
+        assert_eq!(report.pulled, 0);
+        let (items, _) = FileBackend::new(&sync_dir)
+            .pull(&SyncCursor::default())
+            .await
+            .unwrap();
+        assert!(
+            items.is_empty(),
+            "a paused device must not publish its vault"
+        );
     }
 
     #[tokio::test]
