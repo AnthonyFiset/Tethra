@@ -15,6 +15,8 @@ import {
 } from "@tauri-apps/plugin-notification";
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
+import type { AssistAskResultDto } from "./generated/AssistAskResultDto";
+import type { AssistDeltaDto } from "./generated/AssistDeltaDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
 import type { AssistProposeResultDto } from "./generated/AssistProposeResultDto";
 import type { FileEntryDto } from "./generated/FileEntryDto";
@@ -319,8 +321,13 @@ export interface AssistContextPayload {
   cwd?: string;
   hostLabel: string;
   isLocal: boolean;
+  shell?: string;
+  os?: string;
   transcriptTail: string;
+  includeOutput?: boolean;
+  lastCommand?: string;
   lastExitCode?: number;
+  selection?: string;
 }
 
 export interface TestProviderRequest {
@@ -380,6 +387,24 @@ export function assistExplain(
     apiKeyId,
     prompt,
     context,
+  });
+}
+
+export function assistAsk(args: {
+  requestId: string;
+  apiKeyId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  return invoke<AssistAskResultDto>("assist_ask", args);
+}
+
+export function onAssistDelta(
+  handler: (delta: AssistDeltaDto) => void,
+): Promise<UnlistenFn> {
+  return listenInPage<AssistDeltaDto>("assist-delta", (event) => {
+    handler(event.payload);
   });
 }
 

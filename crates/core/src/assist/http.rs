@@ -1,7 +1,10 @@
 //! HTTP Assist providers (Anthropic, OpenAI, OpenAI-compatible).
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use serde_json::{Value, json};
+
+use super::stream::SseParser;
 
 use super::catalog::{self, AuthHeaderKind, ProviderPreset};
 use super::{AssistProvider, default_model};
@@ -449,6 +452,79 @@ impl AssistProvider for OpenAiCompatProvider {
         }
         extract_openai_text(&value)
             .ok_or_else(|| Error::Other("assist response missing text".into()))
+    }
+
+    async fn complete_stream(
+        &self,
+        system: &str,
+        user: &str,
+        on_delta: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<String> {
+        let chat = super::chat_endpoint(&self.base_url, &self.model)?;
+        let body = json!({
+            "model": chat.model,
+            "temperature": 0,
+            "stream": true,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user },
+            ],
+        });
+        let client = reqwest::Client::new();
+        let mut builder = client
+            .post(&chat.url)
+            .header("content-type", "application/json")
+            .json(&body);
+        let auth = if chat.azure {
+            AuthHeaderKind::ApiKey
+        } else {
+            self.auth
+        };
+        builder = apply_openai_auth(builder, &self.api_key, auth);
+        for (name, value) in &self.headers {
+            builder = builder.header(name, value);
+        }
+        let response = builder.send().await.map_err(|err| {
+            Error::Other(format!(
+                "assist request failed: {}",
+                scrub(&err.to_string(), &self.api_key)
+            ))
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            let bytes = response.bytes().await.map_err(|err| {
+                Error::Other(format!(
+                    "assist response decode failed: {}",
+                    scrub(&err.to_string(), &self.api_key)
+                ))
+            })?;
+            let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            return Err(provider_failure(status, &value, &self.api_key));
+        }
+        let mut parser = SseParser::new();
+        let mut all = String::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|err| {
+                Error::Other(format!(
+                    "assist response failed: {}",
+                    scrub(&err.to_string(), &self.api_key)
+                ))
+            })?;
+            let text = String::from_utf8_lossy(&chunk);
+            for delta in parser.push(&text) {
+                all.push_str(&delta);
+                on_delta(delta);
+            }
+        }
+        if let Some(tail) = parser.finish() {
+            all.push_str(&tail);
+            on_delta(tail);
+        }
+        if all.trim().is_empty() {
+            return Err(Error::Other("assist response missing text".into()));
+        }
+        Ok(all)
     }
 }
 
