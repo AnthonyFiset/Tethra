@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 — 2026-12-13
+
+### Security
+
+- **Folder downloads stay in the folder you chose:** in 0.5.1 a malicious server could write files outside the chosen folder by giving them names such as `../../.zshrc`. Those names are now left out and listed afterwards, symlinks in a downloaded folder are skipped, and a folder download stops at 128 levels or one million entries. A folder without an end no longer ends the app.
+
+### Terminal overhaul
+
+This release rebuilds the terminal after a comparison with Warp. The full list of changes follows below.
+
+- **Prompt box:** a real editor for the line you type, with the shell's cursor, multi-line commands, input methods and emoji.
+- **Command blocks:** each command's output is grouped under a header with its exit status, built from signed marks the shell reports rather than guessed from the screen.
+- **Suggestions:** earlier commands from the same tab appear dimmed behind the cursor, and in zsh 5.9 and later Tab shows a completion list.
+- **New shortcuts:** Shift+Cmd+N opens a new local tab (Shift+Cmd+T reopens a closed tab), Cmd+R lists commands, Shift+Cmd+O opens links, and Option acts as Meta.
+- **Reconnect retries:** a lost connection is tried again after 1, 2, 5, 10, 20 and 30 seconds, and host tabs keep their scrollback.
+- **Vault idle lock:** it now counts only real user activity, such as a key press, click, scroll or paste, and nothing behind the lock screen can be reached.
+- **bash 5.3:** fixes to the shell hook, including on hosts where the prompt command is an array.
+- **Windows build in CI:** a build-only Windows check now runs on every pull request and push to main.
+- The vault format and the tmux session stamp are unchanged from 0.5.1, so going back to 0.5.1 works.
+
 
 ### Terminal
 
