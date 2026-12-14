@@ -14,19 +14,23 @@
 const input = JSON.parse(arg);
 const scenario = input.scenario;
 // `still` has to outlast the calm after which the terminal fills rows it does
-// not have (missingRows.ts, CALM_MS 300) and the pause before it asks whose
-// screen a pager might still hold (LOOK_MS 100). A named look waits longer
-// (`snapStill`): on the CI Mac, Chrome once settled pager-tmux-zsh for 420 ms
-// while "sheet 1" was still on screen and "line 73" was not, then filled the
-// rows. The look is the same check; it is taken after that fill.
+// not have (missingRows.ts, CALM_MS 300). A look taken while tmux may still be
+// handing a pager's screen back waits longer (`snapStill`). That hand-back asks
+// whose screen it is (LOOK_MS 100), may wait out the gap between questions
+// (PAUSE_MS 1000), and the block chrome waits a second before it treats a
+// full-screen program as gone (TAKES_MS). 420 ms, and even 1.5 s, ends inside
+// that gap: on the CI Mac, pager-tmux-bash in WebKit and pager-tmux-zsh in
+// Chrome were both judged while "sheet 1" was still on screen. The checks are
+// the same. The look is taken after the rows have been put back.
 const limits = {
   ready: 20000,
   parse: 4000,
   box: 1500,
   quiet: 3000,
   still: 420,
-  snapStill: 1500,
-  snapQuiet: 8000,
+  // CALM + LOOK + PAUSE + TAKES, and a margin for a busy runner.
+  snapStill: 4000,
+  snapQuiet: 15000,
   flood: 60000,
   ...(input.options || {}),
 };
@@ -678,14 +682,24 @@ try {
     }
 
     if (step.snap) {
-      // Ask again for rows tmux kept: the first ask can return before the
-      // calm timer (300 ms) has armed the fill this look has to see.
-      if (step.kept) await hooks.rowsSettled(sessionId);
-      const settled = await quiet(limits.snapStill, limits.snapQuiet);
+      // A pager's look asks again for the rows tmux kept: the ask made when
+      // the bytes were parsed can return before the calm timer has armed the
+      // fill. If that second ask changes the rows, the look waits out the
+      // fill instead of photographing the page that was there.
+      const kept = Boolean(step.kept);
+      let settled = await quiet(kept ? limits.snapStill : limits.still, kept ? limits.snapQuiet : limits.quiet);
+      if (kept) {
+        const before = look();
+        await hooks.rowsSettled(sessionId);
+        if (look() !== before) {
+          settled = (await quiet(limits.snapStill, limits.snapQuiet)) && settled;
+        }
+      }
       report.snaps.push({ ...snapshot(step.snap, index, "snap"), all: hooks.rows(sessionId), settled });
     } else if (index > 0 && index % 5 === 0) {
-      // A look in the middle of things, after the same rest as a named one.
-      // A shorter rest snaps before the overlay has covered the prompt.
+      // A look in the middle of things. It is not a named look, so it does not
+      // wait out a pager handing its screen back. A shorter rest than this
+      // snapped the previous screen.
       const settled = await quiet(limits.still);
       report.snaps.push({ ...snapshot(`step ${index}`, index, "mid"), settled });
     }
