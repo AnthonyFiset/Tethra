@@ -1,6 +1,7 @@
 # Tethra roadmap
 
-_Revision 13 — 2026-12-13 (the terminal overhaul is built on a branch; v0.5.1 released: native Metal terminal + terminal fixes;
+_Revision 14 — 2026-12-14 (v0.6.0 released 2026-12-13: the terminal overhaul;
+v0.5.1 released: native Metal terminal + terminal fixes;
 v0.5.0 shipped 2026-08-31; Nov 14 sync-server fix; Azure resources provisioned for
 Phase 2 but not yet wired into code). Current plan. Filename stays `ROADMAP.md`;
 bump the revision line, not the name._
@@ -103,7 +104,7 @@ language with Overview rail + session sidebar + Finder drag-in, session
 restore across reload/restart, and the real-app QA harness
 (`scripts/app-drive.mjs`, docs/QA.md §1a) that gates terminal work in the live
 WKWebView. See `CHANGELOG.md` and PR #2. The Windows-native pass and command
-history search originally penciled for v0.5.0 move to v0.6.0.
+history search originally penciled for v0.5.0, then for v0.6.0, are v0.7.0.
 
 ### Post-v0.5.0 fix — 2026-11-14
 Sync-server bug fix: empty device-auth records on Azure Files no longer crash
@@ -126,14 +127,20 @@ default; users wanting Metal can disable blocks in Settings). Removed v0.5 fixes
 (post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay change, project
 tmux alternate-screen disable). PR #5, merged to `main` and tagged 2026-12-08.
 
-### The terminal overhaul — built 2026-12-12, not merged, not released
+### v0.6.0 — the terminal overhaul — released 2026-12-13
 
-Branch `claude/terminal-warp-parity`, after a comparison with Warp: the shell tells the app what runs with marks that
+Shipped from `claude/terminal-warp-parity` (PR #7, merge `8784d00`). After a comparison with Warp: the shell tells the app what runs with marks that
 only it can make, so that headers, Copy and Re-run no longer guess from the screen; a real editor at the prompt with
 suggestions, a list of completions and the session's commands; command blocks with dividers, a header that stays and
 keyboard selection; themes with light ones, fonts and contrast; links; host tabs that survive lost connections, sleep
-and the lock; safe paste and clipboard rules; transfers that go on where they stopped. `CHANGELOG.md` has the list,
-`docs/TERMINAL-STATUS.md` what is left before the merge. Its version is not decided.
+and the lock; safe paste and clipboard rules; transfers that go on where they stopped. `CHANGELOG.md` has the list.
+`docs/TERMINAL-STATUS.md` has the open faults and the defaults the owner has not confirmed. The owner confirmed
+Shift+Cmd+N for a new local tab, Cmd+R for the command list, Shift+Cmd+O for links, Option as Meta, a tab closing
+when its shell exits, the lock dropping connections, a write-only clipboard, and folder downloads stopping at 128
+levels or 1,000,000 entries.
+
+Windows-native chrome, command history search, live ProxyJump, FleetExec, snippets and cross-device scrollback were
+penciled for v0.6.0 and did not ship. They are v0.7.0.
 
 ### Azure resources for Phase 2 — provisioned 2026-12-07, not yet wired into code
 
@@ -172,8 +179,8 @@ plaintext vault data or keys. Accounts store identity + entitlements only.
 | SFTP no recursive folder transfer | ✅ Recursive upload/download with aggregate progress | v0.4.0 |
 | No terminal search (⌘F) | ✅ `@xterm/addon-search` find bar | v0.4.0 |
 | **No SSH agent forwarding** | ✅ Per-host opt-in (`ssh -A`) | v0.4.0 |
-| Windows is a copy-paste of the Mac build | Platform quality | v0.6.0 |
-| Jump hosts metadata-only; no FleetExec/snippets | Deferred | v0.6.0 |
+| Windows is a copy-paste of the Mac build | Platform quality | v0.7.0 |
+| Jump hosts metadata-only; no FleetExec/snippets | Deferred | v0.7.0 |
 | Mobile stub only | Deferred | Last |
 
 ---
@@ -231,7 +238,7 @@ Per-host opt-in (`forward_agent`), default off. Requests
 `auth-agent-req@openssh.com` and dumb-pipes `auth-agent@openssh.com` channels
 to the local agent (`$SSH_AUTH_SOCK` / Windows OpenSSH named pipe). Never
 parses key material. UI shows active / unavailable with the roadmap warning
-copy. Spec notes below kept for later polish (ProxyJump interaction is v0.6.0).
+copy. Spec notes below kept for later polish (ProxyJump interaction is v0.7.0).
 
 Not on any previous roadmap and it should be. If Claude Code is running on a
 remote host and needs to `git push`, it needs credentials there. Today the options
@@ -251,7 +258,7 @@ hosts and all time — "what was that docker command I ran on the VPS in June."
 Warp has this locally; you'd have it fleet-wide. Cheap given blocks exist, and
 distinctive.
 
-Also ship plain terminal search (⌘F, `@xterm/addon-search`) — currently missing.
+Plain terminal search (⌘F, `@xterm/addon-search`) shipped in v0.4.0. This item is the fleet-wide history, and it is v0.7.0.
 
 ### 3.4 Code signing
 
@@ -269,7 +276,7 @@ days after first signed installs.
 [`docs/milestones/M12.5.md`](docs/milestones/M12.5.md) Track C landed the
 foundation: a `ChromeStyle` abstraction (`'mac' | 'win' | 'linux'`) resolved once,
 `tauri-plugin-decoration`, Segoe UI Variable, caption-button clearance, system
-accent, Mica opt-in via Track B. What remains for v0.6.0 is the deeper pass —
+accent, Mica opt-in via Track B. What remains for v0.7.0 is the deeper pass —
 Fluent settings page, acrylic tuning, per-platform QA — so Windows feels native
 rather than ported.
 
@@ -288,7 +295,8 @@ macOS traffic-light inset, so one crate covers both.
 | **v0.3.1** | Version re-stamp of v0.3.0; first proven auto-update | ✅ Shipped |
 | **v0.4.0** | Agent notifications, SSH agent forwarding, code signing, port forwarding, SFTP recursive, terminal search | Table stakes + wedge notifications |
 | **v0.5.0** | Visual overhaul: blocks, invisible tmux, full-screen agents, real-app QA harness | ✅ Shipped |
-| **v0.6.0** | Windows native chrome, command history search, live ProxyJump, FleetExec, snippets, cross-device scrollback | Platform quality + fleet features |
+| **v0.6.0** | Terminal overhaul: shell-reported command blocks, prompt editor, reconnect, lock and clipboard rules | ✅ Released 2026-12-13 |
+| **v0.7.0** | Windows native chrome, command history search, live ProxyJump, FleetExec, snippets, cross-device scrollback | Platform quality + fleet features, moved from v0.6.0 |
 | **Later** | Hosted sync tier, mobile | See Part 5 |
 
 **v0.4.0 carries the wedge** — notifications are what make persistence useful
