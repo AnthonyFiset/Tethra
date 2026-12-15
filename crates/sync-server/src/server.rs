@@ -18,6 +18,9 @@ use tokio::sync::watch;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
+use uuid::Uuid;
+
+use crate::alerts::Alerts;
 use crate::config::Config;
 use crate::device_auth;
 use crate::notify::VaultHub;
@@ -85,19 +88,20 @@ impl MetricsSnapshot {
 }
 
 #[derive(Clone)]
-struct AppState {
-    backend: Arc<FileBackend>,
-    token: Option<String>,
-    metrics: Arc<Metrics>,
-    data_dir: PathBuf,
+pub(crate) struct AppState {
+    pub(crate) backend: Arc<FileBackend>,
+    pub(crate) token: Option<String>,
+    pub(crate) metrics: Arc<Metrics>,
+    pub(crate) data_dir: PathBuf,
     /// Base URL clients use to reach this server, for rewriting asset links.
     client_url: Option<String>,
     allow_enroll: bool,
     sessions: Arc<dyn crate::sessions::SessionStore>,
     rate_limit: Arc<dyn crate::rate_limit::AuthRateLimiter>,
-    devices: Arc<dyn crate::device_store::DeviceAuthStore>,
+    pub(crate) devices: Arc<dyn crate::device_store::DeviceAuthStore>,
     changes: Arc<VaultHub>,
     assist: Option<Arc<crate::assist::AssistRuntime>>,
+    pub(crate) alerts: Arc<Alerts>,
 }
 
 #[derive(Deserialize)]
@@ -169,8 +173,9 @@ pub async fn build_router(
             None
         }
     };
+    let alerts = Arc::new(Alerts::from_env(&config.data_dir));
     Ok(router_from(
-        config, metrics, stores, devices, changes, assist,
+        config, metrics, stores, devices, changes, assist, alerts,
     ))
 }
 
@@ -181,6 +186,7 @@ fn router_from(
     devices: Arc<dyn crate::device_store::DeviceAuthStore>,
     changes: Arc<VaultHub>,
     assist: Option<Arc<crate::assist::AssistRuntime>>,
+    alerts: Arc<Alerts>,
 ) -> Router {
     let backend = Arc::new(FileBackend::new(&config.data_dir));
     let token = if config.token.is_empty() {
@@ -200,6 +206,7 @@ fn router_from(
         devices,
         changes,
         assist,
+        alerts,
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -216,6 +223,23 @@ fn router_from(
                     crate::assist::MAX_BODY_BYTES,
                 )),
         )
+        .route(
+            "/v1/devices",
+            get(crate::alerts::list_devices).post(crate::alerts::register_device),
+        )
+        .route(
+            "/v1/devices/{device_id}",
+            axum::routing::delete(crate::alerts::revoke_device),
+        )
+        .route(
+            "/v1/alerts",
+            axum::routing::post(crate::alerts::publish_alert),
+        )
+        .route(
+            "/v1/alerts/token",
+            axum::routing::post(crate::alerts::mint_token),
+        )
+        .route("/v1/alerts/stream", get(crate::alerts::alert_stream))
         // Unauthenticated: payloads are minisign-verified by the client, and
         // requiring the sync token here would block updates whenever a device
         // is misconfigured — exactly when it most needs to update.
@@ -227,6 +251,25 @@ fn router_from(
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+#[cfg(test)]
+pub(crate) fn build_router_with(
+    config: &Config,
+    metrics: Arc<Metrics>,
+    alerts: Arc<Alerts>,
+) -> Result<Router, String> {
+    Ok(router_from(
+        config,
+        metrics,
+        RuntimeStores::memory(),
+        Arc::new(crate::device_store::FileDeviceAuthStore::new(
+            config.data_dir.clone(),
+        )),
+        Arc::new(VaultHub::memory()),
+        None,
+        alerts,
+    ))
 }
 
 pub async fn prepare_data_dir(data_dir: &std::path::Path) -> Result<(), String> {
@@ -372,6 +415,32 @@ async fn authorize_device(state: &AppState, headers: &HeaderMap) -> Result<Strin
     Err(StatusCode::UNAUTHORIZED)
 }
 
+pub(crate) async fn require_alert_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), StatusCode> {
+    // The open-server bypass in `authorize` is for a fresh sync box. Alerts
+    // need a real bearer: a device-auth session or the legacy shared token.
+    let Some(presented) = bearer_raw(headers) else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    match state.sessions.valid(&presented).await {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "session check failed");
+            if legacy_presented(state, &presented) {
+                return Ok(());
+            }
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    if legacy_presented(state, &presented) {
+        return Ok(());
+    }
+    Err(StatusCode::UNAUTHORIZED)
+}
+
 fn assist_denied(status: StatusCode) -> axum::response::Response {
     let body = match status {
         StatusCode::UNAUTHORIZED => r#"{"error":"unauthorized"}"#,
@@ -499,6 +568,7 @@ async fn enroll(
     let record = device_auth::DeviceAuthRecord {
         verifier,
         created_at_unix: device_auth::unix_now(),
+        vault_id: Some(Uuid::new_v4()),
     };
     state
         .devices
@@ -749,6 +819,7 @@ mod tests {
             )),
             Arc::new(VaultHub::memory()),
             None,
+            Arc::new(Alerts::from_connection(&config.data_dir, None, "alerts")),
         )
     }
 
@@ -907,6 +978,7 @@ mod tests {
             )),
             Arc::new(VaultHub::memory()),
             None,
+            Arc::new(Alerts::from_connection(&config.data_dir, None, "alerts")),
         );
         let (status, _) = call(
             &app,
@@ -1004,6 +1076,7 @@ mod tests {
             )),
             Arc::new(VaultHub::memory()),
             assist,
+            Arc::new(Alerts::from_connection(&config.data_dir, None, "alerts")),
         )
     }
 

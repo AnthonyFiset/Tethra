@@ -5,6 +5,14 @@ on:
     branches: [main, master]
   pull_request:
 
+# A new push to a pull request cancels the run that is still queued or
+# running for that PR. GitHub also drops a queued run when a newer one joins
+# the same group, even when cancel-in-progress is false, so a push to main
+# or a tag is its own group and is never cancelled.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   # setup-node and rust-cache save and restore the runner cache.
@@ -166,6 +174,14 @@ jobs:
 
       - name: Test core
         run: cargo test -p core --lib --bins --features sync-http --target x86_64-pc-windows-msvc --locked
+
+      # windows-latest has pwsh. The test skips when it is missing unless this
+      # variable is set, so a runner without PowerShell fails here instead of
+      # looking green.
+      - name: PowerShell shell integration
+        run: cargo test -p core --lib --features sync-http --target x86_64-pc-windows-msvc --locked powershell_hook_marks
+        env:
+          TETHRA_REQUIRE_PWSH: "1"
 
       - name: Test platform
         run: cargo test -p platform --target x86_64-pc-windows-msvc --locked

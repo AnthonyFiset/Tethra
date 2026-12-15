@@ -15,7 +15,7 @@ use ssh_client_core::ssh::{
 use ssh_client_core::ssh_config::{
     SshConfigHost as CoreSshConfigHost, SshConfigPreview as CoreSshConfigPreview, parse_ssh_config,
 };
-use ssh_client_core::terminal::SessionSecret;
+use ssh_client_core::terminal::{SessionSecret, plain_shell_name};
 use ssh_client_core::vault::{
     CreateHostRequest, CreateProjectRequest, HostSummary as CoreHostSummary,
     IdentityDeleteResult as CoreIdentityDeleteResult, IdentitySummary as CoreIdentitySummary,
@@ -29,6 +29,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 mod accent;
+mod alerts;
 mod app_menu;
 mod assist;
 #[cfg(all(debug_assertions, feature = "dev-profile"))]
@@ -81,6 +82,7 @@ pub(crate) struct AppState {
     sync_engine: Arc<Mutex<Option<Arc<ssh_client_core::sync::SyncEngine>>>>,
     http_backend: Arc<Mutex<Option<Arc<ssh_client_core::sync::HttpBackend>>>>,
     background_sync_gen: Arc<AtomicU64>,
+    pub(crate) alerts: Arc<alerts::AlertRuntime>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -514,6 +516,7 @@ async fn vault_unlock(
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
     sync::schedule_background_sync(app.clone(), &state);
+    alerts::ensure_started(app);
     Ok(dto)
 }
 
@@ -561,6 +564,26 @@ async fn vault_change_password(
     }
     sync::wire_vault_auth(&state).await;
     sync::schedule_background_sync(app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+async fn publish_agent_alert(
+    state: State<'_, AppState>,
+    running_session_id: String,
+    state_name: String,
+) -> Result<(), String> {
+    let id = parse_uuid(&running_session_id, "running session")?;
+    alerts::publish(&state, id, &state_name).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_alert_prefs(
+    state: State<'_, AppState>,
+    prefs: alerts::AlertPrefDto,
+) -> Result<(), String> {
+    alerts::set_prefs(&state, prefs).await;
     Ok(())
 }
 
@@ -1214,6 +1237,15 @@ async fn open_terminal(
     session_cmds::serve_terminal(&app, &state, terminal, opened).await
 }
 
+/// A local shell that was started with no hook. The UI shows one hint and
+/// leaves the tab a plain terminal.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlainShellNotice {
+    session_id: String,
+    shell: String,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn open_local_terminal(
@@ -1248,11 +1280,14 @@ async fn open_local_terminal(
     }
     let spec = shell_integration::wrap_local_shell(spec, prompt_row.unwrap_or(false));
     let secret = SessionSecret::in_environment(&spec.env);
+    let program = spec.program.to_string_lossy().into_owned();
+    // No key: the hook was not installed. The tab is a plain terminal.
+    let plain = secret
+        .is_none()
+        .then(|| plain_shell_name(&program).unwrap_or("other").to_owned());
     state
         .approval_gate
-        .approve(&Action::OpenLocalPty {
-            program: spec.program.to_string_lossy().into_owned(),
-        })
+        .approve(&Action::OpenLocalPty { program })
         .await
         .map_err(redacted_error)?;
 
@@ -1262,6 +1297,15 @@ async fn open_local_terminal(
         .map_err(|error| error.to_string())?;
     let end = handle.take_end();
     let session_id = Uuid::now_v7();
+    if let Some(name) = plain {
+        let _ = app.emit(
+            "terminal-plain-shell",
+            PlainShellNotice {
+                session_id: session_id.to_string(),
+                shell: name,
+            },
+        );
+    }
     state.local_sessions.lock().await.insert(session_id, handle);
     if native_engine.unwrap_or(false) && terminal_metal::is_available() {
         state.native_terminal.create_session(
@@ -1570,7 +1614,9 @@ pub fn run() {
                 sync_engine: Arc::new(Mutex::new(sync_engine)),
                 http_backend,
                 background_sync_gen: Arc::new(AtomicU64::new(0)),
+                alerts: Arc::new(alerts::AlertRuntime::new()),
             });
+            alerts::ensure_started(app_handle.clone());
 
             // Periodic background sync while unlocked. A live event stream, when
             // the server has one, pulls as soon as another device pushes. The
@@ -1727,6 +1773,8 @@ pub fn run() {
             vault_recover,
             vault_change_password,
             vault_lock,
+            publish_agent_alert,
+            set_alert_prefs,
             vault_get_idle_lock_secs,
             vault_set_idle_lock_secs,
             activate_custom_titlebar,

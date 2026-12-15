@@ -182,6 +182,56 @@ impl HttpBackend {
         Ok(())
     }
 
+    /// Register this install with the alert routes. Idempotent.
+    pub async fn register_alert_device(&self, device_id: uuid::Uuid) -> Result<()> {
+        let url = format!("{}/v1/devices", self.base_url);
+        let body = serde_json::to_vec(&AlertDeviceBody { device_id })?;
+        self.request_authed("POST", &url, Some(&body)).await?;
+        Ok(())
+    }
+
+    /// Post ciphertext. `device_id` is the registered id, not a host name.
+    pub async fn post_alert(&self, wire: &crate::alerts::AlertWire) -> Result<()> {
+        let url = format!("{}/v1/alerts", self.base_url);
+        let body = serde_json::to_vec(wire)?;
+        self.request_authed("POST", &url, Some(&body)).await?;
+        Ok(())
+    }
+
+    /// Short-lived receive token, or the SSE fallback when Web PubSub is unset.
+    pub async fn alert_token(&self, device_id: uuid::Uuid) -> Result<AlertToken> {
+        let url = format!("{}/v1/alerts/token", self.base_url);
+        let body = serde_json::to_vec(&AlertDeviceBody { device_id })?;
+        let bytes = self.request_authed("POST", &url, Some(&body)).await?;
+        serde_json::from_slice(&bytes).map_err(|e| Error::Sync(format!("alert token: {e}")))
+    }
+
+    /// Origin and bearer for a long-lived `GET /v1/alerts/stream`. The body is
+    /// not buffered here.
+    pub async fn alert_stream_auth(&self, device_id: uuid::Uuid) -> Result<AlertStreamAuth> {
+        self.ensure_bearer().await?;
+        let authorization = self
+            .active_auth_header()
+            .await
+            .ok_or_else(|| Error::Sync("no bearer for alerts".into()))?;
+        Ok(AlertStreamAuth {
+            url: format!("{}/v1/alerts/stream", self.base_url),
+            authorization: authorization.to_string(),
+            device_id,
+        })
+    }
+
+    async fn ensure_bearer(&self) -> Result<()> {
+        let needs = {
+            let guard = self.auth.lock().await;
+            guard.session.is_none() && guard.auth_key.is_some()
+        };
+        if needs {
+            self.refresh_session().await?;
+        }
+        Ok(())
+    }
+
     async fn request_authed(
         &self,
         method: &str,
@@ -486,6 +536,75 @@ impl SyncBackend for HttpBackend {
         let _ = self.request_authed("PUT", &url, Some(&body)).await?;
         Ok(())
     }
+}
+
+#[derive(serde::Serialize)]
+struct AlertDeviceBody {
+    device_id: uuid::Uuid,
+}
+
+/// How to listen. `url` on the Web PubSub variant is a bearer; do not log it.
+#[derive(serde::Deserialize)]
+#[serde(tag = "transport", rename_all = "lowercase")]
+pub enum AlertToken {
+    #[serde(rename = "webpubsub")]
+    WebPubSub {
+        url: String,
+        expires_in: u64,
+        group: String,
+    },
+    #[serde(rename = "sse")]
+    Sse {
+        stream: String,
+        expires_in: u64,
+        group: String,
+    },
+}
+
+impl AlertToken {
+    pub fn group(&self) -> &str {
+        match self {
+            Self::WebPubSub { group, .. } | Self::Sse { group, .. } => group,
+        }
+    }
+
+    /// Client URL when this token is for Web PubSub. It is a bearer.
+    pub fn web_pubsub_url(&self) -> Option<&str> {
+        match self {
+            Self::WebPubSub { url, .. } => Some(url),
+            Self::Sse { .. } => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for AlertToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WebPubSub {
+                expires_in, group, ..
+            } => f
+                .debug_struct("WebPubSub")
+                .field("expires_in", expires_in)
+                .field("group", group)
+                .finish_non_exhaustive(),
+            Self::Sse {
+                stream,
+                expires_in,
+                group,
+            } => f
+                .debug_struct("Sse")
+                .field("stream", stream)
+                .field("expires_in", expires_in)
+                .field("group", group)
+                .finish(),
+        }
+    }
+}
+
+pub struct AlertStreamAuth {
+    pub url: String,
+    pub authorization: String,
+    pub device_id: uuid::Uuid,
 }
 
 #[derive(serde::Serialize)]

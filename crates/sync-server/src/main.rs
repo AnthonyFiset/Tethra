@@ -6,6 +6,7 @@
 //! tethra-sync-server serve    # headless (systemd)
 //! ```
 
+mod alerts;
 mod assist;
 mod config;
 mod device_auth;
@@ -21,6 +22,7 @@ mod setup;
 mod stores;
 mod tui;
 mod updates;
+mod webpubsub;
 
 use std::path::PathBuf;
 use std::sync::Arc;
