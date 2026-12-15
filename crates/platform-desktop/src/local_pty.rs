@@ -31,6 +31,10 @@ const READ_CHUNK: usize = 64 * 1024;
 /// itself wakes the wait, so this is not how long a line can sit unread.
 #[cfg(target_os = "linux")]
 const READ_PAUSE: Duration = Duration::from_millis(5);
+/// Consecutive `EIO` while the child is still alive. A transient error during
+/// a long write is retried; one that never clears cannot pin the reader.
+#[cfg(target_os = "linux")]
+const EIO_LIMIT: Duration = Duration::from_secs(2);
 /// How long a full terminal waits before a close is noticed.
 #[cfg(target_os = "linux")]
 const WRITE_PAUSE: Duration = Duration::from_millis(20);
@@ -112,6 +116,11 @@ impl LocalPty for DesktopLocalPty {
         let place = shell_place(child.as_ref(), pair.master.as_ref());
         let (output_tx, output_rx) = mpsc::channel(OUTPUT_CAPACITY);
         let (open, closing) = mpsc::channel(1);
+        // The worker sets this as soon as the child has gone. Linux reports
+        // the same EIO for a slave that has exited and for an empty master
+        // while a long write is still in progress, so the reader has to know
+        // which one it is.
+        let child_exited = Arc::new(AtomicBool::new(false));
         // Linux reads have to wait on the terminal. The writer's non-blocking
         // flag is the master's, so a cloned reader has it too, and a read
         // that is not waiting when the program ends comes back as an error
@@ -124,7 +133,7 @@ impl LocalPty for DesktopLocalPty {
                 .as_raw_fd()
                 .ok_or_else(|| PlatformError::LocalPty("the terminal has no descriptor".into()))?;
             let fd = nix::unistd::dup(fd).map_err(local_error)?;
-            let waiting = WaitingReader::new(fd).map_err(local_error)?;
+            let waiting = WaitingReader::new(fd, Arc::clone(&child_exited)).map_err(local_error)?;
             std::thread::Builder::new()
                 .name("tethra-local-pty-reader".into())
                 .spawn(move || forward_waiting(waiting, output_tx, closing))
@@ -142,7 +151,7 @@ impl LocalPty for DesktopLocalPty {
 
         let (commands, command_rx) = std_mpsc::channel();
         let (end_tx, end_rx) = oneshot::channel();
-        let (worker, writer) = spawn_worker(command_rx, master, child, end_tx)?;
+        let (worker, writer) = spawn_worker(command_rx, master, child, end_tx, child_exited)?;
 
         Ok((
             Box::new(DesktopLocalPtySession {
@@ -222,11 +231,16 @@ impl Drop for OwnedFd {
 struct WaitingReader {
     fd: OwnedFd,
     poll: mio::Poll,
+    child_exited: Arc<AtomicBool>,
+    /// First `EIO` of the current streak, while the child is still alive.
+    eio_since: Option<Instant>,
+    /// One extra readable burst after the child has gone, then stop.
+    exit_drained: bool,
 }
 
 #[cfg(target_os = "linux")]
 impl WaitingReader {
-    fn new(fd: std::os::fd::RawFd) -> std::io::Result<Self> {
+    fn new(fd: std::os::fd::RawFd, child_exited: Arc<AtomicBool>) -> std::io::Result<Self> {
         let poll = match mio::Poll::new() {
             Ok(poll) => poll,
             Err(error) => {
@@ -245,6 +259,9 @@ impl WaitingReader {
         Ok(Self {
             fd: OwnedFd(fd),
             poll,
+            child_exited,
+            eio_since: None,
+            exit_drained: false,
         })
     }
 
@@ -258,42 +275,60 @@ impl WaitingReader {
         loop {
             match nix::unistd::read(self.fd.0, buffer) {
                 Ok(0) => return None,
-                Ok(count) => return Some(count),
+                Ok(count) => {
+                    self.eio_since = None;
+                    // Bytes were still there, so a later EIO can take one more
+                    // burst. A success is what clears the "already drained" bit.
+                    self.exit_drained = false;
+                    return Some(count);
+                }
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(nix::errno::Errno::EAGAIN) => {}
                 // EIO is what Linux says when the slave has gone, and also
                 // what it says for an empty master while the slave is still
-                // writing a long line. One error is not the end: stop only
-                // when the terminal itself reports that it has closed.
+                // writing a long line. After the child has exited it is the
+                // end (one last readable burst, then stop). While the child
+                // is alive it is retried, and a streak that never clears
+                // still ends so a missed exit cannot pin the reader.
                 Err(nix::errno::Errno::EIO) => {
-                    if output_is_closing(closing) {
-                        return None;
-                    }
-                    match self.poll.poll(&mut events, Some(READ_PAUSE)) {
-                        Ok(()) => {
-                            let readable = events.iter().any(|event| event.is_readable());
-                            let closed = events
-                                .iter()
-                                .any(|event| event.is_read_closed() || event.is_error());
-                            events.clear();
-                            if readable {
+                    if output_is_closing(closing) || self.child_has_exited() {
+                        if self.exit_drained {
+                            return None;
+                        }
+                        self.exit_drained = true;
+                        events.clear();
+                        match self.poll.poll(&mut events, Some(Duration::from_millis(20))) {
+                            Ok(()) if events.iter().any(|event| event.is_readable()) => {
+                                events.clear();
                                 continue;
                             }
-                            if closed {
-                                return None;
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                                self.exit_drained = false;
+                                continue;
                             }
-                            continue;
+                            _ => return None,
                         }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                            continue;
-                        }
-                        Err(_) => return None,
                     }
+                    let started = self.eio_since.get_or_insert_with(Instant::now);
+                    if started.elapsed() >= EIO_LIMIT {
+                        return None;
+                    }
+                    std::thread::sleep(READ_PAUSE);
+                    continue;
                 }
                 Err(_) => return None,
             }
-            if output_is_closing(closing) {
+            if output_is_closing(closing) || (self.child_has_exited() && self.exit_drained) {
                 return None;
+            }
+            // The child has gone and this read is only waiting. The same
+            // deadline as a stuck EIO applies, so a descriptor that never
+            // reports closed cannot hold the session open.
+            if self.child_has_exited() {
+                let started = self.eio_since.get_or_insert_with(Instant::now);
+                if started.elapsed() >= EIO_LIMIT {
+                    return None;
+                }
             }
             match self.poll.poll(&mut events, Some(READ_PAUSE)) {
                 Ok(()) => {}
@@ -301,6 +336,10 @@ impl WaitingReader {
                 Err(_) => return None,
             }
         }
+    }
+
+    fn child_has_exited(&self) -> bool {
+        self.child_exited.load(Ordering::Acquire)
     }
 }
 
@@ -467,6 +506,7 @@ fn spawn_worker(
     master: Box<dyn MasterPty + Send>,
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     ended: oneshot::Sender<PtyEnd>,
+    child_exited: Arc<AtomicBool>,
 ) -> Result<(JoinHandle<()>, std_mpsc::Sender<Input>)> {
     let closing = Arc::new(AtomicBool::new(false));
     let input = spawn_writer(master.as_ref(), Arc::clone(&closing))?;
@@ -497,6 +537,7 @@ fn spawn_worker(
                         let _ = reply.send(result);
                     }
                     Ok(Command::Close(reply)) => {
+                        child_exited.store(true, Ordering::Release);
                         closing.store(true, Ordering::SeqCst);
                         let kill_result = child.kill().map_err(local_error);
                         let wait_result = child.wait().map(|_| ()).map_err(local_error);
@@ -506,11 +547,14 @@ fn spawn_worker(
                     Err(std_mpsc::RecvTimeoutError::Timeout) => match child.try_wait() {
                         Ok(Some(status)) => {
                             // A write into a full terminal is still waiting.
-                            // The program has gone, so it will not read.
+                            // The program has gone, so it will not read. The
+                            // reader treats the next EIO as the end.
+                            child_exited.store(true, Ordering::Release);
                             closing.store(true, Ordering::SeqCst);
                             break exited(child.as_mut(), &status);
                         }
                         Err(_) => {
+                            child_exited.store(true, Ordering::Release);
                             closing.store(true, Ordering::SeqCst);
                             break PtyEnd::Exited {
                                 status: None,
@@ -521,6 +565,7 @@ fn spawn_worker(
                         Ok(None) => looked = Instant::now(),
                     },
                     Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                        child_exited.store(true, Ordering::Release);
                         closing.store(true, Ordering::SeqCst);
                         let _ = child.kill();
                         let _ = child.wait();
