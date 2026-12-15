@@ -89,6 +89,8 @@ import {
   onMenuCommand,
   onOsFileDrag,
   onSyncCompleted,
+  onSyncSettled,
+  onSyncStarted,
   onTerminalEvent,
   onTunnelChanged,
   onVaultLocked,
@@ -634,6 +636,7 @@ function Workspace({
   const [activeSurface, setActiveSurface] = useState<SurfaceId | null>(null);
   const [railNav, setRailNav] = useState<RailNavId>("hosts");
   const [syncInfo, setSyncInfo] = useState<SyncStatusDto>();
+  const [syncing, setSyncing] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(
     () =>
       !window.matchMedia(`(min-width: ${SURFACE_NAV_EXPAND_MIN_PX}px)`).matches,
@@ -712,6 +715,13 @@ function Workspace({
     void onHostKeyPromptOver((promptId) =>
       hostKeyPrompts.over(promptId, performance.now()),
     ).then(keep);
+    void onSyncStarted(() => setSyncing(true)).then(keep);
+    void onSyncSettled(() => {
+      setSyncing(false);
+      void syncStatus()
+        .then(setSyncInfo)
+        .catch(() => undefined);
+    }).then(keep);
     void onSyncCompleted(() => {
       void listHosts()
         .then(setHosts)
@@ -3702,6 +3712,7 @@ function Workspace({
             }
             vaultStatus={status}
             syncStatus={syncInfo}
+            syncing={syncing}
             hostCount={hosts.length}
             projectCount={projects.length}
             activeTunnelCount={activeTunnelCount}
