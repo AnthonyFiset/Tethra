@@ -175,6 +175,14 @@ jobs:
       - name: Test core
         run: cargo test -p core --lib --bins --features sync-http --target x86_64-pc-windows-msvc --locked
 
+      # windows-latest has pwsh. The test skips when it is missing unless this
+      # variable is set, so a runner without PowerShell fails here instead of
+      # looking green.
+      - name: PowerShell shell integration
+        run: cargo test -p core --lib --features sync-http --target x86_64-pc-windows-msvc --locked powershell_hook_marks
+        env:
+          TETHRA_REQUIRE_PWSH: "1"
+
       - name: Test platform
         run: cargo test -p platform --target x86_64-pc-windows-msvc --locked
 

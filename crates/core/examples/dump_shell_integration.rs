@@ -6,9 +6,11 @@
 //! ```text
 //! dump_shell_integration zsh                    the zsh hook script
 //! dump_shell_integration bash                   the bash hook script
+//! dump_shell_integration pwsh                   the PowerShell hook script
 //! dump_shell_integration local-zsh <dir>        how a local zsh tab starts, with its start-up
 //!                                               files in <dir>: files, args and env as JSON
 //! dump_shell_integration local-bash <dir>       the same for bash
+//! dump_shell_integration local-pwsh <dir>       the same for PowerShell
 //! dump_shell_integration ssh-default            the command an SSH session runs
 //! dump_shell_integration ssh-zsh                the same, forcing zsh
 //! dump_shell_integration ssh-bash               the same, forcing bash
@@ -24,14 +26,15 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use ssh_client_core::terminal::{
-    BASH_INTEGRATION, HookShell, SessionSecret, TMUX_INTEGRATION_VERSION, ZSH_INTEGRATION,
-    fill_mark_key, local_shell_plan, ssh_bash_wrapper_command, ssh_default_wrapper_command,
-    ssh_persistent_wrapper_command, ssh_zsh_wrapper_command,
+    BASH_INTEGRATION, HookShell, PWSH_HOOK, SessionSecret, TMUX_INTEGRATION_VERSION,
+    ZSH_INTEGRATION, fill_mark_key, local_shell_plan, ssh_bash_wrapper_command,
+    ssh_default_wrapper_command, ssh_persistent_wrapper_command, ssh_pwsh_wrapper_command,
+    ssh_zsh_wrapper_command,
 };
 
 const USAGE: &str = "usage: dump_shell_integration \
-zsh | bash | local-zsh <dir> | local-bash <dir> | ssh-default | ssh-zsh | ssh-bash \
-| ssh-persistent <name> | tmux-version  [--secret <hex>]";
+zsh | bash | pwsh | local-zsh <dir> | local-bash <dir> | local-pwsh <dir> | ssh-default \
+| ssh-zsh | ssh-bash | ssh-pwsh | ssh-persistent <name> | tmux-version  [--secret <hex>]";
 
 /// What the app does to open a local tab: a login shell, and no `ZDOTDIR` of
 /// the user's.
@@ -48,11 +51,14 @@ fn script_for(what: &str, argument: Option<&str>) -> Result<String, String> {
     match what {
         "zsh" => Ok(ZSH_INTEGRATION.to_string()),
         "bash" => Ok(BASH_INTEGRATION.to_string()),
+        "pwsh" => Ok(PWSH_HOOK.to_string()),
         "local-zsh" => local_plan(HookShell::Zsh, argument),
         "local-bash" => local_plan(HookShell::Bash, argument),
+        "local-pwsh" => local_plan(HookShell::PowerShell, argument),
         "ssh-default" => Ok(ssh_default_wrapper_command()),
         "ssh-zsh" => Ok(ssh_zsh_wrapper_command()),
         "ssh-bash" => Ok(ssh_bash_wrapper_command()),
+        "ssh-pwsh" => Ok(ssh_pwsh_wrapper_command()),
         "ssh-persistent" => {
             let name = argument.ok_or("ssh-persistent needs a session name")?;
             let valid = !name.is_empty()

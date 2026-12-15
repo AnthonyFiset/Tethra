@@ -15,7 +15,7 @@ use ssh_client_core::ssh::{
 use ssh_client_core::ssh_config::{
     SshConfigHost as CoreSshConfigHost, SshConfigPreview as CoreSshConfigPreview, parse_ssh_config,
 };
-use ssh_client_core::terminal::SessionSecret;
+use ssh_client_core::terminal::{SessionSecret, plain_shell_name};
 use ssh_client_core::vault::{
     CreateHostRequest, CreateProjectRequest, HostSummary as CoreHostSummary,
     IdentityDeleteResult as CoreIdentityDeleteResult, IdentitySummary as CoreIdentitySummary,
@@ -1214,6 +1214,15 @@ async fn open_terminal(
     session_cmds::serve_terminal(&app, &state, terminal, opened).await
 }
 
+/// A local shell that was started with no hook. The UI shows one hint and
+/// leaves the tab a plain terminal.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlainShellNotice {
+    session_id: String,
+    shell: String,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn open_local_terminal(
@@ -1248,11 +1257,14 @@ async fn open_local_terminal(
     }
     let spec = shell_integration::wrap_local_shell(spec, prompt_row.unwrap_or(false));
     let secret = SessionSecret::in_environment(&spec.env);
+    let program = spec.program.to_string_lossy().into_owned();
+    // No key: the hook was not installed. The tab is a plain terminal.
+    let plain = secret
+        .is_none()
+        .then(|| plain_shell_name(&program).unwrap_or("other").to_owned());
     state
         .approval_gate
-        .approve(&Action::OpenLocalPty {
-            program: spec.program.to_string_lossy().into_owned(),
-        })
+        .approve(&Action::OpenLocalPty { program })
         .await
         .map_err(redacted_error)?;
 
@@ -1262,6 +1274,15 @@ async fn open_local_terminal(
         .map_err(|error| error.to_string())?;
     let end = handle.take_end();
     let session_id = Uuid::now_v7();
+    if let Some(name) = plain {
+        let _ = app.emit(
+            "terminal-plain-shell",
+            PlainShellNotice {
+                session_id: session_id.to_string(),
+                shell: name,
+            },
+        );
+    }
     state.local_sessions.lock().await.insert(session_id, handle);
     if native_engine.unwrap_or(false) && terminal_metal::is_available() {
         state.native_terminal.create_session(

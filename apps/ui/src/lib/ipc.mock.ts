@@ -1424,6 +1424,12 @@ export function onTerminalEvent(
   });
 }
 
+export function onPlainShell(
+  _handler: (sessionId: string, shell: string) => void,
+): Promise<UnlistenFn> {
+  return Promise.resolve(() => undefined);
+}
+
 // As in ipc.ts: while an insert is in flight, input that is not forced is
 // dropped.
 let ptyUserInputSuppressedUntil = 0;

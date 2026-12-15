@@ -85,6 +85,7 @@ import {
   onMenuCommand,
   onOsFileDrag,
   onSyncCompleted,
+  onPlainShell,
   onSyncSettled,
   onSyncStarted,
   onTerminalEvent,
@@ -242,7 +243,14 @@ import {
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
 import { openFind } from "./terminal/blockFind";
-import { pushNotice } from "./terminal/notices";
+import { dismissNotice, pushNotice } from "./terminal/notices";
+import {
+  PLAIN_SHELL_HINT,
+  PLAIN_SHELL_KEY,
+  clearPlainShell,
+  notePlainOutput,
+  rememberPlainShell,
+} from "./terminal/plainShell";
 import { injectShellText } from "./terminal/inject";
 import { promptEditorCommand } from "./terminal/input/commands";
 import { wireNativeEngine } from "./terminal/nativeWiring";
@@ -364,6 +372,17 @@ const transcriptDecoder = new TextDecoder();
 
 // Once for this window, before its first terminal.
 wireNativeEngine();
+
+function showPlainHint(sessionId: string): void {
+  rememberPlainShell(sessionId);
+  pushNotice({
+    sessionId,
+    key: PLAIN_SHELL_KEY,
+    tone: "info",
+    text: PLAIN_SHELL_HINT,
+    ttlMs: 20_000,
+  });
+}
 
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<VaultStatusDto>();
@@ -710,6 +729,7 @@ function Workspace({
     void onHostKeyPromptOver((promptId) =>
       hostKeyPrompts.over(promptId, performance.now()),
     ).then(keep);
+    void onPlainShell((sessionId) => showPlainHint(sessionId)).then(keep);
     void onSyncStarted(() => setSyncing(true)).then(keep);
     void onSyncSettled(() => {
       setSyncing(false);
@@ -1327,9 +1347,14 @@ function Workspace({
       if (event.kind === "data") {
         reattachSeeds.current.get(sessionId)?.noteOutput();
         const bytes = decodeBase64(event.data);
+        if (notePlainOutput(sessionId, bytes)) showPlainHint(sessionId);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
       } else if (event.kind === "block") {
+        if (event.integration) {
+          clearPlainShell(sessionId);
+          dismissNotice(sessionId, PLAIN_SHELL_KEY);
+        }
         reattachSeeds.current.get(sessionId)?.noteShellMark();
         const exitCode = event.exit_code;
         deliverBlockEvent(sessionId, event);
