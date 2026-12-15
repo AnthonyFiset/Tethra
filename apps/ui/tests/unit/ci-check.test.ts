@@ -719,7 +719,7 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     assert.ok(job.lines.some((line) => /^\s+runs-on:\s+windows-latest\s*$/.test(line)));
     const text = job.lines.join("\n");
     assert.match(text, /cargo build -p tethra --target x86_64-pc-windows-msvc --locked/);
-    for (const crate of ["core", "platform", "platform-desktop", "platform-ios", "tethra-sync-server", "terminal-metal", "tethra"]) {
+    for (const crate of ["core", "platform", "platform-desktop", "platform-ios", "tethra-sync-server", "tethra-update-service", "terminal-metal", "tethra"]) {
       assert.match(text, new RegExp(`cargo test -p ${crate} .*--target x86_64-pc-windows-msvc --locked`));
     }
     // A build, not a release: no installer, no signature, no update manifest.
