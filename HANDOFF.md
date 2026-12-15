@@ -2,14 +2,14 @@
 
 _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT.md`](PROJECT.md) if needed._
 
-**As of:** 2026-12-13  
+**As of:** 2026-12-14  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
-**Branch / commit:** `main` (v0.5.1: native Metal terminal + terminal fixes, PR #5)  
-**Latest tag:** `v0.5.1` (2026-12-08)  
-**Latest release:** v0.5.1 (2026-12-08)  
-**In work:** branch `claude/terminal-warp-parity`, the terminal overhaul, with a draft PR. Not merged, not released.  
-**Its state, open faults and unconfirmed defaults:** [`docs/TERMINAL-STATUS.md`](docs/TERMINAL-STATUS.md)  
-**Current task:** [`NEXT.md`](NEXT.md) — look at that branch on a Mac, then merge it  
+**Branch / commit:** `main` (v0.6.0: the terminal overhaul, released 2026-12-13)  
+**Latest tag:** `v0.6.0` (2026-12-13)  
+**Latest release:** v0.6.0 (2026-12-13)  
+**Shipped:** the terminal overhaul that was on `claude/terminal-warp-parity` (PR #7, merge `8784d00`). It is on `main` and in the v0.6.0 installers.  
+**Its state, open faults and the defaults still unconfirmed:** [`docs/TERMINAL-STATUS.md`](docs/TERMINAL-STATUS.md)  
+**Current task:** [`NEXT.md`](NEXT.md)  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
@@ -63,7 +63,7 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   change, project tmux alternate-screen disable.
 > - **Verified on real macOS hardware** (MacBook Pro): copy/paste, shortcuts, rendering OK.
 
-> **The terminal after v0.5.1 (branch `claude/terminal-warp-parity`): how it works now**
+> **The terminal in v0.6.0 (shipped 2026-12-13): how it works**
 >
 > - **The shell says what runs, nobody reads it off the screen.** The hooks in `crates/core/src/terminal/hooks/`
 >   (zsh, bash) write OSC 133 marks with the command's text, its exit status, the directory and the branch. Each
@@ -255,11 +255,13 @@ cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
 
 ## Release flow
 
+v0.6.0 is the release on `main`. The next stamp is v0.7.0 (see [`ROADMAP.md`](ROADMAP.md)); do not cut it from a docs change.
+
 ```bash
-node scripts/set-version.mjs 0.6.0
+node scripts/set-version.mjs 0.7.0
 # commit
-git tag -a v0.6.0 -m "…"
-git push origin main && git push origin v0.6.0
+git tag -a v0.7.0 -m "…"
+git push origin main && git push origin v0.7.0
 # CI builds/signs/publishes latest.json (not a draft, not a prerelease)
 ```
 
