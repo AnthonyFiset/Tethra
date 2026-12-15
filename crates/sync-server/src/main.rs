@@ -7,6 +7,7 @@
 //! ```
 
 mod alerts;
+mod assist;
 mod config;
 mod device_auth;
 mod device_store;

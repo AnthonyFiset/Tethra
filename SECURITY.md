@@ -26,7 +26,15 @@ response is best-effort.
 
 Tethra’s vault protects **hosts, passwords, and private keys** with a
 master password (Argon2id + XChaCha20-Poly1305). They sync by default.
-Sync servers see **ciphertext only**.
+Sync servers see **ciphertext only** for vault items.
+
+Built-in Assist is the exception, and only for Assist. A request you send
+with **Tethra (built-in)** reaches the sync server as plaintext over TLS, and
+the server forwards it to the model. That hop is not end-to-end encrypted.
+The server does not log the prompt or the reply. Vault passwords, private
+keys, and other vault items are not included; the app still strips obvious
+secrets from the text before it is sent. A key you save yourself never takes
+this path: that request goes from the device to the provider you named.
 
 What the vault does **not** protect:
 

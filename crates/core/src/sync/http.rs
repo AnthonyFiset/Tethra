@@ -92,6 +92,14 @@ impl HttpBackend {
         guard.auth_key.is_some() || guard.session.is_some()
     }
 
+    /// A bearer this process can send: a vault session, the key that creates
+    /// one, or the legacy shared secret.
+    #[cfg(feature = "sync-http")]
+    pub(crate) async fn has_credential(&self) -> bool {
+        let guard = self.auth.lock().await;
+        guard.auth_key.is_some() || guard.session.is_some() || guard.legacy_token.is_some()
+    }
+
     pub async fn auth_status(&self) -> String {
         self.auth.lock().await.status.clone()
     }
@@ -245,6 +253,59 @@ impl HttpBackend {
             }
             Err(other) => Err(other),
         }
+    }
+
+    /// Authenticated request that leaves the status and body for the caller.
+    /// A 401 with an auth key refreshes the session once. Transport failures
+    /// are the only `Err`; the response body is not copied into the error.
+    #[cfg(feature = "sync-http")]
+    pub(crate) async fn open_authed(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<reqwest::Response> {
+        let url = format!("{}{path}", self.base_url);
+        let response = self
+            .send_once(method, &url, body.as_deref(), timeout)
+            .await?;
+        if response.status().as_u16() == 401 && self.auth.lock().await.auth_key.is_some() {
+            self.refresh_session().await?;
+            return self.send_once(method, &url, body.as_deref(), timeout).await;
+        }
+        Ok(response)
+    }
+
+    #[cfg(feature = "sync-http")]
+    async fn send_once(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<reqwest::Response> {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .map_err(|error| Error::Sync(format!("http client: {error}")))?;
+        let mut builder = match method {
+            "GET" => client.get(url),
+            "POST" => client.post(url),
+            other => return Err(Error::Sync(format!("unsupported method {other}"))),
+        };
+        if let Some(header) = self.active_auth_header().await {
+            builder = builder.header("authorization", header.as_str());
+        }
+        if let Some(bytes) = body {
+            builder = builder
+                .header("content-type", "application/json")
+                .body(bytes.to_vec());
+        }
+        builder
+            .send()
+            .await
+            .map_err(|error| Error::Sync(format!("http {method}: {error}")))
     }
 
     /// Wait until another device has pushed, or until `timeout`.

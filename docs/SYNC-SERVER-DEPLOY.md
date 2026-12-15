@@ -172,6 +172,31 @@ The Container App is configured with these environment variables (see
   resource `tethra-pubsub`. Unset on a self-hosted server; alerts then use
   `GET /v1/alerts/stream` on this process. Do not put the value in `config.toml`
   or in this repo. Leave `TETHRA_PUBSUB_HUB` unset (the hub name is `alerts`).
+- `TETHRA_SYNC_ASSIST_ENDPOINT` (optional): base URL of an OpenAI-compatible
+  chat completions API, including the version path. Placeholder:
+  `https://RESOURCE.openai.azure.com/openai/v1`. The server posts to
+  `{endpoint}/chat/completions` and sends the key in the `api-key` header.
+  Do not put the real host in this repo.
+- `TETHRA_SYNC_ASSIST_MODEL` (optional): deployment name sent as the `model`
+  field. Write it here as `DEPLOYMENT`.
+- `TETHRA_SYNC_ASSIST_KEY` (optional): upstream API key. Set it as a Key Vault
+  reference, never as a committed value and never in `config.toml`.
+
+All three Assist variables must be non-empty or built-in Assist stays off:
+`GET` and `POST` `/v1/assist` return 503. The route requires a device session
+or the legacy bearer even when enrollment is open. Per-device request and
+token counters use Redis when `TETHRA_SYNC_REDIS_URL` is set, and the
+process's memory otherwise.
+
+To turn Assist on in production, without writing the secret or the host here:
+
+1. In Key Vault, create a secret whose value is the upstream API key.
+2. Set `TETHRA_SYNC_ASSIST_KEY` to a Key Vault reference of that secret.
+3. Set `TETHRA_SYNC_ASSIST_ENDPOINT` to `https://RESOURCE.openai.azure.com/openai/v1`
+   (that string is the shape, not a real host) and `TETHRA_SYNC_ASSIST_MODEL`
+   to `DEPLOYMENT`.
+4. Restart the revision. A signed-in device should then get
+   `{"available":true}` from `GET /v1/assist`.
 
 `GET /v1/events` is a device-authenticated server-sent event stream. After a
 push, a connected device is told the new cursor and the item count (never

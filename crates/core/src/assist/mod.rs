@@ -1,6 +1,8 @@
 //! Assist: NL → shell command (or explain), never auto-execute (M9).
 
 #[cfg(feature = "sync-http")]
+mod builtin;
+#[cfg(feature = "sync-http")]
 mod catalog;
 mod danger;
 mod endpoint;
@@ -11,6 +13,12 @@ mod redact;
 #[cfg(feature = "sync-http")]
 mod stream;
 
+#[cfg(feature = "sync-http")]
+pub use builtin::{
+    BuiltinFailure, BuiltinProbe, complete as builtin_complete, probe as builtin_probe,
+    request_body as builtin_request_body,
+};
+
 use async_trait::async_trait;
 
 use crate::model::{ApiKey, AssistProviderKind};
@@ -20,6 +28,7 @@ use crate::{Error, Result};
 pub use danger::destructive_warning;
 pub use endpoint::{chat_endpoint, is_azure_base, model_list};
 pub use prompt::{strip_command_fences, system_explain, system_fix, system_propose};
+pub use redact::redact_secrets;
 
 #[cfg(feature = "sync-http")]
 pub use catalog::{
@@ -123,7 +132,17 @@ pub async fn ask(
     };
     let user = build_user_message(ctx, user_prompt, explain_mode);
     let raw = provider.complete_stream(system, &user, on_delta).await?;
-    if explain_mode {
+    finish_reply(gate, mode, raw).await
+}
+
+/// Turn a streamed reply into a command or an explanation. Propose and fix
+/// still pass the approval gate and are not executed.
+pub async fn finish_reply(
+    gate: &dyn ApprovalGate,
+    mode: AssistMode,
+    raw: String,
+) -> Result<AssistReply> {
+    if mode == AssistMode::Explain {
         let text = raw.trim().to_string();
         if text.is_empty() {
             return Err(Error::InvalidArgument(

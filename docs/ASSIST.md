@@ -4,12 +4,24 @@ Assist turns a plain-language request into one shell command, in the terminal
 you are already using. It does not run the command. You read it, edit it if
 you want, then Insert it onto the prompt or Run it with one key.
 
-Until a provider is saved, Assist stays off. The terminal and the Assist
-sidebar show a setup prompt instead of a request that cannot be answered.
+When the vault is signed in to a sync server that has built-in Assist turned
+on, the provider is **Tethra (built-in)**. `#` and ⌘I / Ctrl+I work with
+nothing to paste. The first time, the terminal shows a notice: the request
+goes to the sync server over TLS and then to the model, and that path is not
+end-to-end encrypted. Vault passwords and keys are not included.
+
+If built-in Assist is off, the server cannot be reached, or you turn on
+**Use my own provider**, Assist uses a key you saved. Until one of those is
+available, the terminal shows why instead of sending a request that cannot
+be answered.
 
 ## Set it up
 
-Open **Assist** in the sidebar (or choose Set up Assist from the terminal).
+Signed in to sync, with built-in Assist on: nothing to enter.
+
+To use your own key instead, open **Assist** in the sidebar (or choose Set up
+Assist from the terminal), open **Advanced**, and check **Use my own provider
+instead of Tethra Assist**.
 
 1. Choose a provider.
 2. Paste the key. It is stored in the vault, not in the app's settings file
@@ -99,15 +111,43 @@ If the shell or the operating system is unknown, Assist says so and prefers a
 POSIX command. On a remote host the operating system is read once, when a
 tools probe can answer, and remembered for the next request.
 
-## A server-side proxy, later
+## Built-in Assist
 
-Not built, and not required. Each device holds the provider key in the vault,
-so a new device receives it when sync is on.
+A signed-in device calls `POST /v1/assist` on the sync server. The server
+checks the same device session as the rest of sync (an open server still
+refuses this route), then forwards the request to an OpenAI-compatible chat
+completions endpoint. The endpoint, the deployment name, and the key come
+only from the server's environment. The desktop never sees that key. The
+client cannot replace the system prompt: the server ignores any `system` or
+`messages` field and writes its own.
 
-A later option is a proxy on the sync server: the server would store the
-provider key and forward prompts, and a device would not need its own key.
-That puts the prompt on the server. The vault promise is that the server
-never sees plaintext, so this stays a design note until that tradeoff is
-accepted on purpose. The desktop already talks to the provider directly; a
-proxy would be another transport beside that, not a change to how commands
-are inserted or run. See the roadmap's note on managed inference.
+This breaks end-to-end encryption for Assist only. The prompt and the reply
+are plaintext on the sync server for that hop, protected by TLS on the way
+in and by the upstream's own connection on the way out. They are not written
+to logs. Logs keep the status, the latency, the byte counts, and an estimated
+token count. Vault items are still not part of the request. The client
+strips obvious secrets before sending, and the server strips them again.
+
+Bring-your-own-key stays available. Those requests go from the device
+straight to the provider you named. The sync server does not see them, and
+the key remains ciphertext in the vault.
+
+When the three environment variables are unset, `/v1/assist` answers 503 and
+the app uses a saved key if you have one. When the device is over its limit,
+the answer is 429 with `Retry-After`, and the app does not switch to your
+own key for that request.
+
+Limits, per session token (signing in again starts a new window, because a
+session is the only per-device handle):
+
+| Limit | Value |
+|---|---|
+| Requests | 30 per 10 minutes |
+| Estimated tokens | 100,000 per UTC day (about 4 characters each) |
+| Request body | 32 KiB |
+| Text sent to the model | 16,000 characters |
+| Reply streamed back | 12,000 characters |
+
+With Redis configured, the counters are shared by every replica. Without it
+they live in that process's memory. See [`SYNC-SERVER-DEPLOY.md`](SYNC-SERVER-DEPLOY.md)
+for the environment variables.
