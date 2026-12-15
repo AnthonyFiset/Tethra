@@ -12,10 +12,17 @@
 ### Fixed
 
 - **A command run beside an open tab no longer overflows the stack in a debug build.** With `russh` 0.66 the future that runs that command is large enough that, with the frames above it, a thread on the usual 2MB stack aborted. Those pieces of the future are boxed, so the stack frame fits again.
+- **A release waits for CI.** The tag workflow gave up after 30 minutes. The full check now takes 33 to 39 minutes, so v0.6.0 timed out while CI was still running. A tag waits 75 minutes.
+- **The pager replays.** A look in `pager-tmux-bash` (WebKit) and `pager-tmux-zsh` (Chrome) was taken while the pager's page was still on screen. A look taken while tmux may still be handing that screen back now waits until those rows have been put back and have stopped changing. What the look has to show is unchanged.
+- **A very long pasted line in the shell tests.** The test still requires the shell to say the line was only mentioned. It reads the terminal while the paste is written, and waits up to 90 seconds from the first byte, because a 17,000 character paste was still being drawn when 30 seconds had gone.
 
 ### Terminal
 
 - **Blocks on the native Metal engine, design only:** [`docs/METAL-BLOCKS.md`](docs/METAL-BLOCKS.md) is the plan for headers, the sticky header, the prompt box and input methods on the Metal engine. Nothing is implemented. Auto still uses xterm.js while blocks are on, which is the decision of 2026-12-08.
+
+### Updates
+
+- **Update service:** `tethra-update-service` caches the public GitHub Release `latest.json` and serves those bytes unchanged, signatures and download URLs included. `/download/<platform>` redirects to that release's asset. `/healthz` answers while the process is up. It listens on `PORT` (or `WEBSITES_PORT`) for the `tethra-accounts` App Service. Logs are anonymous counts of platform and version. CI builds the container image and does not push it. Installs of v0.6.0 keep polling GitHub Releases directly.
 
 ### Sync
 
