@@ -1,11 +1,14 @@
 import { useState } from "react";
 import type { AgentSpecDto } from "../lib/ipc";
+import { syncAlertPrefs } from "../lib/agentNotify";
 import {
   getNotifyDone,
   getNotifyFailed,
+  getNotifyOthers,
   getNotifyWaiting,
   setNotifyDone,
   setNotifyFailed,
+  setNotifyOthers,
   setNotifyWaiting,
 } from "../lib/prefs";
 import { SurfaceShell } from "./SurfaceShell";
@@ -20,6 +23,7 @@ function AgentsCatalog({
   const [notifyWaiting, setWaiting] = useState(() => getNotifyWaiting());
   const [notifyDone, setDone] = useState(() => getNotifyDone());
   const [notifyFailed, setFailed] = useState(() => getNotifyFailed());
+  const [notifyOthers, setOthers] = useState(() => getNotifyOthers());
   return (
     <div className="flex flex-col gap-3">
       <p className="m-0 text-micro text-fg-muted">
@@ -39,6 +43,7 @@ function AgentsCatalog({
             onChange={(event) => {
               setWaiting(event.target.checked);
               setNotifyWaiting(event.target.checked);
+              syncAlertPrefs();
             }}
           />
           Notify on waiting
@@ -50,6 +55,7 @@ function AgentsCatalog({
             onChange={(event) => {
               setFailed(event.target.checked);
               setNotifyFailed(event.target.checked);
+              syncAlertPrefs();
             }}
           />
           Notify on failed
@@ -61,9 +67,22 @@ function AgentsCatalog({
             onChange={(event) => {
               setDone(event.target.checked);
               setNotifyDone(event.target.checked);
+              syncAlertPrefs();
             }}
           />
           Notify on done
+        </label>
+        <label className="flex items-center gap-2 text-ui text-fg">
+          <input
+            type="checkbox"
+            checked={notifyOthers}
+            onChange={(event) => {
+              setOthers(event.target.checked);
+              setNotifyOthers(event.target.checked);
+              syncAlertPrefs();
+            }}
+          />
+          Notify my other devices
         </label>
       </div>
       <ul className="m-0 flex list-none flex-col gap-1 p-0">

@@ -61,7 +61,7 @@ import {
   mergeAttention,
   type SessionAttention,
 } from "./lib/sessionAttention";
-import { maybeNotifyAttention } from "./lib/agentNotify";
+import { maybeNotifyAttention, syncAlertPrefs } from "./lib/agentNotify";
 import {
   getAppVersion,
   closeSftp,
@@ -2830,6 +2830,11 @@ function Workspace({
       setRunningSessions(await listRunningSessions());
     }
   }
+
+  useEffect(() => {
+    if (!status.unlocked) return;
+    syncAlertPrefs();
+  }, [status.unlocked]);
 
   useEffect(() => {
     if (!status.unlocked) return;

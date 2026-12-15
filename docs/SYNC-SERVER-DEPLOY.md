@@ -168,6 +168,10 @@ The Container App is configured with these environment variables (see
   An existing file is copied in once if the table is empty. The server will
   not start if the variable is set and Postgres cannot be reached. Store the
   URL in Key Vault, same as Redis.
+- `TETHRA_SYNC_WEBPUBSUB_CONNECTION`: optional connection string for Web PubSub
+  resource `tethra-pubsub`. Unset on a self-hosted server; alerts then use
+  `GET /v1/alerts/stream` on this process. Do not put the value in `config.toml`
+  or in this repo. Leave `TETHRA_PUBSUB_HUB` unset (the hub name is `alerts`).
 
 `GET /v1/events` is a device-authenticated server-sent event stream. After a
 push, a connected device is told the new cursor and the item count (never
@@ -175,7 +179,13 @@ vault plaintext) and pulls immediately. With Redis configured, every replica
 hears it. Without Redis, only devices on that one process do. The desktop app
 keeps its 5-minute poll when the stream is missing. Container Apps may close a
 long response; the app reconnects when that happens. No new environment
-variable.
+variable. Agent alerts are a separate stream (`GET /v1/alerts/stream`) and do
+not ride this vault-changed event.
+
+One-time hub setup, done by a person, not by this repo: in Web PubSub
+`tethra-pubsub`, create a hub named `alerts` and do not attach an event
+handler. Copy the connection string into the Container App setting named
+above. Deploying a new sync-server image is still a separate manual step.
 
 **Never commit these values to this repo.** They are set in the Container App's
 configuration in Azure Portal.
