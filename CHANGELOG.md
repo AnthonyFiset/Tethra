@@ -9,6 +9,10 @@
 - **The app's own build:** Vite 6.4.6, `source-map-js` 1.3.0 and `nanoid` 3.3.20. Tauri is 2.12.7, the newest 2.12 that still links the same GTK as the window-decoration plugin. Window material effects use the same `window-vibrancy` 0.8.1 that Tauri links, so the Mac build does not link that library twice.
 - **Compatible fixes in libraries the app already uses:** rustls 0.23.49, tokio 1.54.2, serde_json 1.0.157, pageant 0.2.5, and the patch releases of cookie, url, quinn, rustix, webpki and the elliptic-curve crates. Nothing here changes how a connection, a vault or a terminal behaves.
 
+### Docs
+
+- The handoff, the roadmap and the terminal status now say v0.6.0 shipped on 2026-12-13. Windows-native chrome, command history search, ProxyJump, FleetExec, snippets and cross-device scrollback are v0.7.0. The owner confirmed Shift+Cmd+N, Cmd+R, Shift+Cmd+O, Option as Meta, a tab closing when the shell exits, the lock dropping connections, a write-only clipboard, and the folder-download limits.
+
 ### Added
 
 - **A test of the real window on Linux.** WebdriverIO and tauri-driver create a vault, lock and unlock it, add a host, open a local tab and an SSH tab, run a command, copy its output, put the command back with Re-run, and lock again. CI runs it on Ubuntu.
