@@ -24,7 +24,8 @@
    `cargo test -p platform-desktop`,
    `cargo test -p core --lib --bins --features sync-http`,
    `cargo test -p core --test ssh_integration`,
-   `cargo test -p tethra-sync-server`, `cargo test -p terminal-metal`, on
+   `cargo test -p tethra-sync-server`, `cargo test -p tethra-update-service`,
+   `cargo test -p terminal-metal`, on
    macOS clippy, the tests and a build of the app that `scripts/dev-app.mjs`
    starts, `cargo test -p core --test shell_local` (the shell hooks in real
    zsh and bash), on macOS `scripts/qa-rig.sh` (terminal tabs over the Mac's
