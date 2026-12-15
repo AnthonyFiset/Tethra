@@ -117,6 +117,9 @@ struct PullResponse {
 #[derive(Deserialize)]
 struct PushRequest {
     items: Vec<SyncItem>,
+    /// Revision the client last pulled. Absent for an old client.
+    #[serde(default)]
+    base_cursor: Option<SyncCursor>,
 }
 
 #[derive(Serialize)]
@@ -526,9 +529,12 @@ async fn push_items(
     state.metrics.touch(KIND_PUSH);
     let cursor = state
         .backend
-        .push(&body.items)
+        .push(body.base_cursor.as_ref(), &body.items)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|err| match err {
+            ssh_client_core::Error::SyncConflict => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
     let item_count = u64::try_from(body.items.len()).unwrap_or(u64::MAX);
     if let Err(err) = state
         .changes
@@ -939,6 +945,66 @@ mod tests {
         assert!(got.contains("event: vault"), "{got}");
         assert!(got.contains("\"item_count\":1"), "{got}");
         assert!(!got.contains("CIPHERTEXT-NOT-FOR-THE-BUS"), "{got}");
+    }
+
+    fn host_item(version: u64, updated_at: &str, ciphertext: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "kind": "host",
+            "version": version,
+            "updated_at": updated_at,
+            "deleted": false,
+            "nonce": "bm9uY2U=",
+            "ciphertext": ciphertext
+        })
+    }
+
+    #[tokio::test]
+    async fn a_stale_push_is_rejected_and_the_newer_row_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = memory_router(&test_config(dir.path(), "", true));
+        let newer = serde_json::json!({
+            "base_cursor": "0",
+            "items": [host_item(2, "2026-12-14T12:00:00Z", "newer")]
+        });
+        let (status, body) = call(&app, post_json("/v1/items", &newer, None)).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let cursor = parsed["cursor"].as_str().unwrap().to_string();
+
+        let stale = serde_json::json!({
+            "base_cursor": cursor,
+            "items": [host_item(9, "2026-11-01T12:00:00Z", "stale")]
+        });
+        let (status, _) = call(&app, post_json("/v1/items", &stale, None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // The revision this client read is already gone.
+        let behind = serde_json::json!({
+            "base_cursor": "0",
+            "items": [host_item(3, "2026-12-14T13:00:00Z", "raced")]
+        });
+        let (status, _) = call(&app, post_json("/v1/items", &behind, None)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // An old client names no revision. The push succeeds. The newer row stays.
+        let legacy = serde_json::json!({
+            "items": [host_item(9, "2026-11-01T12:00:00Z", "stale")]
+        });
+        let (status, _) = call(&app, post_json("/v1/items", &legacy, None)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = call(
+            &app,
+            axum::http::Request::builder()
+                .uri("/v1/items?since=0")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let pulled: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(pulled["items"][0]["ciphertext"], "newer");
     }
 
     struct BrokenSessions;

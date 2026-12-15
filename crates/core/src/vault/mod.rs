@@ -35,8 +35,9 @@ pub use records::{
     RunningSessionRecord, SshKeyIdentityRecord,
 };
 pub use repository::{
-    ApiKeySummary, CreateApiKeyRequest, CreateHostRequest, CreateProjectRequest, HostSummary,
-    IdentityDeleteResult, IdentitySummary, ProjectSummary, RunningSessionSummary, VaultRepository,
+    ApiKeySummary, ClipboardField, CreateApiKeyRequest, CreateHostRequest, CreateProjectRequest,
+    HostSummary, IdentityDeleteResult, IdentitySummary, ProjectSummary, RunningSessionSummary,
+    VaultRepository,
 };
 pub use store::{ItemKind, ItemRow, RECOVERY_SECRET_KEY as VAULT_RECOVERY_SECRET_KEY};
 
@@ -71,6 +72,8 @@ pub struct Vault {
     db: Mutex<VaultDb>,
     state: Mutex<LockState>,
     idle_timeout: StdMutex<Duration>,
+    /// Per-install clock. The device id is random; it is not a hostname.
+    clock: StdMutex<crate::hlc::HybridClock>,
     locked_itself: Notify,
 }
 
@@ -86,14 +89,40 @@ impl Vault {
     ) -> Result<Self> {
         let db_path = vault_db_path(paths.as_ref());
         let db = VaultDb::open(db_path)?;
+        let data_dir = paths.data_dir();
+        let device = crate::hlc::load_device_id(&data_dir)?;
         Ok(Self {
             paths,
             secrets,
             db: Mutex::new(db),
             state: Mutex::new(LockState::Locked),
             idle_timeout: StdMutex::new(idle_timeout),
+            clock: StdMutex::new(crate::hlc::HybridClock {
+                ms: 0,
+                counter: 0,
+                device,
+            }),
             locked_itself: Notify::new(),
         })
+    }
+
+    /// Stamp a local edit. The result is after every clock this device has seen.
+    pub(crate) fn tick_clock(&self) -> crate::hlc::HybridClock {
+        let mut clock = self
+            .clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        clock.tick(crate::hlc::now_ms());
+        clock.clone()
+    }
+
+    /// Remember a remote clock so the next local edit sorts after it.
+    pub(crate) fn observe_clock(&self, other: &crate::hlc::HybridClock) {
+        let mut clock = self
+            .clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        clock.observe(other, crate::hlc::now_ms());
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -492,16 +521,77 @@ pub(crate) async fn put_encrypted_json<T: serde::Serialize>(
     let key = vault.require_key().await?;
     let plaintext = serde_json::to_vec(value)?;
     let blob = crypto::encrypt_item(&key, id, version, &plaintext)?;
+    let existing = vault.with_db(|db| db.get_item(id)).await?;
+    let clock = vault.tick_clock();
+    let (previous, base) = match existing {
+        Some(row) => (row.previous, row.base),
+        None => (None, None),
+    };
     let row = ItemRow {
         id,
         kind,
         version,
-        updated_at: Utc::now(),
+        updated_at: clock.to_datetime(),
         deleted,
         local_only,
         blob,
+        hlc: Some(clock),
+        previous,
+        base,
     };
     vault.with_db_mut(|db| db.upsert_item(&row)).await
+}
+
+/// Passwords, private keys, and API keys saved before sync was the default
+/// are marked to sync. The ciphertext is unchanged in kind: only the
+/// `local_only` bit and the flag inside it move. Already-syncing rows are left
+/// alone.
+pub async fn promote_secrets_for_sync(vault: &Vault) -> Result<u32> {
+    let mut changed = 0u32;
+    let identities = vault
+        .with_db(|db| db.list_items(store::ItemKind::Identity, false))
+        .await?;
+    for row in identities {
+        if !row.local_only {
+            continue;
+        }
+        let (mut identity, _) =
+            get_encrypted_json::<records::IdentityRecord>(vault, row.id).await?;
+        identity.set_sync_secret(true);
+        put_encrypted_json(
+            vault,
+            row.id,
+            store::ItemKind::Identity,
+            row.version + 1,
+            false,
+            false,
+            &identity,
+        )
+        .await?;
+        changed += 1;
+    }
+    let keys = vault
+        .with_db(|db| db.list_items(store::ItemKind::ApiKey, false))
+        .await?;
+    for row in keys {
+        if !row.local_only {
+            continue;
+        }
+        let (mut record, _) = get_encrypted_json::<records::ApiKeyRecord>(vault, row.id).await?;
+        record.sync_secret = true;
+        put_encrypted_json(
+            vault,
+            row.id,
+            store::ItemKind::ApiKey,
+            row.version + 1,
+            false,
+            false,
+            &record,
+        )
+        .await?;
+        changed += 1;
+    }
+    Ok(changed)
 }
 
 /// Decrypt a vault item into JSON.

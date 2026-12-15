@@ -195,6 +195,14 @@ pub struct VaultRepository {
     vault: Arc<Vault>,
 }
 
+/// Which secret Copy puts on the clipboard. The text never crosses into the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardField {
+    Password,
+    PrivateKey,
+    PublicKey,
+}
+
 impl VaultRepository {
     pub fn new(vault: Arc<Vault>) -> Self {
         Self { vault }
@@ -390,6 +398,9 @@ impl VaultRepository {
                 deleted: false,
                 local_only: false,
                 blob,
+                hlc: None,
+                previous: None,
+                base: None,
             });
             summaries.push(HostSummary::from(&host));
         }
@@ -973,8 +984,7 @@ impl VaultRepository {
 
     /// Import a private key file into the vault.
     ///
-    /// `sync_secret` defaults to false (device-local). When true, ciphertext
-    /// rides vault sync the same way as an opted-in password.
+    /// `sync_secret` is on for a new key. Ciphertext rides vault sync.
     pub async fn import_ssh_key_identity(
         &self,
         label: String,
@@ -1162,6 +1172,41 @@ impl VaultRepository {
             .await?
             .map(|row| row.version + 1)
             .unwrap_or(1))
+    }
+
+    /// Decrypt one identity field for the clipboard. The caller must not log it
+    /// or send it to the page.
+    pub async fn clipboard_secret(&self, id: Uuid, field: ClipboardField) -> Result<String> {
+        let (identity, row) = get_encrypted_json::<IdentityRecord>(&self.vault, id).await?;
+        if row.kind != ItemKind::Identity || row.deleted {
+            return Err(Error::InvalidArgument("item is not an identity".into()));
+        }
+        match (field, &identity) {
+            (ClipboardField::Password, IdentityRecord::Password { password, .. }) => {
+                Ok(password.clone())
+            }
+            (ClipboardField::Password, IdentityRecord::SshKey { .. }) => Err(
+                Error::InvalidArgument("this identity has no password".into()),
+            ),
+            (ClipboardField::PrivateKey, IdentityRecord::SshKey { private_key, .. }) => {
+                Ok(private_key.clone())
+            }
+            (
+                ClipboardField::PublicKey,
+                IdentityRecord::SshKey {
+                    private_key,
+                    passphrase,
+                    ..
+                },
+            ) => {
+                let key = parse_private_key_bytes(private_key.as_bytes(), passphrase.as_deref())?;
+                Ok(presented_from_public_key(key.public_key()).openssh)
+            }
+            (
+                ClipboardField::PrivateKey | ClipboardField::PublicKey,
+                IdentityRecord::Password { .. },
+            ) => Err(Error::InvalidArgument("this identity has no key".into())),
+        }
     }
 }
 
@@ -1743,7 +1788,7 @@ ZPzL/y8ftsnYTWVDR71ZAAAAEHRlc3RAdGV0aHJhLmxvY2FsAQIDBA==
             other => panic!("expected private key, got {other:?}"),
         }
 
-        // Default: identity row is local_only.
+        // Imported here with sync off, so the row stays on this device until a sync promotes it.
         let row = repo
             .vault()
             .with_db(|db| db.get_item(identity.id))
@@ -1774,5 +1819,38 @@ ZPzL/y8ftsnYTWVDR71ZAAAAEHRlc3RAdGV0aHJhLmxvY2FsAQIDBA==
         assert!(deleted.deleted);
         let host = repo.get_host(created.id).await.unwrap();
         assert!(host.identity_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn clipboard_reads_the_password_and_refuses_a_key_field() {
+        let (_dir, repo) = unlocked_repo().await;
+        let created = repo
+            .create_host(CreateHostRequest {
+                use_default_keys: false,
+                label: "lab".into(),
+                hostname: "192.0.2.10".into(),
+                port: 22,
+                username: "anthony".into(),
+                password: Some(SecretString::new("s3cret")),
+                identity_id: None,
+                sync_secret: false,
+                color: None,
+                shell_integration: Default::default(),
+                tunnels: Vec::new(),
+                forward_agent: false,
+            })
+            .await
+            .unwrap();
+        let id = created.identity_id.expect("password identity");
+        let text = repo
+            .clipboard_secret(id, ClipboardField::Password)
+            .await
+            .unwrap();
+        assert_eq!(text, "s3cret");
+        let err = repo
+            .clipboard_secret(id, ClipboardField::PrivateKey)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no key"));
     }
 }

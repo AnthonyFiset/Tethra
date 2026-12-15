@@ -12,6 +12,7 @@ pub mod agents;
 pub mod alerts;
 pub mod assist;
 pub mod error;
+mod hlc;
 pub mod model;
 pub mod ssh;
 pub mod ssh_config;
