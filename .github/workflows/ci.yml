@@ -347,9 +347,16 @@ jobs:
       - name: Install the window, the WebKit driver, and sshd
         run: |
           sudo apt-get update
+          # Ubuntu 26.04 replaced webkit2gtk-driver with webkitgtk-webdriver.
+          # Both packages provide WebKitWebDriver, which tauri-driver runs.
+          if apt-cache show webkitgtk-webdriver >/dev/null 2>&1; then
+            webkit_driver=webkitgtk-webdriver
+          else
+            webkit_driver=webkit2gtk-driver
+          fi
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            webkit2gtk-driver \
+            "$webkit_driver" \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
