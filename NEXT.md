@@ -1,9 +1,16 @@
 # NEXT — candidate tasks (prioritized)
 
+> **v0.6.0 released 2026-12-13** (the terminal overhaul — see `CHANGELOG.md`;
+> PR #7, merge `8784d00`, tagged). The owner confirmed these defaults: Shift+Cmd+N
+> opens a new local tab, Cmd+R lists commands, Shift+Cmd+O opens links, Option
+> is Meta, a tab closes when its shell exits, the lock drops connections, the
+> clipboard is write-only, and a folder download stops at 128 levels or
+> 1,000,000 entries. Blocks stay on by default; the Metal engine runs only
+> with blocks off (decision of 2026-12-08). Open faults and the defaults still
+> unconfirmed: `docs/TERMINAL-STATUS.md`.
+>
 > **v0.5.1 released 2026-12-08** (native Metal terminal + terminal fixes — see
-> `CHANGELOG.md`; PR #5, merged and tagged). Owner decisions: blocks UI back ON
-> by default (Metal engine requires blocks OFF to activate on macOS), tmux v4
-> killing older sessions accepted, Mac QA passed.
+> `CHANGELOG.md`; PR #5, merged and tagged).
 >
 > **v0.5.0 shipped 2026-08-31** (visual overhaul — see `CHANGELOG.md`,
 > `ROADMAP.md` rev 8, archived brief `docs/archive/NEXT-v0.5.0.md`).
@@ -11,12 +18,15 @@
 
 ---
 
-## First: the terminal branch
+## Already in progress elsewhere
 
-`claude/terminal-warp-parity` holds the terminal overhaul (what changed: `CHANGELOG.md`, "Unreleased"; how it works:
-`HANDOFF.md`). It is checked by machine only. Before it is merged somebody works in it on a Mac for a day, with their own
-shell prompt and hosts, and goes through "What only a person can check" in `docs/QA.md` (section 3). The steps up to the
-release, what was and was not checked, known faults and defaults to confirm: `docs/TERMINAL-STATUS.md`.
+Other agents are on these at the same time. Do not start a second branch for one of them, and do not rewrite its section here:
+
+- Redis and Postgres in the sync server (task a, and the hosted-sync note under "Not on this list")
+- An update service for the `tethra-accounts` App Service
+- Web PubSub agent alerts (task b)
+- Terminal and SSH fixes
+- tmux control mode (task d)
 
 ## Candidate next tasks (PR-sized, in priority order)
 

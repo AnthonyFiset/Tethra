@@ -227,16 +227,16 @@ fn a_line_that_is_too_long_or_has_control_characters_is_only_mentioned() {
         paste.extend(text.as_bytes());
         paste.extend(b"\x1b[201~");
         let from = lab.terminal().position();
-        let started = std::time::Instant::now();
         // Written in pieces, and read between them. One write of a paste this
-        // long fills the pty before anyone is reading it, and the mark is then
-        // not in the buffer the wait has its time to see.
+        // long fills the pty before anyone is reading it. The wait starts
+        // after that write has returned, so the time the pty spent full is
+        // not taken out of it.
         for piece in paste.chunks(512) {
             lab.type_keys(piece);
             lab.terminal().listen(Duration::from_millis(5));
         }
         assert!(
-            hears_the_mention(&mut lab, from, started),
+            hears_the_mention(&mut lab, from, std::time::Instant::now()),
             "the shell never said the line was only mentioned"
         );
         assert!(reports(&mut lab, from).iter().all(|one| one == "L;-"));
@@ -246,8 +246,8 @@ fn a_line_that_is_too_long_or_has_control_characters_is_only_mentioned() {
 }
 
 /// The mark `L;-` is required. A paste of 17_000 characters was still being
-/// drawn when the usual 30 s had gone (PR #10), so this waits 90 s from the
-/// first byte of the paste. A mark that was not sent is still a failure.
+/// drawn when the usual 30 s had gone (PR #10), so this waits 90 s. A mark
+/// that was not sent is still a failure.
 fn hears_the_mention(lab: &mut Lab, from: usize, started: std::time::Instant) -> bool {
     const CEILING: Duration = Duration::from_secs(90);
     let left = CEILING.saturating_sub(started.elapsed());
