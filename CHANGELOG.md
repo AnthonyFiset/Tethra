@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Security
+
+- **Update packages:** the in-app updater now unpacks with `zip` 9.9.0 (it was 4.6.1, through `tauri-plugin-updater` 2.10.1). That closes the critical archive-header mismatch in `zip` 9.0.4 and earlier, where a listing and an extraction could disagree about a file's name.
+- **SSH:** `russh` 0.66.1 (it was 0.62.7). A host that sends a certificate is still accepted or refused by the key that certificate is for, so a host you already trust stays trusted. The library no longer grows without a limit on some packets, no longer stalls a channel whose peer announces a packet size of zero, and no longer treats a host certificate as a user login.
+- **The app's own build:** Vite 6.4.6, `source-map-js` 1.3.0 and `nanoid` 3.3.20. Tauri is 2.12.7, the newest 2.12 that still links the same GTK as the window-decoration plugin. Window material effects use the same `window-vibrancy` 0.8.1 that Tauri links, so the Mac build does not link that library twice.
+- **Compatible fixes in libraries the app already uses:** rustls 0.23.49, tokio 1.54.2, serde_json 1.0.157, pageant 0.2.5, and the patch releases of cookie, url, quinn, rustix, webpki and the elliptic-curve crates. Nothing here changes how a connection, a vault or a terminal behaves.
+
 ### Docs
 
 - The handoff, the roadmap and the terminal status now say v0.6.0 shipped on 2026-12-13. Windows-native chrome, command history search, ProxyJump, FleetExec, snippets and cross-device scrollback are v0.7.0. The owner confirmed Shift+Cmd+N, Cmd+R, Shift+Cmd+O, Option as Meta, a tab closing when the shell exits, the lock dropping connections, a write-only clipboard, and the folder-download limits.
@@ -12,6 +19,7 @@
 
 ### Fixed
 
+- **A command run beside an open tab no longer overflows the stack in a debug build.** With `russh` 0.66 the future that runs that command is large enough that, with the frames above it, a thread on the usual 2MB stack aborted. Those pieces of the future are boxed, so the stack frame fits again.
 - A local program's output is not followed by a blank line. The terminal writer enters a line when it is let go, and doing that as the program exited could land the line in the output.
 - **A release waits for CI.** The tag workflow gave up after 30 minutes. The full check now takes 33 to 39 minutes, so v0.6.0 timed out while CI was still running. A tag waits 75 minutes.
 - **The pager replays.** A look in `pager-tmux-bash` (WebKit) and `pager-tmux-zsh` (Chrome) was taken while the pager's page was still on screen. A look taken while tmux may still be handing that screen back now waits until those rows have been put back and have stopped changing. What the look has to show is unchanged.
