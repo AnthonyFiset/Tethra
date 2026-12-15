@@ -7378,6 +7378,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
+ "url",
  "uuid",
  "window-vibrancy 0.6.0",
  "windows-version",
