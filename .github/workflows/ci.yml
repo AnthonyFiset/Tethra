@@ -5,6 +5,14 @@ on:
     branches: [main, master]
   pull_request:
 
+# A new push to a pull request cancels the run that is still queued or
+# running for that PR. GitHub also drops a queued run when a newer one joins
+# the same group, even when cancel-in-progress is false, so a push to main
+# or a tag is its own group and is never cancelled.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   # setup-node and rust-cache save and restore the runner cache.
