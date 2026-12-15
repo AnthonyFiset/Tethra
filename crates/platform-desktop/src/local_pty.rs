@@ -261,6 +261,35 @@ impl WaitingReader {
                 Ok(count) => return Some(count),
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(nix::errno::Errno::EAGAIN) => {}
+                // EIO is what Linux says when the slave has gone, and also
+                // what it says for an empty master while the slave is still
+                // writing a long line. One error is not the end: stop only
+                // when the terminal itself reports that it has closed.
+                Err(nix::errno::Errno::EIO) => {
+                    if output_is_closing(closing) {
+                        return None;
+                    }
+                    match self.poll.poll(&mut events, Some(READ_PAUSE)) {
+                        Ok(()) => {
+                            let readable = events.iter().any(|event| event.is_readable());
+                            let closed = events
+                                .iter()
+                                .any(|event| event.is_read_closed() || event.is_error());
+                            events.clear();
+                            if readable {
+                                continue;
+                            }
+                            if closed {
+                                return None;
+                            }
+                            continue;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                            continue;
+                        }
+                        Err(_) => return None,
+                    }
+                }
                 Err(_) => return None,
             }
             if output_is_closing(closing) {
