@@ -28,7 +28,7 @@ decision is subordinate to that.
 ### Foundation
 Portable `crates/core` with SSH PTY/exec/SFTP, vault crypto (Argon2id + HKDF +
 XChaCha20-Poly1305, per-item encryption), sync (`FileBackend` + `HttpBackend`),
-coordinated re-key, opt-in password `sync_secret`, iOS portability guard in CI.
+coordinated re-key, vault sync of hosts, passwords, and private keys, iOS portability guard in CI.
 
 ### Terminal
 OSC 133 blocks, alt-screen, truecolor, bracketed paste, OSC 52/7, Unicode 11,
@@ -81,7 +81,7 @@ real empty states. Brief: [`docs/archive/NEXT-v0.3.0.md`](docs/archive/NEXT-v0.3
   [`docs/archive/NEXT-azure-sync-device-auth.md`](docs/archive/NEXT-azure-sync-device-auth.md)
 
 ### SSH key identities — completed 2026-08-21
-- Vault `IdentityRecord::{Password,SshKey}` (keys always `local_only`, never sync)
+- Vault `IdentityRecord::{Password,SshKey}` (both sync as ciphertext; a device can turn sync off for itself)
 - Import OpenSSH / PEM RSA via `russh::keys::decode_secret_key`; IPC list/import/
   probe/rename/delete; host form Password | SSH key; Settings → Vault identities
 - `~/.ssh/config` import exposes `identityFileHint` + one-click key import
@@ -141,7 +141,8 @@ PostgreSQL Flexible Server 18 (`tethra-pg`, Canada Central, Standard_B2s), App
 Service (`tethra-accounts` on `tethra-api-plan`, B3, East US), Azure Cache for
 Redis (`tethra-redis`, Standard C0, East US), Azure Web PubSub (`tethra-pubsub`,
 Standard S1, East US), and Key Vault (`tethra-kv`) are live. No Tethra schema
-exists in PostgreSQL yet, the accounts API runs a placeholder container, Redis
+exists in PostgreSQL yet, the App Service runs the deployed update service
+(the accounts API is not built), Redis
 and Web PubSub are unused, and Key Vault holds only server-side secrets for the
 sync server. See `docs/AZURE.md` for the full inventory and credit rules.
 
@@ -325,7 +326,7 @@ or a payment. Preserve the seam (`Transport::Managed`) either way.
 3. Session state in Rust by ID; layout is frontend; closing a window ≠ killing sessions
 4. Host agents, don't become one — Assist stays small
 5. Shell out to tmux/zellij; never build a multiplexer
-6. Private keys stay device-local; passwords use `sync_secret`
+6. Passwords and private keys sync as ciphertext. One device can turn sync off for itself. Hardware keys stay on their device
 7. Stay on Radix and xterm.js
 8. Catalogs are data
 9. Tab close = detach; Kill = kill mux

@@ -446,6 +446,7 @@ const state: {
     lastPulled: 3,
     lastPushed: 1,
     lastApplied: 3,
+    deviceSync: true,
   },
   tunnelRuntime: new Map<string, TunnelStatusDto>(),
   nextId: 100,
@@ -802,7 +803,7 @@ export function createHost(host: HostMutation): Promise<HostSummaryDto> {
       : host.identityId
         ? "sshKey"
         : "none",
-    syncSecret: host.syncSecret ?? false,
+    syncSecret: host.syncSecret ?? true,
     color: host.color ?? null,
     tags: [],
     shellIntegration: host.shellIntegration ?? true,
@@ -891,7 +892,7 @@ export function identityImport(args: {
     fingerprint: "SHA256:mockNewKey",
     usageCount: 0,
     createdAt: "2026-08-23T00:00:00Z",
-    syncSecret: args.syncSecret ?? false,
+    syncSecret: args.syncSecret ?? true,
   };
   state.identities.push(created);
   return Promise.resolve({ ...created });
@@ -1065,7 +1066,7 @@ export function createApiKey(key: ApiKeyMutation): Promise<ApiKeySummaryDto> {
     provider: key.provider,
     baseUrl: key.baseUrl ?? null,
     model: key.model ?? null,
-    syncSecret: key.syncSecret ?? false,
+    syncSecret: key.syncSecret ?? true,
     hasKey: Boolean(key.apiKey),
   };
   state.apiKeys.push(created);
@@ -1563,6 +1564,25 @@ export function onSyncCompleted(
   });
 }
 
+export function onSyncStarted(handler: () => void): Promise<UnlistenFn> {
+  return Promise.resolve(() => {
+    void handler;
+  });
+}
+
+export function onSyncSettled(handler: () => void): Promise<UnlistenFn> {
+  return Promise.resolve(() => {
+    void handler;
+  });
+}
+
+export function copyIdentitySecret(
+  _id: string,
+  _field: "password" | "privateKey" | "publicKey",
+): Promise<void> {
+  return Promise.resolve();
+}
+
 export function onMenuCommand(
   handler: (commandId: string) => void,
 ): Promise<UnlistenFn> {
@@ -1767,6 +1787,11 @@ export function syncStatus(): Promise<SyncStatusDto> {
   return Promise.resolve({ ...state.sync });
 }
 
+export function syncSetDeviceSync(enabled: boolean): Promise<SyncStatusDto> {
+  state.sync = { ...state.sync, deviceSync: enabled };
+  return Promise.resolve({ ...state.sync });
+}
+
 export function syncConfigureFile(path: string): Promise<SyncStatusDto> {
   state.sync = {
     ...state.sync,
@@ -1806,6 +1831,7 @@ export function syncDisable(): Promise<SyncStatusDto> {
     lastPulled: 0,
     lastPushed: 0,
     lastApplied: 0,
+    deviceSync: state.sync.deviceSync,
   };
   return Promise.resolve({ ...state.sync });
 }
