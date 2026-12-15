@@ -1,6 +1,8 @@
 # The terminal overhaul: where it stands
 
-**As of 2026-12-14.** Shipped as **v0.6.0** on 2026-12-13 (PR #7, merge `8784d00`, tag `v0.6.0`). It is on `main`. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on.
+**As of 2026-12-14.** Shipped as **v0.6.0** on 2026-12-13 (PR #7, merge `8784d00`, tag `v0.6.0`). It is on `main`. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on. The eight tmux display faults are still those listed under task (d) in `NEXT.md`. `tmux -CC` is in `crates/core/src/terminal/tmux_control` and is **off** unless Settings → Terminal → "Draw tmux panes in Tethra" is on. Off, host and project tabs attach with the client that draws the screen, unchanged. On, new tabs of those kinds attach with control mode: the output pump turns `%output` into the pane's bytes before the terminal and the native engine see them, keys go back as `send-keys -H`, and a resize is `refresh-client -C`. The hole filler is not asked, and columns are counted as in a session without tmux, which is what closes the wrong columns for Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer.
+
+On attach, and when tmux sends `%pause`, the rows it has kept are read with `capture-pane -e -p -S -` and drawn before newer output. A paused pane is continued only after that capture. The eight faults, plus these two, are covered by `terminal::tmux_control::session` and `apps/ui/src/terminal/__tests__/controlMode.test.ts`.
 Read this before you work on the terminal. The other documents answer other questions:
 
 - What changed for a user: [`CHANGELOG.md`](../CHANGELOG.md), "v0.6.0".
@@ -107,7 +109,7 @@ Those that come from tmux are under task (d) in `NEXT.md`. Besides them:
 - A folder listing over SFTP that never ends grows in memory until its tab is closed. Recursive downloads have limits.
 - Clear while a program prints very fast (a line every 2 to 10 ms) can leave one row made of two lines, 3 to 5 times in 60.
 - bash 3.2 on a Mac: a command of two lines becomes two entries.
-- Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer stand in wrong columns in tabs that run in tmux.
+- Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer stand in wrong columns in tabs that run in tmux. With "Draw tmux panes in Tethra" on, those tabs use the same columns as a session without tmux. The setting is off, so the client that draws the screen still has this.
 - `997;1n` was typed once into a new host tab, as if the answer about light and dark had come too late. Not seen again.
 - The prompt box says tmux on a host that has none (`shell_integration.rs`).
 - Six protections have no test of their own.

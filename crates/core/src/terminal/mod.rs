@@ -2,6 +2,8 @@
 //!
 //! Parsers here observe the raw byte stream and never rewrite it. Only the
 //! [`KeyCutter`] does: it takes the key of a session's marks out.
+//! [`tmux_control`] reads the text protocol of `tmux -CC` and is applied
+//! before those parsers, so they still see a pane's own bytes.
 
 mod attention;
 mod key_cutter;
@@ -10,6 +12,7 @@ mod osc133;
 mod shell_integration;
 mod shell_marks;
 mod shell_startup;
+pub mod tmux_control;
 
 pub use attention::{AttentionKind, AttentionParser};
 pub use key_cutter::KeyCutter;

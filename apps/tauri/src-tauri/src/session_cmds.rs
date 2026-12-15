@@ -193,6 +193,8 @@ pub(crate) struct NewTerminal {
     pub(crate) mux_session: Option<String>,
     /// Set: the native engine draws it.
     pub(crate) native: Option<terminal_metal::NativeTerminalConfig>,
+    /// `tmux -CC`: the app draws the pane. Off, tmux draws the screen.
+    pub(crate) control: bool,
 }
 
 /// Makes what was opened at a host a terminal of the app: it can be found by
@@ -224,6 +226,7 @@ async fn serve_with_history(
         rows,
         mux_session,
         native,
+        control,
         ..
     } = terminal;
     let side = opened.handle.side_exec();
@@ -260,6 +263,9 @@ async fn serve_with_history(
             .set_multiplexed(session_id, mux_session.is_some());
     }
     // Both questions are on their way at the same time.
+    // Control mode draws the pane's own bytes. A picture of tmux's screen
+    // pasted in front of them would be the faults this client exists to avoid.
+    let history_rows = if control { 0 } else { history_rows };
     let history = mux_session
         .as_deref()
         .filter(|_| history_rows > 0)
@@ -275,6 +281,15 @@ async fn serve_with_history(
         output = history.put_into(PtySize::new(cols, rows), output).await;
     }
     let speaking = Speaking::begins(session_id);
+    let control_feed = control.then(|| {
+        crate::tmux_cc::register(
+            session_id,
+            cols,
+            rows,
+            Arc::clone(&state.sessions),
+            Arc::clone(&state.local_sessions),
+        )
+    });
     let pump = output_pump::forward_output(
         session_id,
         output,
@@ -282,10 +297,12 @@ async fn serve_with_history(
         secret,
         app.clone(),
         Arc::clone(&state.native_terminal),
+        control_feed,
     );
     let (app, sessions) = (app.clone(), Arc::clone(&state.sessions));
     tauri::async_runtime::spawn(async move {
         pump.await;
+        crate::tmux_cc::remove(session_id);
         if let Some(client) = side.client() {
             left_behind().insert(session_id, client);
         }
@@ -347,6 +364,7 @@ pub async fn open_kept_terminal(
     session_id: Option<String>,
     history_rows: Option<u32>,
     former: Option<String>,
+    tmux_control: Option<bool>,
 ) -> Result<OpenTerminalResultDto, String> {
     ensure_unlocked(state.repo.vault(), &state.manager).await?;
     let then = state.manager.unlocked().map_err(host_error)?;
@@ -359,11 +377,19 @@ pub async fn open_kept_terminal(
     .await?;
     let size = PtySize::new(cols, rows);
     let former = former_client(former.as_deref(), session_id.as_deref());
-    let opened = state
-        .manager
-        .open_pty_again(host_id, size, &name, prompt_row.unwrap_or(false), former)
-        .await
-        .map_err(host_error)?;
+    let control = tmux_control.unwrap_or(false);
+    let opened = if control {
+        state
+            .manager
+            .open_pty_again_control(host_id, size, &name, prompt_row.unwrap_or(false), former)
+            .await
+    } else {
+        state
+            .manager
+            .open_pty_again(host_id, size, &name, prompt_row.unwrap_or(false), former)
+            .await
+    }
+    .map_err(host_error)?;
     let terminal = NewTerminal {
         id,
         then,
@@ -374,6 +400,7 @@ pub async fn open_kept_terminal(
         native: native_engine
             .unwrap_or(false)
             .then(|| native_config.unwrap_or_default()),
+        control,
     };
     serve_with_history(&app, &state, terminal, opened, history_rows.unwrap_or(0)).await
 }
@@ -448,6 +475,7 @@ pub async fn attach_terminal(
     session_id: Option<String>,
     history_rows: Option<u32>,
     former: Option<String>,
+    tmux_control: Option<bool>,
 ) -> Result<OpenTerminalResultDto, String> {
     ensure_unlocked(state.repo.vault(), &state.manager).await?;
     let then = state.manager.unlocked().map_err(host_error)?;
@@ -468,16 +496,20 @@ pub async fn attach_terminal(
         async move { sessions.lock().await.contains_key(&id) }
     })
     .await?;
-    let opened = state
-        .manager
-        .attach_pty(
-            host_id,
-            PtySize::new(cols, rows),
-            &name,
-            former_client(former.as_deref(), session_id.as_deref()),
-        )
-        .await
-        .map_err(host_error)?;
+    let control = tmux_control.unwrap_or(false);
+    let former = former_client(former.as_deref(), session_id.as_deref());
+    let opened = if control {
+        state
+            .manager
+            .attach_pty_control(host_id, PtySize::new(cols, rows), &name, former)
+            .await
+    } else {
+        state
+            .manager
+            .attach_pty(host_id, PtySize::new(cols, rows), &name, former)
+            .await
+    }
+    .map_err(host_error)?;
     let terminal = NewTerminal {
         id,
         then,
@@ -488,6 +520,7 @@ pub async fn attach_terminal(
         native: native_engine
             .unwrap_or(false)
             .then(|| native_config.unwrap_or_default()),
+        control,
     };
     serve_with_history(&app, &state, terminal, opened, history_rows.unwrap_or(0)).await
 }

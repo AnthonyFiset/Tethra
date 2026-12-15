@@ -719,6 +719,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
   setPref("scrollback", 50_000);
   setPref("copyOnSelect", true);
   setPref("blocksUi", false);
+  setPref("tmuxControl", true);
   setPref("terminalEngine", "xterm");
   setPref("bellMode", "visual");
   setPref("confirmMultilinePaste", false);
@@ -747,6 +748,7 @@ test("resetTerminalPrefs puts the terminal settings back and tells their subscri
     "scrollback",
     "copyOnSelect",
     "blocksUi",
+    "tmuxControl",
     "terminalEngine",
     "bellMode",
     "confirmMultilinePaste",

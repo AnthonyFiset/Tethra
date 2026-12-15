@@ -108,6 +108,8 @@ const KEYS = {
   scrollback: "tethra.terminal.scrollback",
   copyOnSelect: "tethra.terminal.copyOnSelect",
   blocksUi: "tethra.terminal.blocksUi",
+  /** Off until the control-mode client has been reviewed. New tabs only. */
+  tmuxControl: "tethra.terminal.tmuxControl",
   blockStickyHeader: "tethra.terminal.blockStickyHeader",
   blockSpacing: "tethra.terminal.blockSpacing",
   outputPlace: "tethra.terminal.outputPlace",
@@ -178,6 +180,8 @@ export const DEFAULTS = {
    * Users can opt into direct terminal mode (no blocks) in Settings.
    */
   blocksUi: true,
+  /** `tmux -CC`. Off: tmux draws the screen, which is the client tabs use today. */
+  tmuxControl: false,
   blockStickyHeader: true,
   /** The shell leaves the row, so a tab keeps what it was opened with. */
   blockSpacing: "comfortable" as BlockSpacingPref,
@@ -525,6 +529,7 @@ export const PREFS = {
 
   // Command blocks and the command editor
   blocksUi: flag(KEYS.blocksUi, DEFAULTS.blocksUi, false),
+  tmuxControl: flag(KEYS.tmuxControl, DEFAULTS.tmuxControl),
   blockStickyHeader: flag(KEYS.blockStickyHeader, DEFAULTS.blockStickyHeader),
   blockSpacing: choice(KEYS.blockSpacing, BLOCK_SPACINGS, DEFAULTS.blockSpacing),
   outputPlace: choice(KEYS.outputPlace, OUTPUT_PLACES, DEFAULTS.outputPlace),
@@ -961,6 +966,11 @@ export function setTerminalBlocksUi(on: boolean): void {
   setPref("blocksUi", on);
 }
 
+/** Draw tmux panes in Tethra (`tmux -CC`). Off, tmux draws the screen. New tabs only. */
+export function getTmuxControl(): boolean {
+  return getPref("tmuxControl");
+}
+
 export function subscribeTerminalBlocksUi(
   listener: (enabled: boolean) => void,
 ): () => void {
@@ -1118,6 +1128,7 @@ export function resetTerminalPrefs(): void {
   setTerminalScrollback(DEFAULTS.scrollback);
   setTerminalCopyOnSelect(DEFAULTS.copyOnSelect);
   setTerminalBlocksUi(DEFAULTS.blocksUi);
+  resetPref("tmuxControl");
   setTerminalEnginePref(DEFAULTS.terminalEngine);
   setTerminalBell(DEFAULTS.bell);
   resetPref("confirmMultilinePaste");

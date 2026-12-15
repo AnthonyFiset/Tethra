@@ -53,6 +53,7 @@ mod shell_integration;
 mod shell_line;
 mod sync;
 mod terminal_event;
+mod tmux_cc;
 mod tunnel;
 mod updater;
 mod webview_chrome;
@@ -1180,6 +1181,7 @@ async fn open_terminal(
     prompt_row: Option<bool>,
     session_id: Option<String>,
     cwd: Option<String>,
+    tmux_control: Option<bool>,
 ) -> Result<OpenTerminalResultDto, String> {
     let mux_session = match mux_session.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => {
@@ -1211,17 +1213,31 @@ async fn open_terminal(
         async move { sessions.lock().await.contains_key(&id) }
     })
     .await?;
-    let opened = state
-        .manager
-        .open_pty_spaced(
-            host_id,
-            PtySize::new(cols, rows),
-            mux_session.as_deref(),
-            prompt_row.unwrap_or(false),
-            cwd.as_deref(),
-        )
-        .await
-        .map_err(redacted_error)?;
+    let control = tmux_control.unwrap_or(false) && mux_session.is_some();
+    let opened = if control {
+        state
+            .manager
+            .open_pty_control(
+                host_id,
+                PtySize::new(cols, rows),
+                mux_session.as_deref(),
+                prompt_row.unwrap_or(false),
+                cwd.as_deref(),
+            )
+            .await
+    } else {
+        state
+            .manager
+            .open_pty_spaced(
+                host_id,
+                PtySize::new(cols, rows),
+                mux_session.as_deref(),
+                prompt_row.unwrap_or(false),
+                cwd.as_deref(),
+            )
+            .await
+    }
+    .map_err(redacted_error)?;
 
     let terminal = session_cmds::NewTerminal {
         id: claimed,
@@ -1233,6 +1249,7 @@ async fn open_terminal(
         native: native_engine
             .unwrap_or(false)
             .then(|| native_config.unwrap_or_default()),
+        control,
     };
     session_cmds::serve_terminal(&app, &state, terminal, opened).await
 }
@@ -1259,6 +1276,7 @@ async fn open_local_terminal(
     prompt_row: Option<bool>,
     native_engine: Option<bool>,
     native_config: Option<terminal_metal::NativeTerminalConfig>,
+    tmux_control: Option<bool>,
 ) -> Result<String, String> {
     session_cmds::ensure_unlocked(state.repo.vault(), &state.manager).await?;
     let mut spec = state
@@ -1315,6 +1333,15 @@ async fn open_local_terminal(
             native_config.unwrap_or_default(),
         );
     }
+    let control = tmux_control.unwrap_or(false).then(|| {
+        tmux_cc::register(
+            session_id,
+            cols,
+            rows,
+            Arc::clone(&state.sessions),
+            Arc::clone(&state.local_sessions),
+        )
+    });
     let pump = output_pump::forward_output(
         session_id,
         receiver,
@@ -1322,10 +1349,12 @@ async fn open_local_terminal(
         secret,
         app,
         Arc::clone(&state.native_terminal),
+        control,
     );
     let sessions = Arc::clone(&state.local_sessions);
     tauri::async_runtime::spawn(async move {
         pump.await;
+        tmux_cc::remove(session_id);
         // Its tab may stay, but there is no terminal behind it any more.
         sessions.lock().await.remove(&session_id);
     });
@@ -1342,10 +1371,15 @@ async fn terminal_input(
     session_cmds::may_be_written(&state.manager, &data)?;
     let session_id = parse_uuid(&session_id, "session")?;
     // A native terminal's PTY has one queue. What the window types takes
-    // its place in it.
+    // its place in it. That queue translates control mode; this path does
+    // it for the web view, which writes the pty itself.
     if state.native_terminal.has_session(session_id) {
         input.send(session_id, native_terminal::PtyMsg::Data(data));
         return input.written(session_id).await;
+    }
+    let data = tmux_cc::encode_input(session_id, data);
+    if data.is_empty() {
+        return Ok(());
     }
     pty_input::write(&state.sessions, &state.local_sessions, session_id, data).await
 }
@@ -1366,12 +1400,17 @@ async fn resize_terminal(
         cols,
         rows,
     )
-    .await
+    .await?;
+    if let Some(line) = tmux_cc::resize_command(session_id, cols, rows) {
+        pty_input::write(&state.sessions, &state.local_sessions, session_id, line).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 async fn close_terminal(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     let session_id = parse_uuid(&session_id, "session")?;
+    tmux_cc::remove(session_id);
     state.native_terminal.dispose_session(session_id);
     tunnel::stop_session_tunnels(&state, session_id).await;
     // Every key of every terminal waits for this map, and a close can take a

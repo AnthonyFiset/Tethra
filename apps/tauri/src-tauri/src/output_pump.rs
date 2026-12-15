@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 use self::flow::{Flow, Registration};
 use crate::terminal_event::{TerminalEnd, TerminalEvent, TerminalEventEnvelope};
+use crate::tmux_cc::ControlFeed;
 use crate::{AgentAttentionState, AppState, LocalSessions, Sessions, parse_uuid, shell_line};
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(6);
@@ -60,6 +61,10 @@ fn encode_b64(data: &[u8]) -> String {
 ///
 /// The session can be acknowledged as soon as this returns, before the future
 /// it returns has run.
+///
+/// `control` is set for a session opened with `tmux -CC`. It turns the
+/// protocol into the pane's bytes before the marks are read. `None` is the
+/// client that draws the screen: those bytes are forwarded as they arrive.
 pub fn forward_output(
     session_id: Uuid,
     receiver: mpsc::Receiver<Bytes>,
@@ -67,6 +72,7 @@ pub fn forward_output(
     secret: Option<SessionSecret>,
     app: AppHandle,
     native: Arc<NativeTerminalManager>,
+    control: Option<ControlFeed>,
 ) -> impl Future<Output = ()> + Send {
     let mark_key = secret.as_ref().map(|secret| secret.mark_key().clone());
     let sink = AppSink {
@@ -76,7 +82,7 @@ pub fn forward_output(
         session_id: session_id.to_string(),
         line: secret.map(|secret| shell_line::Registration::new(session_id, secret)),
     };
-    forward(session_id, receiver, end, mark_key, sink)
+    forward(session_id, receiver, end, mark_key, sink, control)
 }
 
 /// The window that calls has dealt with `bytes` more of a session's output:
@@ -101,8 +107,10 @@ fn forward(
     end: Option<oneshot::Receiver<PtyEnd>>,
     mark_key: Option<MarkKey>,
     mut sink: impl Sink + Send + Sync,
+    control: Option<ControlFeed>,
 ) -> impl Future<Output = ()> + Send {
     let mut pump = Pump::new(mark_key);
+    pump.control = control;
     let registration = Registration::new(session, Arc::clone(&pump.flow));
     async move {
         let _registration = registration;
@@ -254,6 +262,9 @@ struct Pump {
     marks: ShellMarkParser,
     attention: AttentionParser,
     flow: Arc<Flow>,
+    /// `tmux -CC`, when this session was opened that way. Absent, `push`
+    /// forwards the pty unchanged.
+    control: Option<ControlFeed>,
 }
 
 impl Pump {
@@ -264,6 +275,7 @@ impl Pump {
             marks: ShellMarkParser::with_key(mark_key),
             attention: AttentionParser::new(),
             flow: Arc::default(),
+            control: None,
         }
     }
 
@@ -274,6 +286,18 @@ impl Pump {
 
     /// One chunk read from the session.
     fn push(&mut self, data: &[u8], sink: &mut impl Sink) {
+        if let Some(control) = &self.control {
+            let view = control.read(data);
+            if !view.is_empty() {
+                self.push_view(&view, sink);
+            }
+            return;
+        }
+        self.push_view(data, sink);
+    }
+
+    /// `data` is what the terminal draws: the pty, or the pane's own bytes.
+    fn push_view(&mut self, data: &[u8], sink: &mut impl Sink) {
         let native = sink.is_native();
         for part in segment(&mut self.marks, data) {
             match part {
@@ -1360,7 +1384,7 @@ mod tests {
             let (output, receiver) = mpsc::channel(128);
             let (sender, events) = mpsc::unbounded_channel();
             let session = Uuid::now_v7();
-            tokio::spawn(forward(session, receiver, None, mark_key, Ui(sender)));
+            tokio::spawn(forward(session, receiver, None, mark_key, Ui(sender), None));
             Self {
                 output: Some(output),
                 events,
@@ -1485,6 +1509,7 @@ mod tests {
             Some(why),
             None,
             Ui(sender),
+            None,
         ));
         output
             .send(Bytes::from_static(b"last words"))

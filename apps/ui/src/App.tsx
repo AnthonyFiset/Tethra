@@ -59,6 +59,7 @@ import {
   getLandingPref,
   getPref,
   getTerminalBlocksUi,
+  getTmuxControl,
   subscribeTerminalBlocksUi,
 } from "./lib/prefs";
 import {
@@ -276,6 +277,7 @@ import { SplitPanes } from "./terminal/SplitPanes";
 import { SessionView } from "./components/SessionView";
 import { focusSessionInput, focusSessionInputAfterEvent } from "./terminal/input/focus";
 import { noteUserBytes } from "./terminal/inputLane";
+import { isControlSession, noteControlSession } from "./terminal/controlMode";
 import { setSessionMux, takePlaces } from "./terminal/missingRows";
 import { setSessionMultiplexed } from "./terminal/paste";
 import { homesOf } from "./terminal/pure/homePath";
@@ -1102,13 +1104,19 @@ function Workspace({
   /** Say that the shell of a session runs in tmux, and in which session of it. */
   function noteMux(sessionId: string, { muxName, projectId }: Pane): void {
     setSessionMultiplexed(sessionId, true);
+    // Control mode already has every byte. Asking tmux for the rows it drew
+    // would put the old holes back.
+    if (isControlSession(sessionId)) return;
     setSessionMux(sessionId, muxName ?? (projectId ? muxSessionName(projectId) : null));
   }
 
   /** A session that is open already comes to a terminal of this window. */
   function beginHere(pane: Pane, sessionId: string): void {
     noteWhere(sessionId, pane.hostId, pane.kind === "local");
-    if (pane.muxName || pane.projectId) noteMux(sessionId, pane);
+    if (pane.muxName || pane.projectId) {
+      if (getTmuxControl()) noteControlSession(sessionId);
+      noteMux(sessionId, pane);
+    }
     shellsSince.current.set(sessionId, Date.now());
     void attachOutput(sessionId);
     void showTunnels(sessionId);
@@ -2234,11 +2242,13 @@ function Workspace({
       nativeOpts = { nativeEngine: native, nativeConfig: nativeOpts.nativeConfig };
       if (native) nativeOpts.nativeConfig ??= currentNativeTerminalConfig();
     }
+    const control = getTmuxControl() && Boolean(pane.muxName);
     const opened =
       pane.muxName && (last || pane.restored)
         ? await reopenTerminal(last, pane.hostId, size, pane.muxName, {
             ...nativeOpts,
-            historyRows: historyWanted(last),
+            tmuxControl: control,
+            historyRows: control ? 0 : historyWanted(last),
             former: pane.client,
           })
         : await openTerminal(
@@ -2246,9 +2256,10 @@ function Workspace({
             size.cols,
             size.rows,
             pane.muxName,
-            nativeOpts,
+            { ...nativeOpts, tmuxControl: control },
             pane.startIn,
           );
+    if (control) noteControlSession(opened.sessionId);
     noteWhere(opened.sessionId, pane.hostId, false);
     console.info(
       `[tethra-open] ${pane.title} open_terminal ${(performance.now() - t0).toFixed(0)}ms`,
@@ -2309,14 +2320,17 @@ function Workspace({
     if (!projectId || !survivesLoss(pane) || !(last || pane.restored)) return undefined;
     const native = last ? isNativeMetalSession(last) : nativeOpts.nativeEngine;
     try {
+      const control = getTmuxControl();
       const opened = await attachTerminal(last, pane.hostId, size, muxSessionName(projectId), {
         nativeEngine: native,
         nativeConfig: native
           ? (nativeOpts.nativeConfig ?? currentNativeTerminalConfig())
           : undefined,
-        historyRows: historyWanted(last),
+        tmuxControl: control,
+        historyRows: control ? 0 : historyWanted(last),
         former: pane.client,
       });
+      if (control) noteControlSession(opened.sessionId);
       noteWhere(opened.sessionId, pane.hostId, false);
       return {
         sessionId: opened.sessionId,
@@ -2653,6 +2667,7 @@ function Workspace({
     }
 
     const native = nativeOpts.nativeEngine;
+    const control = getTmuxControl();
     let sessionId: string;
     let facts: Opened["facts"];
     // What the last terminal of this pane showed, for the one that follows it.
@@ -2660,15 +2675,22 @@ function Workspace({
       await persistProjectScrollback(pane.sessionId, project.id);
     }
     if (location.kind === "local") {
-      sessionId = await openLocalTerminal(size.cols, size.rows, location.path, nativeOpts);
+      sessionId = await openLocalTerminal(size.cols, size.rows, location.path, {
+        ...nativeOpts,
+        tmuxControl: control,
+      });
     } else {
-      const opened = await openTerminal(pane.hostId, size.cols, size.rows, undefined, nativeOpts);
+      const opened = await openTerminal(pane.hostId, size.cols, size.rows, undefined, {
+        ...nativeOpts,
+        tmuxControl: control,
+      });
       sessionId = opened.sessionId;
       facts = {
         agentForward: opened.agentForward,
         agentForwardHint: opened.agentForwardHint ?? undefined,
       };
     }
+    if (control) noteControlSession(sessionId);
     noteWhere(sessionId, location.kind === "local" ? "local" : location.hostId, location.kind === "local");
 
     // Probe the real machine (local or remote) — never the wrong OS. After
@@ -2733,6 +2755,7 @@ function Workspace({
             muxAvailable: muxOnHost,
             cwdAlreadySet: project.location.kind === "local",
             byokEnvPath,
+            control: getTmuxControl(),
           }),
         writeScript: (script) => writeLaunchScript(project.id, script),
         type: async (text) => {

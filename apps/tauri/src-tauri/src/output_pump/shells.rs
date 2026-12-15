@@ -197,7 +197,7 @@ impl Tab {
         let id = Uuid::now_v7();
         let line = secret.map(|secret| Arc::new(shell_line::Registration::new(id, secret)));
         let window = Window(Arc::default(), line);
-        tokio::spawn(forward(id, output, end, key, window.clone()));
+        tokio::spawn(forward(id, output, end, key, window.clone(), None));
         Self { id, shell, window }
     }
 
