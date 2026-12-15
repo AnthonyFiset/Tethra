@@ -314,9 +314,12 @@ impl russh::client::Handler for TunnelHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh::keys::PublicKey,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
-        let presented = presented_from_public_key(server_public_key);
+        // A certificate is judged by the key it certifies, which is what a
+        // known host recorded when the server sent that key on its own.
+        let server_public_key = server_public_key.public_key();
+        let presented = presented_from_public_key(&server_public_key);
 
         if let Some(known) = &self.known {
             if known.algorithm == presented.algorithm

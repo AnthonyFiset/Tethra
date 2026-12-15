@@ -931,11 +931,17 @@ fn start_up_files_are_in_a_directory_only_the_user_can_write() {
         let mode = fs::metadata(&path).expect("directory").mode() & 0o7777;
         assert_eq!(mode, 0o700, "{}", path.display());
     }
-    let names = [".zshenv", "bashrc", "tethra.bash", "tethra.zsh"];
-    assert_eq!(
-        private_files(&home),
-        names.map(|name| (name.to_owned(), 0o600))
-    );
+    let names = [
+        ".zshenv",
+        "bootstrap.ps1",
+        "bashrc",
+        "tethra.bash",
+        "tethra.ps1",
+        "tethra.zsh",
+    ];
+    let mut expected: Vec<_> = names.map(|name| (name.to_owned(), 0o600)).into();
+    expected.sort();
+    assert_eq!(private_files(&home), expected);
 
     // A file that is right is left alone, and one that is not is replaced by
     // a new one: a shell that is reading the old one still has all of it.
@@ -946,12 +952,28 @@ fn start_up_files_are_in_a_directory_only_the_user_can_write() {
     wrap(spec("/bin/bash"), false, Some(&home), NOTHING);
     let after = names.map(file);
     assert_eq!(after[0], before[0]);
-    assert_ne!(after[1], before[1]);
-    assert_eq!(after[2..], before[2..]);
+    assert_eq!(after[1], before[1]);
+    assert_ne!(after[2], before[2]);
+    assert_eq!(after[3..], before[3..]);
+    assert_eq!(private_files(&home), expected);
+}
+
+#[test]
+fn powershell_starts_with_the_hook_and_does_not_write_a_profile() {
+    let account = Account::new(&[]);
+    let home = account.home();
+    let wrapped = wrap(spec("pwsh.exe"), true, Some(&home), NOTHING);
+    let bootstrap = format!(". '{}'", home.join(".tethra/shell/bootstrap.ps1").display());
     assert_eq!(
-        private_files(&home),
-        names.map(|name| (name.to_owned(), 0o600))
+        wrapped.args,
+        ["-NoProfile", "-NoExit", "-Command", bootstrap.as_str()]
     );
+    let hook = told(&wrapped, "TETHRA_PWSH_HOOK").expect("the hook");
+    assert!(hook.ends_with("tethra.ps1"), "{hook}");
+    assert_eq!(told(&wrapped, "TETHRA_PROMPT_ROW"), Some("1"));
+    assert!(told(&wrapped, "TETHRA_MARK_KEY").is_some());
+    assert!(!home.join("Documents").exists());
+    assert!(!home.join(".config").exists());
 }
 
 /// The right content is not enough: it has to stay right.

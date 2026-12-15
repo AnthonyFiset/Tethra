@@ -11,6 +11,7 @@ import {
   type AssistProviderId,
   type ProviderPresetDto,
 } from "../lib/ipc";
+import { getPref, setPref } from "../lib/prefs";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { ErrorBanner, Field, inputClass } from "./ui/Field";
@@ -33,6 +34,7 @@ export function AssistSettingsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const autoOpened = useRef(false);
+  const [ownProvider, setOwnProvider] = useState(() => getPref("assistOwnProvider"));
 
   async function refresh(): Promise<void> {
     const [nextKeys, nextPresets] = await Promise.all([
@@ -41,7 +43,12 @@ export function AssistSettingsPanel({
     ]);
     setKeys(nextKeys);
     setPresets(nextPresets);
-    if (!autoOpened.current && nextKeys.length === 0 && nextPresets.length > 0) {
+    if (
+      !autoOpened.current &&
+      getPref("assistOwnProvider") &&
+      nextKeys.length === 0 &&
+      nextPresets.length > 0
+    ) {
       autoOpened.current = true;
       setEditing("new");
     }
@@ -70,6 +77,30 @@ export function AssistSettingsPanel({
       <div className="flex flex-col gap-3">
         {error && <ErrorBanner>{error}</ErrorBanner>}
 
+        <label className="flex items-start gap-2 text-ui text-fg">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={ownProvider}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setPref("assistOwnProvider", next);
+              setOwnProvider(next);
+              onChanged?.();
+            }}
+          />
+          <span>
+            Use my own provider instead of Tethra Assist
+            <span className="mt-0.5 block text-micro text-fg-muted">
+              Advanced. Leave this off to use Tethra (built-in) when you are
+              signed in to sync. Your own key stays in the vault.
+            </span>
+          </span>
+        </label>
+
+        <details className="group">
+          <summary className="cursor-pointer text-micro text-fg-muted">Advanced</summary>
+          <div className="mt-3 flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <span className="text-micro text-fg-muted">
             {keys.length} provider{keys.length === 1 ? "" : "s"}
@@ -96,7 +127,6 @@ export function AssistSettingsPanel({
                 <span className="block truncate text-micro text-fg-subtle">
                   {providerLabel(key, presets)}
                   {key.model ? ` · ${key.model}` : ""}
-                  {key.syncSecret ? " · syncs" : " · local only"}
                 </span>
               </span>
               <Button
@@ -117,12 +147,11 @@ export function AssistSettingsPanel({
           ))}
           {keys.length === 0 && (
             <div className="rounded-md border border-dashed border-line px-3 py-4 text-center">
-              <p className="m-0 text-ui text-fg">
-                Add Anthropic, OpenRouter, Ollama, or any OpenAI-compatible
-                endpoint.
-              </p>
+              <p className="m-0 text-ui text-fg">No provider saved yet.</p>
               <p className="mt-1 mb-3 text-micro text-fg-subtle">
-                Paste a key → Test → pick a live model.
+                Azure OpenAI needs the resource endpoint, the deployment name,
+                and a key. Any OpenAI-compatible API works the same way. The
+                key is stored in the vault.
               </p>
               <Button
                 variant="primary"
@@ -134,6 +163,9 @@ export function AssistSettingsPanel({
             </div>
           )}
         </ul>
+
+          </div>
+        </details>
 
         {!embedded && onClose && (
           <div className="flex justify-end border-t border-line pt-3">
@@ -216,7 +248,6 @@ function ApiKeyEditor({
     initial?.model ?? preset.defaultModel ?? "",
   );
   const [apiKey, setApiKey] = useState("");
-  const [syncSecret, setSyncSecret] = useState(initial?.syncSecret ?? false);
   const [models, setModels] = useState<string[]>(
     initial?.model ? [initial.model] : [],
   );
@@ -232,7 +263,8 @@ function ApiKeyEditor({
     if (!initial) {
       setLabel(next.displayName);
     }
-    setBaseUrl(next.baseUrl || next.baseUrlHint || "");
+    // The hint is a placeholder (`{resource}`), not a URL to save or call.
+    setBaseUrl(next.baseUrl || "");
     setModel(next.defaultModel ?? "");
     setModels(next.defaultModel ? [next.defaultModel] : []);
     setTestState("idle");
@@ -302,7 +334,7 @@ function ApiKeyEditor({
             ? baseUrl.trim() || undefined
             : undefined,
         model: model.trim() || undefined,
-        syncSecret,
+        syncSecret: true,
       };
       if (apiKey.trim()) mutation.apiKey = apiKey.trim();
       if (!initial && preset.requiresKey && !mutation.apiKey) {
@@ -310,6 +342,11 @@ function ApiKeyEditor({
       }
       if (provider === "openaiCompat" && !mutation.baseUrl) {
         throw new Error("Base URL is required for OpenAI-compatible providers.");
+      }
+      if (preset.id === "azure-openai" && !mutation.model) {
+        throw new Error(
+          "Deployment name is required. In the Azure portal, deploy a model and enter that deployment's name.",
+        );
       }
       if (initial) {
         await updateApiKey(initial.id, mutation);
@@ -405,7 +442,7 @@ function ApiKeyEditor({
             required={preset.transport === "openaiCompat"}
             hint={
               preset.id === "azure-openai"
-                ? "Replace {resource} with your Azure OpenAI resource name. Model is the deployment name."
+                ? "The endpoint from the Azure portal, for example https://RESOURCE.openai.azure.com/. Leave out the braces."
                 : undefined
             }
           />
@@ -462,7 +499,11 @@ function ApiKeyEditor({
           />
           <span className="min-w-0 flex-1 truncate text-micro text-fg-subtle">
             {testState === "ok"
-              ? `${models.length} model${models.length === 1 ? "" : "s"}`
+              ? models.length > 0
+                ? `${models.length} model${models.length === 1 ? "" : "s"}`
+                : preset.id === "azure-openai"
+                  ? "Connected. No deployments yet — create one, then enter its name."
+                  : "Connected. No models were listed."
               : testState === "error"
                 ? (testError ?? "Failed")
                 : testState === "testing"
@@ -472,7 +513,9 @@ function ApiKeyEditor({
         </div>
         {models.length > 0 ? (
           <label className="flex flex-col gap-1.5">
-            <span className="text-micro font-medium text-fg-muted">Model</span>
+            <span className="text-micro font-medium text-fg-muted">
+              {preset.id === "azure-openai" ? "Deployment" : "Model"}
+            </span>
             <select
               value={model}
               onChange={(event) => setModel(event.target.value)}
@@ -487,20 +530,26 @@ function ApiKeyEditor({
           </label>
         ) : (
           <Field
-            label="Model (optional)"
+            label={
+              preset.id === "azure-openai"
+                ? "Deployment name"
+                : "Model (optional)"
+            }
             value={model}
             onChange={(event) => setModel(event.target.value)}
-            placeholder={preset.defaultModel ?? "Run Test to load models"}
+            placeholder={
+              preset.id === "azure-openai"
+                ? "gpt-4.1-mini"
+                : (preset.defaultModel ?? "Run Test to load models")
+            }
+            required={preset.id === "azure-openai"}
+            hint={
+              preset.id === "azure-openai"
+                ? "The deployment name, which can differ from the model name."
+                : undefined
+            }
           />
         )}
-        <label className="flex items-center gap-2 text-ui text-fg">
-          <input
-            type="checkbox"
-            checked={syncSecret}
-            onChange={(event) => setSyncSecret(event.target.checked)}
-          />
-          Sync this key to other devices
-        </label>
       </form>
     </Dialog>
   );

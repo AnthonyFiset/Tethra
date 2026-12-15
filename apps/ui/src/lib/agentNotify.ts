@@ -1,9 +1,10 @@
 /** Desktop notifications for agent attention (waiting / done / failed). */
 
-import { sendAgentNotification } from "./ipc";
+import { publishAgentAlert, sendAgentNotification, setAlertPrefs } from "./ipc";
 import {
   getNotifyDone,
   getNotifyFailed,
+  getNotifyOthers,
   getNotifyWaiting,
 } from "./prefs";
 import { programMessage } from "../terminal/pure/displaySafe";
@@ -41,4 +42,23 @@ export async function maybeNotifyAttention(options: {
   } catch {
     // Notification plugin unavailable (browser preview).
   }
+  publishCrossDevice(state, runningSessionId);
+}
+
+export function syncAlertPrefs(): void {
+  void setAlertPrefs({
+    others: getNotifyOthers(),
+    waiting: getNotifyWaiting(),
+    done: getNotifyDone(),
+    failed: getNotifyFailed(),
+  }).catch(() => undefined);
+}
+
+/** The machine that saw the signal also tells the vault's other devices. */
+function publishCrossDevice(state: AgentAttentionState, runningSessionId: string): void {
+  if (!getNotifyOthers()) return;
+  if (state === "waiting" && !getNotifyWaiting()) return;
+  if (state === "done" && !getNotifyDone()) return;
+  if (state === "failed" && !getNotifyFailed()) return;
+  void publishAgentAlert({ runningSessionId, stateName: state }).catch(() => undefined);
 }

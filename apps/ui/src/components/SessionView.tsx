@@ -40,7 +40,9 @@ interface SessionViewProps {
   onSplitRight?: () => void;
   onSplitDown?: () => void;
   onClose?: () => void;
-  onAssist?: () => void;
+  onAssist?: (selection?: string) => void;
+  onAssistSettings?: () => void;
+  assistReloadToken?: number;
   /** The user chose one of the things the pane's notice offers. */
   onNoticeAction: (action: PaneActionId) => void;
   sessionStartedAt?: string;
@@ -66,6 +68,8 @@ export function SessionView({
   onSplitDown,
   onClose,
   onAssist,
+  onAssistSettings,
+  assistReloadToken,
   onNoticeAction,
   sessionStartedAt,
 }: SessionViewProps): React.JSX.Element {
@@ -184,9 +188,13 @@ export function SessionView({
             cwd={placeToShow(sessionId, cwd)}
             gitBranch={gitBranch}
             hostLabel={host?.label ?? host?.hostname}
+            isLocal={of.kind === "local"}
+            hostId={of.kind === "local" ? undefined : of.hostId}
             connection={connection}
             meta={metaParts.length > 0 ? metaParts.join(" · ") : undefined}
             onPaste={onPaste}
+            onOpenAssistSettings={onAssistSettings}
+            assistReloadToken={assistReloadToken}
           />
         )
       ) : (

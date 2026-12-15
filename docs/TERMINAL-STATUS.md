@@ -1,28 +1,24 @@
 # The terminal overhaul: where it stands
 
-**As of 2026-12-14.** v0.6.0 shipped the overhaul this file describes. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on. The eight tmux display faults are still those listed under task (d) in `NEXT.md`. `tmux -CC` is in `crates/core/src/terminal/tmux_control` and is **off** unless Settings → Terminal → "Draw tmux panes in Tethra" is on. Off, host and project tabs attach with the client that draws the screen, unchanged. On, new tabs of those kinds attach with control mode: the output pump turns `%output` into the pane's bytes before the terminal and the native engine see them, keys go back as `send-keys -H`, and a resize is `refresh-client -C`. The hole filler is not asked, and columns are counted as in a session without tmux, which is what closes the wrong columns for Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer.
+**As of 2026-12-14.** Shipped as **v0.6.0** on 2026-12-13 (PR #7, merge `8784d00`, tag `v0.6.0`). It is on `main`. Blocks on the native Metal engine are still not built. The plan, with the effort, the risks and the test plan, is [`METAL-BLOCKS.md`](METAL-BLOCKS.md). Auto still uses xterm.js while blocks are on. The eight tmux display faults are still those listed under task (d) in `NEXT.md`. `tmux -CC` is in `crates/core/src/terminal/tmux_control` and is **off** unless Settings → Terminal → "Draw tmux panes in Tethra" is on. Off, host and project tabs attach with the client that draws the screen, unchanged. On, new tabs of those kinds attach with control mode: the output pump turns `%output` into the pane's bytes before the terminal and the native engine see them, keys go back as `send-keys -H`, and a resize is `refresh-client -C`. The hole filler is not asked, and columns are counted as in a session without tmux, which is what closes the wrong columns for Hindi, Bengali, Tamil, Malayalam, Burmese and Khmer.
 
 On attach, and when tmux sends `%pause`, the rows it has kept are read with `capture-pane -e -p -S -` and drawn before newer output. A paused pane is continued only after that capture. The eight faults, plus these two, are covered by `terminal::tmux_control::session` and `apps/ui/src/terminal/__tests__/controlMode.test.ts`.
-
-**As of 2026-12-13.** Branch `claude/terminal-warp-parity`, with a draft PR into `main`. Not merged, not released. The notes below are the record of that branch at the release.
 Read this before you work on the terminal. The other documents answer other questions:
 
-- What changed for a user: [`CHANGELOG.md`](../CHANGELOG.md), "Unreleased".
-- How it works, and the traps: [`HANDOFF.md`](../HANDOFF.md), "The terminal after v0.5.1" and "Known landmines".
+- What changed for a user: [`CHANGELOG.md`](../CHANGELOG.md), "v0.6.0".
+- How it works, and the traps: [`HANDOFF.md`](../HANDOFF.md), "The terminal in v0.6.0" and "Known landmines".
 - How it is tested: [`QA.md`](QA.md). What comes next: [`NEXT.md`](../NEXT.md).
 
 Size against v0.5.1: about 1,230 commits, 92,000 new lines of app code and 80,000 of tests. Nobody can read that line by
-line, so the merge rests on the checks below, CI and a person who has worked in it.
+line. The merge rested on the checks below, CI and a person who has worked in it.
 
-## Before the merge, in this order
+## Shipped
 
-1. CI on the pull request. Linux runs the full gate. **Windows is built in CI** (`windows-build` in `ci.yml`): the Tauri
-   app for `x86_64-pc-windows-msvc`, then `cargo test` of the crates that compile there. No signing, no installer, no
-   `latest.json`. Use the app on a Windows machine before release; the job only compiles and tests.
-2. A person works in it for a day on a Mac, with their own prompt, plugins and hosts, and goes through "What only a
-   person can check" in `QA.md`, section 3 (half an hour).
-3. The version in the tree stays 0.5.1. The release of this branch will be **v0.6.0**. Nothing here bumps it.
-4. Merge, and **release within days.** The branch fixes security faults of 0.5.1, and the open pull request shows them.
+v0.6.0 is the release. Linux CI ran the full gate. **Windows is built in CI** (`windows-build` in `ci.yml`): the Tauri
+app for `x86_64-pc-windows-msvc`, then `cargo test` of the crates that compile there. No signing in that job. The
+Windows app in use is still unchecked (see "Never checked"). A day of use on a Mac with a person's own prompt was the
+step asked for before the merge; the release went out on 2026-12-13 with the checks below. The owner has since
+confirmed the defaults named at the end of this file.
 
 ## What was checked, by running it
 
@@ -118,22 +114,29 @@ Those that come from tmux are under task (d) in `NEXT.md`. Besides them:
 - The prompt box says tmux on a host that has none (`shell_integration.rs`).
 - Six protections have no test of their own.
 
+## Defaults the owner confirmed (2026-12-13)
+
+- **Keys:** Shift+Cmd+T reopens a closed tab, so New Local Tab is Shift+Cmd+N. Cmd+R lists commands. Shift+Cmd+O opens
+  links. Option is Meta.
+- **Tabs:** a shell that ends closes its tab.
+- **Lock:** it drops connections.
+- **Safety:** programs may write the clipboard, not read it. A folder download stops at 128 levels or 1,000,000 entries.
+
 ## Defaults the owner has not confirmed
 
 They were chosen while building and can be turned round.
 
-- **Keys:** Shift+Cmd+T reopens a closed tab, so New Local Tab is Shift+Cmd+N. Cmd+Up chooses the last command, Cmd+R
-  lists commands, Shift+Cmd+O opens links. Option is Meta, except for characters such as `@` that a layout has only
+- **Keys:** Cmd+Up chooses the last command. Option is Meta except for characters such as `@` that a layout has only
   there. Held keys repeat.
 - **Commands:** an empty row between them. Suggestions and the completion list are on. Exit status 130 is grey. Ctrl+L
   keeps the rows above in the scrollback; Clear empties tmux's copy too.
-- **Tabs:** a shell that ends closes its tab, whatever its status. Closing a tab with a running program asks. A lost
-  connection is tried again after 1, 2, 5, 10, 20 and 30 seconds. An idle host session ends 10 seconds after its tab was
-  closed. New tabs and splits take the directory of the tab they come from. The last tabs open again at the start.
-- **Lock:** it ends connections and pauses transfers, refuses every command and hides the clipboard. Local shells live on.
-- **Safety:** programs may write the clipboard, not read it. A connection is given up after two questions without an
-  answer, 30 seconds apart. A login has 30 seconds until the greeting and 60 after it. A folder download stops at 128
-  levels or a million entries and skips names that lead out of the folder.
+- **Tabs:** closing a tab with a running program asks. A lost connection is tried again after 1, 2, 5, 10, 20 and 30
+  seconds. An idle host session ends 10 seconds after its tab was closed. New tabs and splits take the directory of the
+  tab they come from. The last tabs open again at the start.
+- **Lock:** besides dropping connections, it pauses transfers, refuses every command and hides the clipboard. Local
+  shells live on.
+- **Safety:** a connection is given up after two questions without an answer, 30 seconds apart. A login has 30 seconds
+  until the greeting and 60 after it. A folder download skips names that lead out of the folder.
 - **Contrast** is raised for the named colours only.
 
 Already decided by the owner: blocks are on by default, and the Metal engine runs only with blocks off.

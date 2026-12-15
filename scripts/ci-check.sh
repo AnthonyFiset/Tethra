@@ -42,6 +42,7 @@ STEPS=(
   "mark-parity       the events stored with each recording are what the production parser reads"
   "test-platform     tests of the platform adapters: local terminals, key files"
   "test-sync-server  tests of the sync server"
+  "test-updates     tests of the update service"
   "test-metal        tests of the native terminal engine"
   "dev-profile       the build of the app that only tests run compiles and keeps to itself"
   "test-shells       the shell hooks in real zsh and bash, on their own and in tmux"
@@ -245,6 +246,10 @@ step_test_platform() {
 
 step_test_sync_server() {
   cargo test -p tethra-sync-server --locked
+}
+
+step_test_updates() {
+  cargo test -p tethra-update-service --locked
 }
 
 step_test_metal() {

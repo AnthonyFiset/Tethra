@@ -2022,6 +2022,30 @@ export function paneBusy(sessionId: string): {
   return { state: "idle" };
 }
 
+/** The shell the hooks reported for this session, when they have. */
+export function reportedShell(sessionId: string): string | null {
+  const shell = trackers.get(sessionId)?.live?.integration?.shell?.trim();
+  return shell ? shell : null;
+}
+
+/** The newest finished command whose text and exit status are known. */
+export function lastFinishedCommand(
+  sessionId: string,
+): { command: string; exitCode: number } | null {
+  const blocks = trackers.get(sessionId)?.blocks;
+  if (!blocks) return null;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (!block || block.kind !== "command" || block.running || block.exitCode == null) {
+      continue;
+    }
+    const command = (block.shellText ?? block.command).trim();
+    if (!command) continue;
+    return { command, exitCode: block.exitCode };
+  }
+  return null;
+}
+
 /** QA harness introspection: the model's state and what it would draw. */
 export function debugBlockState(sessionId: string): Record<string, unknown> {
   const tracker = trackers.get(sessionId);

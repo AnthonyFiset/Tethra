@@ -2,13 +2,49 @@
 
 ## Unreleased
 
+### Security
+
+- **Update packages:** the in-app updater now unpacks with `zip` 9.9.0 (it was 4.6.1, through `tauri-plugin-updater` 2.10.1). That closes the critical archive-header mismatch in `zip` 9.0.4 and earlier, where a listing and an extraction could disagree about a file's name.
+- **SSH:** `russh` 0.66.1 (it was 0.62.7). A host that sends a certificate is still accepted or refused by the key that certificate is for, so a host you already trust stays trusted. The library no longer grows without a limit on some packets, no longer stalls a channel whose peer announces a packet size of zero, and no longer treats a host certificate as a user login.
+- **The app's own build:** Vite 6.4.6, `source-map-js` 1.3.0 and `nanoid` 3.3.20. Tauri is 2.12.7, the newest 2.12 that still links the same GTK as the window-decoration plugin. Window material effects use the same `window-vibrancy` 0.8.1 that Tauri links, so the Mac build does not link that library twice.
+- **Compatible fixes in libraries the app already uses:** rustls 0.23.49, tokio 1.54.2, serde_json 1.0.157, pageant 0.2.5, and the patch releases of cookie, url, quinn, rustix, webpki and the elliptic-curve crates. Nothing here changes how a connection, a vault or a terminal behaves.
+
+### Docs
+
+- The handoff, the roadmap and the terminal status now say v0.6.0 shipped on 2026-12-13. Windows-native chrome, command history search, ProxyJump, FleetExec, snippets and cross-device scrollback are v0.7.0. The owner confirmed Shift+Cmd+N, Cmd+R, Shift+Cmd+O, Option as Meta, a tab closing when the shell exits, the lock dropping connections, a write-only clipboard, and the folder-download limits.
+
+### Added
+
+- **A test of the real window on Linux.** WebdriverIO and tauri-driver create a vault, lock and unlock it, add a host, open a local tab and an SSH tab, run a command, copy its output, put the command back with Re-run, and lock again. CI runs it on Ubuntu.
+
+### Fixed
+
+- **A command run beside an open tab no longer overflows the stack in a debug build.** With `russh` 0.66 the future that runs that command is large enough that, with the frames above it, a thread on the usual 2MB stack aborted. Those pieces of the future are boxed, so the stack frame fits again.
+- A local program's output is not followed by a blank line. The terminal writer enters a line when it is let go, and doing that as the program exited could land the line in the output.
+- **A release waits for CI.** The tag workflow gave up after 30 minutes. The full check now takes 33 to 39 minutes, so v0.6.0 timed out while CI was still running. A tag waits 75 minutes.
+- **The pager replays.** A look in `pager-tmux-bash` (WebKit) and `pager-tmux-zsh` (Chrome) was taken while the pager's page was still on screen. A look taken while tmux may still be handing that screen back now waits until those rows have been put back and have stopped changing. What the look has to show is unchanged.
+- **A very long pasted line in the shell tests.** The test still requires the shell to say the line was only mentioned. It reads the terminal while the paste is written, and waits up to 90 seconds from the first byte, because a 17,000 character paste was still being drawn when 30 seconds had gone.
+
 ### Terminal
 
 - **Blocks on the native Metal engine, design only:** [`docs/METAL-BLOCKS.md`](docs/METAL-BLOCKS.md) is the plan for headers, the sticky header, the prompt box and input methods on the Metal engine. Nothing is implemented. Auto still uses xterm.js while blocks are on, which is the decision of 2026-12-08.
 - **tmux control mode, the protocol reader:** `tmux -CC` notifications, including `%output` with its octal escapes, are read in `crates/core/src/terminal/tmux_control`.
 - **tmux control mode, the pane:** once tmux speaks, the active pane's bytes are what a terminal would draw, and a resize or a second pane does not drop them. Keys go back as `send-keys -H`.
-- **tmux control mode, off until reviewed:** Settings → Terminal → "Draw tmux panes in Tethra" (off). On, new project and host tabs attach with `tmux -CC` and Tethra draws the pane. Off, tmux draws the screen, which is what tabs do today. Tabs already open stay as they are.
+- **tmux control mode, experimental and off:** Settings → Terminal → "Draw tmux panes in Tethra" is off. With it off, project and host tabs attach as they do today. Turning it on is opt-in, and tabs already open stay as they are.
 - **tmux control mode keeps the scrollback:** on attach, and when tmux pauses a pane, the rows it has kept are read with `capture-pane` and drawn before anything newer. A paused pane is continued only after that.
+
+### Updates
+
+- **Updater endpoint:** a release build can try an update service before GitHub Releases. `release.yml` passes the repository variable `TETHRA_UPDATES_ENDPOINT` into the compile. It is empty by default. With it unset, the app lists only GitHub's `latest.json`, the same list v0.6.0 uses. An https value is tried first and GitHub stays second. Minisign checking is unchanged.
+- **Update service:** `tethra-update-service` caches the public GitHub Release `latest.json` and serves those bytes unchanged, signatures and download URLs included. `/download/<platform>` redirects to that release's asset. `/healthz` answers while the process is up. It listens on `PORT` (or `WEBSITES_PORT`) for the `tethra-accounts` App Service. Logs are anonymous counts of platform and version. CI builds the container image and does not push it. Installs of v0.6.0 keep polling GitHub Releases directly.
+
+### Sync
+
+- The sync server can keep device sessions and the sign-in rate limit in Redis (`TETHRA_SYNC_REDIS_URL`, including `rediss://` on port 6380). With the variable unset or blank, both stay in memory and the server behaves as before. A configured Redis that cannot be reached stops the process instead of silently falling back. Session keys are a hash of the bearer, so a copy of Redis is not a list of usable tokens. Vault plaintext is not stored there.
+- The sync server can store the device verifier in Postgres (`TETHRA_SYNC_DATABASE_URL`, TLS required). With the variable unset or blank, it stays in `device-auth.json`. On the first start with an empty table, an existing file is imported once and then left alone. Enrollment (`TETHRA_SYNC_ALLOW_ENROLL`) is unchanged. The table is one row, the argon2 verifier, never vault plaintext.
+- After a vault push, other devices can hear that something changed and pull immediately. The event is the cursor and the item count, never vault plaintext. It goes out on Redis pub/sub when `TETHRA_SYNC_REDIS_URL` is set, and on an in-process broadcast otherwise. `GET /v1/events` is the device-authenticated stream. If that stream is missing, the app keeps the 5-minute poll.
+- **The sync server can pass an agent alert to your other devices.** A device that is already signed in posts a ciphertext blob. When `TETHRA_SYNC_WEBPUBSUB_CONNECTION` is set, the server hands that blob to Azure Web PubSub; when it is not set, other devices hear it on a stream from the sync server itself. The server does not learn the host, the project, or what the agent printed. A self-hosted server needs no Azure account for this.
+- **Another device of yours can show that alert.** When an agent is waiting, done, or failed, this device encrypts the host label, the state, and the time and posts them. The other device decrypts them and shows a notification. While its vault is locked the notice says only that something happened. Settings → Agents → “Notify my other devices” turns the sending off. The program’s own words stay on the machine that saw them.
 
 ## v0.6.0 — 2026-12-13
 

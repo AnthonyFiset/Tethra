@@ -56,6 +56,11 @@ struct DesktopLocalPtySession {
     open: Option<mpsc::Sender<Infallible>>,
     end: Option<oneshot::Receiver<PtyEnd>>,
     place: Option<ShellPlace>,
+    /// Dropping the writer enters a line. That line has to wait until the
+    /// session itself is gone. Letting go as the program exits races a blank
+    /// line into output the app is still reading.
+    #[expect(dead_code, reason = "held so its destructor runs with the session")]
+    writer: std_mpsc::Sender<Input>,
 }
 
 impl LocalPty for DesktopLocalPty {
@@ -137,7 +142,7 @@ impl LocalPty for DesktopLocalPty {
 
         let (commands, command_rx) = std_mpsc::channel();
         let (end_tx, end_rx) = oneshot::channel();
-        let worker = spawn_worker(command_rx, master, child, end_tx)?;
+        let (worker, writer) = spawn_worker(command_rx, master, child, end_tx)?;
 
         Ok((
             Box::new(DesktopLocalPtySession {
@@ -146,6 +151,7 @@ impl LocalPty for DesktopLocalPty {
                 open: Some(open),
                 end: Some(end_rx),
                 place,
+                writer,
             }),
             output_rx,
         ))
@@ -333,9 +339,10 @@ type Input = (Vec<u8>, std_mpsc::Sender<Result<()>>);
 /// as the program does not read, which may be for ever. Once the session is
 /// `closing`, what has not been written yet is not written any more.
 ///
-/// The writer is let go of when nobody holds the sender any longer, and that
-/// has to be after the program has ended: it enters a line when it goes, which
-/// would run whatever is typed at the prompt.
+/// The writer is let go of when nobody holds the sender any longer. It enters
+/// a line when it goes, so a half-typed line is not left sitting in the
+/// terminal. The session holds a sender until the session itself is gone:
+/// letting go as the program exits puts that line into the program's output.
 fn spawn_writer(
     master: &dyn MasterPty,
     closing: Arc<AtomicBool>,
@@ -431,10 +438,14 @@ fn spawn_worker(
     master: Box<dyn MasterPty + Send>,
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     ended: oneshot::Sender<PtyEnd>,
-) -> Result<JoinHandle<()>> {
+) -> Result<(JoinHandle<()>, std_mpsc::Sender<Input>)> {
     let closing = Arc::new(AtomicBool::new(false));
     let input = spawn_writer(master.as_ref(), Arc::clone(&closing))?;
-    std::thread::Builder::new()
+    // This clone outlives the worker. The worker's own sender goes when the
+    // program ends; the session's clone is what keeps the trailing newline
+    // from landing in the program's output.
+    let writer = input.clone();
+    let worker = std::thread::Builder::new()
         .name("tethra-local-pty-control".into())
         .spawn(move || {
             let mut looked = Instant::now();
@@ -490,7 +501,8 @@ fn spawn_worker(
             };
             let _ = ended.send(end);
         })
-        .map_err(local_error)
+        .map_err(local_error)?;
+    Ok((worker, writer))
 }
 
 /// Whether programs get what is typed line by line, after an Enter. `cat`,

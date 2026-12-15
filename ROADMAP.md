@@ -1,6 +1,7 @@
 # Tethra roadmap
 
-_Revision 13 — 2026-12-13 (the terminal overhaul is built on a branch; v0.5.1 released: native Metal terminal + terminal fixes;
+_Revision 14 — 2026-12-14 (v0.6.0 released 2026-12-13: the terminal overhaul;
+v0.5.1 released: native Metal terminal + terminal fixes;
 v0.5.0 shipped 2026-08-31; Nov 14 sync-server fix; Azure resources provisioned for
 Phase 2 but not yet wired into code). Current plan. Filename stays `ROADMAP.md`;
 bump the revision line, not the name._
@@ -28,7 +29,7 @@ decision is subordinate to that.
 ### Foundation
 Portable `crates/core` with SSH PTY/exec/SFTP, vault crypto (Argon2id + HKDF +
 XChaCha20-Poly1305, per-item encryption), sync (`FileBackend` + `HttpBackend`),
-coordinated re-key, opt-in password `sync_secret`, iOS portability guard in CI.
+coordinated re-key, vault sync of hosts, passwords, and private keys, iOS portability guard in CI.
 
 ### Terminal
 OSC 133 blocks, alt-screen, truecolor, bracketed paste, OSC 52/7, Unicode 11,
@@ -81,7 +82,7 @@ real empty states. Brief: [`docs/archive/NEXT-v0.3.0.md`](docs/archive/NEXT-v0.3
   [`docs/archive/NEXT-azure-sync-device-auth.md`](docs/archive/NEXT-azure-sync-device-auth.md)
 
 ### SSH key identities — completed 2026-08-21
-- Vault `IdentityRecord::{Password,SshKey}` (keys always `local_only`, never sync)
+- Vault `IdentityRecord::{Password,SshKey}` (both sync as ciphertext; a device can turn sync off for itself)
 - Import OpenSSH / PEM RSA via `russh::keys::decode_secret_key`; IPC list/import/
   probe/rename/delete; host form Password | SSH key; Settings → Vault identities
 - `~/.ssh/config` import exposes `identityFileHint` + one-click key import
@@ -103,7 +104,7 @@ language with Overview rail + session sidebar + Finder drag-in, session
 restore across reload/restart, and the real-app QA harness
 (`scripts/app-drive.mjs`, docs/QA.md §1a) that gates terminal work in the live
 WKWebView. See `CHANGELOG.md` and PR #2. The Windows-native pass and command
-history search originally penciled for v0.5.0 move to v0.6.0.
+history search originally penciled for v0.5.0, then for v0.6.0, are v0.7.0.
 
 ### Post-v0.5.0 fix — 2026-11-14
 Sync-server bug fix: empty device-auth records on Azure Files no longer crash
@@ -126,14 +127,20 @@ default; users wanting Metal can disable blocks in Settings). Removed v0.5 fixes
 (post-attach scrollback sweep, ED2 rewrite, scrollOnEraseInDisplay change, project
 tmux alternate-screen disable). PR #5, merged to `main` and tagged 2026-12-08.
 
-### The terminal overhaul — built 2026-12-12, not merged, not released
+### v0.6.0 — the terminal overhaul — released 2026-12-13
 
-Branch `claude/terminal-warp-parity`, after a comparison with Warp: the shell tells the app what runs with marks that
+Shipped from `claude/terminal-warp-parity` (PR #7, merge `8784d00`). After a comparison with Warp: the shell tells the app what runs with marks that
 only it can make, so that headers, Copy and Re-run no longer guess from the screen; a real editor at the prompt with
 suggestions, a list of completions and the session's commands; command blocks with dividers, a header that stays and
 keyboard selection; themes with light ones, fonts and contrast; links; host tabs that survive lost connections, sleep
-and the lock; safe paste and clipboard rules; transfers that go on where they stopped. `CHANGELOG.md` has the list,
-`docs/TERMINAL-STATUS.md` what is left before the merge. Its version is not decided.
+and the lock; safe paste and clipboard rules; transfers that go on where they stopped. `CHANGELOG.md` has the list.
+`docs/TERMINAL-STATUS.md` has the open faults and the defaults the owner has not confirmed. The owner confirmed
+Shift+Cmd+N for a new local tab, Cmd+R for the command list, Shift+Cmd+O for links, Option as Meta, a tab closing
+when its shell exits, the lock dropping connections, a write-only clipboard, and folder downloads stopping at 128
+levels or 1,000,000 entries.
+
+Windows-native chrome, command history search, live ProxyJump, FleetExec, snippets and cross-device scrollback were
+penciled for v0.6.0 and did not ship. They are v0.7.0.
 
 ### Azure resources for Phase 2 — provisioned 2026-12-07, not yet wired into code
 
@@ -141,7 +148,8 @@ PostgreSQL Flexible Server 18 (`tethra-pg`, Canada Central, Standard_B2s), App
 Service (`tethra-accounts` on `tethra-api-plan`, B3, East US), Azure Cache for
 Redis (`tethra-redis`, Standard C0, East US), Azure Web PubSub (`tethra-pubsub`,
 Standard S1, East US), and Key Vault (`tethra-kv`) are live. No Tethra schema
-exists in PostgreSQL yet, the accounts API runs a placeholder container, Redis
+exists in PostgreSQL yet, the App Service runs the deployed update service
+(the accounts API is not built), Redis
 and Web PubSub are unused, and Key Vault holds only server-side secrets for the
 sync server. See `docs/AZURE.md` for the full inventory and credit rules.
 
@@ -172,8 +180,8 @@ plaintext vault data or keys. Accounts store identity + entitlements only.
 | SFTP no recursive folder transfer | ✅ Recursive upload/download with aggregate progress | v0.4.0 |
 | No terminal search (⌘F) | ✅ `@xterm/addon-search` find bar | v0.4.0 |
 | **No SSH agent forwarding** | ✅ Per-host opt-in (`ssh -A`) | v0.4.0 |
-| Windows is a copy-paste of the Mac build | Platform quality | v0.6.0 |
-| Jump hosts metadata-only; no FleetExec/snippets | Deferred | v0.6.0 |
+| Windows is a copy-paste of the Mac build | Platform quality | v0.7.0 |
+| Jump hosts metadata-only; no FleetExec/snippets | Deferred | v0.7.0 |
 | Mobile stub only | Deferred | Last |
 
 ---
@@ -231,7 +239,7 @@ Per-host opt-in (`forward_agent`), default off. Requests
 `auth-agent-req@openssh.com` and dumb-pipes `auth-agent@openssh.com` channels
 to the local agent (`$SSH_AUTH_SOCK` / Windows OpenSSH named pipe). Never
 parses key material. UI shows active / unavailable with the roadmap warning
-copy. Spec notes below kept for later polish (ProxyJump interaction is v0.6.0).
+copy. Spec notes below kept for later polish (ProxyJump interaction is v0.7.0).
 
 Not on any previous roadmap and it should be. If Claude Code is running on a
 remote host and needs to `git push`, it needs credentials there. Today the options
@@ -251,7 +259,7 @@ hosts and all time — "what was that docker command I ran on the VPS in June."
 Warp has this locally; you'd have it fleet-wide. Cheap given blocks exist, and
 distinctive.
 
-Also ship plain terminal search (⌘F, `@xterm/addon-search`) — currently missing.
+Plain terminal search (⌘F, `@xterm/addon-search`) shipped in v0.4.0. This item is the fleet-wide history, and it is v0.7.0.
 
 ### 3.4 Code signing
 
@@ -269,7 +277,7 @@ days after first signed installs.
 [`docs/milestones/M12.5.md`](docs/milestones/M12.5.md) Track C landed the
 foundation: a `ChromeStyle` abstraction (`'mac' | 'win' | 'linux'`) resolved once,
 `tauri-plugin-decoration`, Segoe UI Variable, caption-button clearance, system
-accent, Mica opt-in via Track B. What remains for v0.6.0 is the deeper pass —
+accent, Mica opt-in via Track B. What remains for v0.7.0 is the deeper pass —
 Fluent settings page, acrylic tuning, per-platform QA — so Windows feels native
 rather than ported.
 
@@ -288,7 +296,8 @@ macOS traffic-light inset, so one crate covers both.
 | **v0.3.1** | Version re-stamp of v0.3.0; first proven auto-update | ✅ Shipped |
 | **v0.4.0** | Agent notifications, SSH agent forwarding, code signing, port forwarding, SFTP recursive, terminal search | Table stakes + wedge notifications |
 | **v0.5.0** | Visual overhaul: blocks, invisible tmux, full-screen agents, real-app QA harness | ✅ Shipped |
-| **v0.6.0** | Windows native chrome, command history search, live ProxyJump, FleetExec, snippets, cross-device scrollback | Platform quality + fleet features |
+| **v0.6.0** | Terminal overhaul: shell-reported command blocks, prompt editor, reconnect, lock and clipboard rules | ✅ Released 2026-12-13 |
+| **v0.7.0** | Windows native chrome, command history search, live ProxyJump, FleetExec, snippets, cross-device scrollback | Platform quality + fleet features, moved from v0.6.0 |
 | **Later** | Hosted sync tier, mobile | See Part 5 |
 
 **v0.4.0 carries the wedge** — notifications are what make persistence useful
@@ -301,20 +310,23 @@ SFTP recursive, and ⌘F are what make the app usable by someone who isn't you.
 
 **Phase 1 — free, BYOK, self-host.** Where you are. No account, no server, no
 payment. Public default is bring-your-own-key. Anthony's personal default is Azure
-OpenAI on startup credits — **preset in the catalog, key in local settings only,
-never committed.**
+OpenAI on startup credits — **preset in the catalog, key in the vault (synced as
+ciphertext when Sync is on), never committed.**
 
 **Phase 2 — hosted sync subscription.** We store ciphertext blobs and can't read
 them. Near-zero hosting cost, no content support burden, self-host stays free
 forever. Needs accounts, Stripe, server-side entitlements, one-click export.
 Azure credits could host the prototype — that's the one legitimate use for them.
 
-**Phase 3 — managed inference.** Deliberately last. It makes you an LLM reseller
-with thin margins, prepaid fraud exposure, and content liability — and it's the
-only feature that puts an asterisk on "we can't see anything," since Assist
-prompts would flow through your proxy. **Consider an OpenRouter affiliate
-arrangement instead:** users get credits, you get a cut, you never touch a prompt
-or a payment. Preserve the seam (`Transport::Managed`) either way.
+**Phase 3 — managed inference.** Deliberately last as a billed product. It makes
+you an LLM reseller with thin margins, prepaid fraud exposure, and content
+liability — and it puts an asterisk on "we can't see anything." Built-in Assist
+on the sync server is that asterisk for Assist only: a signed-in device's
+prompt is plaintext on the server over TLS, then forwarded to the
+configured deployment (`DEPLOYMENT` in these docs). The upstream key is a
+Key Vault reference, not a value in this repo. Vault items stay ciphertext. A saved
+bring-your-own-key still goes to the user's provider and never through the
+server. See [`docs/ASSIST.md`](docs/ASSIST.md).
 
 ---
 
@@ -325,7 +337,7 @@ or a payment. Preserve the seam (`Transport::Managed`) either way.
 3. Session state in Rust by ID; layout is frontend; closing a window ≠ killing sessions
 4. Host agents, don't become one — Assist stays small
 5. Shell out to tmux/zellij; never build a multiplexer
-6. Private keys stay device-local; passwords use `sync_secret`
+6. Passwords and private keys sync as ciphertext. One device can turn sync off for itself. Hardware keys stay on their device
 7. Stay on Radix and xterm.js
 8. Catalogs are data
 9. Tab close = detach; Kill = kill mux

@@ -143,12 +143,15 @@ const KEYS = {
   notifyWaiting: "tethra.notify.waiting",
   notifyDone: "tethra.notify.done",
   notifyFailed: "tethra.notify.failed",
+  notifyOthers: "tethra.notify.others",
   idleLockSecs: "tethra.vault.idleLockSecs",
   material: "tethra.chrome.material",
   chromeOpacity: "tethra.chrome.opacity",
   terminalOpacity: "tethra.terminal.opacity",
   defaultShell: "tethra.shell.default",
   loginShell: "tethra.shell.login",
+  assistOwnProvider: "tethra.assist.ownProvider",
+  assistProxyNoticeSeen: "tethra.assist.proxyNotice",
 } as const;
 
 export const DEFAULTS = {
@@ -215,6 +218,8 @@ export const DEFAULTS = {
   notifyWaiting: true,
   notifyDone: false,
   notifyFailed: true,
+  /** Tell this vault's other devices. Local notifications stay on their own toggles. */
+  notifyOthers: true,
   /** 15 minutes — matches core DEFAULT_IDLE_LOCK. */
   idleLockSecs: 15 * 60,
   material: "opaque" as MaterialPref,
@@ -222,6 +227,10 @@ export const DEFAULTS = {
   terminalOpacity: 100,
   defaultShell: "",
   loginShell: true,
+  /** Advanced: a saved key replaces Tethra (built-in). */
+  assistOwnProvider: false,
+  /** The one-time notice that built-in Assist is not end-to-end encrypted. */
+  assistProxyNoticeSeen: false,
 };
 
 export const IDLE_LOCK_OPTIONS: Array<{ secs: number; label: string }> = [
@@ -431,6 +440,7 @@ export const PREFS = {
   notifyWaiting: flag(KEYS.notifyWaiting, DEFAULTS.notifyWaiting, false),
   notifyDone: flag(KEYS.notifyDone, DEFAULTS.notifyDone),
   notifyFailed: flag(KEYS.notifyFailed, DEFAULTS.notifyFailed, false),
+  notifyOthers: flag(KEYS.notifyOthers, DEFAULTS.notifyOthers, false),
   idleLockSecs: numberChoice(
     KEYS.idleLockSecs,
     IDLE_LOCK_OPTIONS.map((option) => option.secs),
@@ -543,6 +553,8 @@ export const PREFS = {
     readDecimals: 0,
   }),
   clearTerminalsOnLock: flag(KEYS.clearTerminalsOnLock, DEFAULTS.clearTerminalsOnLock),
+  assistOwnProvider: flag(KEYS.assistOwnProvider, DEFAULTS.assistOwnProvider),
+  assistProxyNoticeSeen: flag(KEYS.assistProxyNoticeSeen, DEFAULTS.assistProxyNoticeSeen),
 } as const;
 
 export type PrefName = keyof typeof PREFS;
@@ -1033,6 +1045,14 @@ export function setNotifyDone(on: boolean): void {
 
 export function getNotifyFailed(): boolean {
   return getPref("notifyFailed");
+}
+
+export function getNotifyOthers(): boolean {
+  return getPref("notifyOthers");
+}
+
+export function setNotifyOthers(on: boolean): void {
+  setPref("notifyOthers", on);
 }
 
 export function setNotifyFailed(on: boolean): void {

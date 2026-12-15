@@ -63,7 +63,8 @@ pub fn auth_for_base_url(base_url: &str) -> AuthHeaderKind {
         return preset.auth_header;
     }
     // Saved Azure keys have per-resource URLs that never match a fixed preset.
-    if base_url.to_ascii_lowercase().contains("openai.azure.com") {
+    // Foundry hosts use the same api-key header as Azure OpenAI.
+    if super::endpoint::is_azure_base(base_url) {
         AuthHeaderKind::ApiKey
     } else {
         AuthHeaderKind::Bearer
@@ -113,6 +114,10 @@ mod tests {
         );
         assert_eq!(
             auth_for_base_url("https://myres.openai.azure.com/openai/v1"),
+            AuthHeaderKind::ApiKey
+        );
+        assert_eq!(
+            auth_for_base_url("https://myres.services.ai.azure.com"),
             AuthHeaderKind::ApiKey
         );
     }

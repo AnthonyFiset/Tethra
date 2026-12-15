@@ -14,6 +14,11 @@ import type { InputLane } from "./inputLane";
 import { installKeys } from "./keys";
 import { installLinks } from "./links";
 import { dismissNotice, installNotices, pushNotice, type NoticeInput } from "./notices";
+import {
+  PLAIN_SHELL_HINT,
+  PLAIN_SHELL_KEY,
+  consumePlainShell,
+} from "./plainShell";
 import { installPaste } from "./paste";
 import {
   getPromptState,
@@ -119,6 +124,7 @@ const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installUnicode,
   installPromptState,
   installNotices,
+  installPlainHint,
   installOsc52,
   installPaste,
   installKeys,
@@ -128,6 +134,17 @@ const FEATURES: Array<(ctx: FeatureContext) => void> = [
   installTitles,
   installWheel,
 ];
+
+/** A shell that already said it has no hook, before this terminal existed. */
+function installPlainHint(ctx: FeatureContext): void {
+  if (!consumePlainShell(ctx.sessionId)) return;
+  ctx.notify({
+    key: PLAIN_SHELL_KEY,
+    tone: "info",
+    text: PLAIN_SHELL_HINT,
+    ttlMs: 20_000,
+  });
+}
 
 /** Install every feature on a new terminal and return the context they share. */
 export function installFeatures(host: FeatureHost): FeatureContext {

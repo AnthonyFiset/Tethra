@@ -206,6 +206,12 @@ common install paths (nvm, Homebrew) or uses whatever `node` is on `$PATH`. It
 also needs `zsh`, `bash` and `tmux`, and fails when one of them is missing (macOS:
 `brew install tmux`; Ubuntu and Debian: `sudo apt install zsh tmux`).
 
+Which shells get command blocks, and which stay a plain terminal:
+[`SHELLS.md`](SHELLS.md). A live PowerShell check runs when `pwsh` or
+`powershell.exe` is on `PATH` (`powershell_hook_marks` in
+`cargo test -p core --lib`). Set `TETHRA_REQUIRE_PWSH=1` to fail instead of
+skip. Windows CI does that.
+
 ### Sync-server tests
 
 ```bash

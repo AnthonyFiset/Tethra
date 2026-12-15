@@ -6,6 +6,7 @@ members = [
     "crates/platform-desktop",
     "crates/platform-ios",
     "crates/sync-server",
+    "crates/update-service",
     "crates/terminal-metal",
     "apps/tauri/src-tauri",
 ]
@@ -27,7 +28,7 @@ hex = "0.4"
 hkdf = "0.12"
 rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
-russh = "0.62"
+russh = "0.66"
 russh-sftp = "2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
