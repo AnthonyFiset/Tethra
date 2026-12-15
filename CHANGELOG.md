@@ -9,6 +9,9 @@
 ### Fixed
 
 - A local program's output is not followed by a blank line. The terminal writer enters a line when it is let go, and doing that as the program exited could land the line in the output.
+- **A release waits for CI.** The tag workflow gave up after 30 minutes. The full check now takes 33 to 39 minutes, so v0.6.0 timed out while CI was still running. A tag waits 75 minutes.
+- **The pager replays.** A look in `pager-tmux-bash` (WebKit) and `pager-tmux-zsh` (Chrome) was taken while the pager's page was still on screen. A look taken while tmux may still be handing that screen back now waits until those rows have been put back and have stopped changing. What the look has to show is unchanged.
+- **A very long pasted line in the shell tests.** The test still requires the shell to say the line was only mentioned. It reads the terminal while the paste is written, and waits up to 90 seconds from the first byte, because a 17,000 character paste was still being drawn when 30 seconds had gone.
 
 ### Terminal
 
