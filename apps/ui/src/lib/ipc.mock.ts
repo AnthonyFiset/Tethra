@@ -6,6 +6,8 @@
 import { ShellMarkScanner, TEST_MARK_KEY, pumpOutput } from "./shellMarks";
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
+import type { AssistAskResultDto } from "./generated/AssistAskResultDto";
+import type { AssistDeltaDto } from "./generated/AssistDeltaDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
 import type { AssistProposeResultDto } from "./generated/AssistProposeResultDto";
 import type { FileEntryDto } from "./generated/FileEntryDto";
@@ -112,8 +114,13 @@ export interface AssistContextPayload {
   cwd?: string;
   hostLabel: string;
   isLocal: boolean;
+  shell?: string;
+  os?: string;
   transcriptTail: string;
+  includeOutput?: boolean;
+  lastCommand?: string;
   lastExitCode?: number;
+  selection?: string;
 }
 
 export interface TestProviderRequest {
@@ -446,6 +453,7 @@ const state: {
     lastPulled: 3,
     lastPushed: 1,
     lastApplied: 3,
+    deviceSync: true,
   },
   tunnelRuntime: new Map<string, TunnelStatusDto>(),
   nextId: 100,
@@ -802,7 +810,7 @@ export function createHost(host: HostMutation): Promise<HostSummaryDto> {
       : host.identityId
         ? "sshKey"
         : "none",
-    syncSecret: host.syncSecret ?? false,
+    syncSecret: host.syncSecret ?? true,
     color: host.color ?? null,
     tags: [],
     shellIntegration: host.shellIntegration ?? true,
@@ -891,7 +899,7 @@ export function identityImport(args: {
     fingerprint: "SHA256:mockNewKey",
     usageCount: 0,
     createdAt: "2026-08-23T00:00:00Z",
-    syncSecret: args.syncSecret ?? false,
+    syncSecret: args.syncSecret ?? true,
   };
   state.identities.push(created);
   return Promise.resolve({ ...created });
@@ -1065,7 +1073,7 @@ export function createApiKey(key: ApiKeyMutation): Promise<ApiKeySummaryDto> {
     provider: key.provider,
     baseUrl: key.baseUrl ?? null,
     model: key.model ?? null,
-    syncSecret: key.syncSecret ?? false,
+    syncSecret: key.syncSecret ?? true,
     hasKey: Boolean(key.apiKey),
   };
   state.apiKeys.push(created);
@@ -1115,6 +1123,49 @@ export function assistExplain(
   return Promise.resolve({
     text: `Mock explain for: ${prompt.slice(0, 80)}`,
   });
+}
+
+const assistDeltaHandlers = new Set<(delta: AssistDeltaDto) => void>();
+
+export function onAssistDelta(
+  handler: (delta: AssistDeltaDto) => void,
+): Promise<UnlistenFn> {
+  assistDeltaHandlers.add(handler);
+  return Promise.resolve(() => assistDeltaHandlers.delete(handler));
+}
+
+export function assistAsk(args: {
+  requestId: string;
+  apiKeyId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  const text =
+    args.mode === "explain"
+      ? `Mock explain for: ${args.prompt.slice(0, 80)}`
+      : `echo ${JSON.stringify(args.prompt.slice(0, 40))}`;
+  for (const handler of assistDeltaHandlers) {
+    handler({ requestId: args.requestId, text });
+  }
+  if (args.mode === "explain") {
+    return Promise.resolve({ text, command: null, warning: null });
+  }
+  const warning = /\brm\b/.test(args.prompt) ? "This deletes files. Run only if that is what you want." : null;
+  return Promise.resolve({ text, command: text, warning });
+}
+
+export function assistBuiltinStatus(): Promise<{ kind: string; retryAfterSecs: number | null }> {
+  return Promise.resolve({ kind: "no_sync", retryAfterSecs: null });
+}
+
+export function assistBuiltinAsk(_args: {
+  requestId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  return Promise.reject(new Error("builtin:unconfigured"));
 }
 
 // --- Mux / tools ---
@@ -1174,6 +1225,23 @@ export async function sendAgentNotification(options: {
 }): Promise<void> {
   sentNotifications.push({ title: options.title, body: options.body });
 }
+
+/** Mock only: cross-device publishes, newest last. */
+export const publishedAlerts: { runningSessionId: string; stateName: string }[] = [];
+
+export async function publishAgentAlert(options: {
+  runningSessionId: string;
+  stateName: string;
+}): Promise<void> {
+  publishedAlerts.push(options);
+}
+
+export async function setAlertPrefs(_prefs: {
+  others: boolean;
+  waiting: boolean;
+  done: boolean;
+  failed: boolean;
+}): Promise<void> {}
 
 export async function onAgentNotificationAction(
   handler: (runningSessionId: string) => void,
@@ -1423,6 +1491,12 @@ export function onTerminalEvent(
   });
 }
 
+export function onPlainShell(
+  _handler: (sessionId: string, shell: string) => void,
+): Promise<UnlistenFn> {
+  return Promise.resolve(() => undefined);
+}
+
 // As in ipc.ts: while an insert is in flight, input that is not forced is
 // dropped.
 let ptyUserInputSuppressedUntil = 0;
@@ -1561,6 +1635,25 @@ export function onSyncCompleted(
   return Promise.resolve(() => {
     syncListeners.delete(handler);
   });
+}
+
+export function onSyncStarted(handler: () => void): Promise<UnlistenFn> {
+  return Promise.resolve(() => {
+    void handler;
+  });
+}
+
+export function onSyncSettled(handler: () => void): Promise<UnlistenFn> {
+  return Promise.resolve(() => {
+    void handler;
+  });
+}
+
+export function copyIdentitySecret(
+  _id: string,
+  _field: "password" | "privateKey" | "publicKey",
+): Promise<void> {
+  return Promise.resolve();
 }
 
 export function onMenuCommand(
@@ -1767,6 +1860,11 @@ export function syncStatus(): Promise<SyncStatusDto> {
   return Promise.resolve({ ...state.sync });
 }
 
+export function syncSetDeviceSync(enabled: boolean): Promise<SyncStatusDto> {
+  state.sync = { ...state.sync, deviceSync: enabled };
+  return Promise.resolve({ ...state.sync });
+}
+
 export function syncConfigureFile(path: string): Promise<SyncStatusDto> {
   state.sync = {
     ...state.sync,
@@ -1806,6 +1904,7 @@ export function syncDisable(): Promise<SyncStatusDto> {
     lastPulled: 0,
     lastPushed: 0,
     lastApplied: 0,
+    deviceSync: state.sync.deviceSync,
   };
   return Promise.resolve({ ...state.sync });
 }

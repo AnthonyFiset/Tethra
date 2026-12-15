@@ -156,6 +156,61 @@ The Container App is configured with these environment variables (see
 - `TETHRA_SYNC_ALLOW_ENROLL`: `true` for open enrollment (prototype only)
 - `TETHRA_SYNC_TOKEN`: legacy bearer token (optional; device auth is preferred)
 - `TETHRA_SYNC_CLIENT_URL`: the desktop app's URL (for CORS)
+- `TETHRA_SYNC_REDIS_URL` (optional): Redis for device sessions and the sign-in
+  rate limit. Use `rediss://` and port 6380 for Azure Cache for Redis, with the
+  access key percent-encoded. Leave it unset to keep both in memory. Store the
+  value in Key Vault (`tethra-kv`) and reference it from the Container App.
+  The server will not start if the variable is set and Redis cannot be reached.
+- `TETHRA_SYNC_DATABASE_URL` (optional): Postgres for the device verifier.
+  A missing `sslmode` becomes `require` (the connection is encrypted and the
+  certificate is not checked). Set `verify-ca` or `verify-full` on the URL
+  when the certificate should be checked. Leave it unset to keep `device-auth.json`.
+  An existing file is copied in once if the table is empty. The server will
+  not start if the variable is set and Postgres cannot be reached. Store the
+  URL in Key Vault, same as Redis.
+- `TETHRA_SYNC_WEBPUBSUB_CONNECTION`: optional connection string for Web PubSub
+  resource `tethra-pubsub`. Unset on a self-hosted server; alerts then use
+  `GET /v1/alerts/stream` on this process. Do not put the value in `config.toml`
+  or in this repo. Leave `TETHRA_PUBSUB_HUB` unset (the hub name is `alerts`).
+- `TETHRA_SYNC_ASSIST_ENDPOINT` (optional): base URL of an OpenAI-compatible
+  chat completions API, including the version path. Placeholder:
+  `https://RESOURCE.openai.azure.com/openai/v1`. The server posts to
+  `{endpoint}/chat/completions` and sends the key in the `api-key` header.
+  Do not put the real host in this repo.
+- `TETHRA_SYNC_ASSIST_MODEL` (optional): deployment name sent as the `model`
+  field. Write it here as `DEPLOYMENT`.
+- `TETHRA_SYNC_ASSIST_KEY` (optional): upstream API key. Set it as a Key Vault
+  reference, never as a committed value and never in `config.toml`.
+
+All three Assist variables must be non-empty or built-in Assist stays off:
+`GET` and `POST` `/v1/assist` return 503. The route requires a device session
+or the legacy bearer even when enrollment is open. Per-device request and
+token counters use Redis when `TETHRA_SYNC_REDIS_URL` is set, and the
+process's memory otherwise.
+
+To turn Assist on in production, without writing the secret or the host here:
+
+1. In Key Vault, create a secret whose value is the upstream API key.
+2. Set `TETHRA_SYNC_ASSIST_KEY` to a Key Vault reference of that secret.
+3. Set `TETHRA_SYNC_ASSIST_ENDPOINT` to `https://RESOURCE.openai.azure.com/openai/v1`
+   (that string is the shape, not a real host) and `TETHRA_SYNC_ASSIST_MODEL`
+   to `DEPLOYMENT`.
+4. Restart the revision. A signed-in device should then get
+   `{"available":true}` from `GET /v1/assist`.
+
+`GET /v1/events` is a device-authenticated server-sent event stream. After a
+push, a connected device is told the new cursor and the item count (never
+vault plaintext) and pulls immediately. With Redis configured, every replica
+hears it. Without Redis, only devices on that one process do. The desktop app
+keeps its 5-minute poll when the stream is missing. Container Apps may close a
+long response; the app reconnects when that happens. No new environment
+variable. Agent alerts are a separate stream (`GET /v1/alerts/stream`) and do
+not ride this vault-changed event.
+
+One-time hub setup, done by a person, not by this repo: in Web PubSub
+`tethra-pubsub`, create a hub named `alerts` and do not attach an event
+handler. Copy the connection string into the Container App setting named
+above. Deploying a new sync-server image is still a separate manual step.
 
 **Never commit these values to this repo.** They are set in the Container App's
 configuration in Azure Portal.
@@ -164,8 +219,12 @@ configuration in Azure Portal.
 
 The sync server's `/data` directory is an **Azure Files** mount
 (`tethrastorage` storage account, `tethra-sync-data` file share, 100 GiB quota).
-Data survives container restarts and re-deployments. Device-auth sessions and
-vault items are stored here as JSON files.
+Data survives container restarts and re-deployments. Vault ciphertext is
+stored here as JSON files. The device verifier is `device-auth.json` in this
+share unless `TETHRA_SYNC_DATABASE_URL` is set, in which case the file is
+imported once into Postgres and then left alone. Device sessions and the
+sign-in rate limit stay in memory unless `TETHRA_SYNC_REDIS_URL` is set; they
+are not written to the share.
 
 ## Future automation
 

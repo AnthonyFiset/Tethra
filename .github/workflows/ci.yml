@@ -5,6 +5,19 @@ on:
     branches: [main, master]
   pull_request:
 
+# A new push to a pull request cancels the run that is still queued or
+# running for that PR. GitHub also drops a queued run when a newer one joins
+# the same group, even when cancel-in-progress is false, so a push to main
+# or a tag is its own group and is never cancelled.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  # setup-node and rust-cache save and restore the runner cache.
+  actions: write
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
@@ -76,6 +89,7 @@ jobs:
       - run: scripts/ci-check.sh --step mark-parity
       - run: scripts/ci-check.sh --step test-platform
       - run: scripts/ci-check.sh --step test-sync-server
+      - run: scripts/ci-check.sh --step test-updates
       - run: scripts/ci-check.sh --step test-metal
       - run: scripts/ci-check.sh --step dev-profile
       - run: scripts/ci-check.sh --step test-shells
@@ -161,6 +175,14 @@ jobs:
       - name: Test core
         run: cargo test -p core --lib --bins --features sync-http --target x86_64-pc-windows-msvc --locked
 
+      # windows-latest has pwsh. The test skips when it is missing unless this
+      # variable is set, so a runner without PowerShell fails here instead of
+      # looking green.
+      - name: PowerShell shell integration
+        run: cargo test -p core --lib --features sync-http --target x86_64-pc-windows-msvc --locked powershell_hook_marks
+        env:
+          TETHRA_REQUIRE_PWSH: "1"
+
       - name: Test platform
         run: cargo test -p platform --target x86_64-pc-windows-msvc --locked
 
@@ -172,6 +194,9 @@ jobs:
 
       - name: Test the sync server
         run: cargo test -p tethra-sync-server --target x86_64-pc-windows-msvc --locked
+
+      - name: Test the update service
+        run: cargo test -p tethra-update-service --target x86_64-pc-windows-msvc --locked
 
       - name: Test the terminal engine stub
         run: cargo test -p terminal-metal --target x86_64-pc-windows-msvc --locked
@@ -194,6 +219,74 @@ jobs:
       - name: Core compiles for iOS
         run: cargo check -p core --target aarch64-apple-ios --locked
 
+  # Redis is a service container, so this is not a step of scripts/ci-check.sh
+  # (that gate has no Docker daemon). The job fails if the live tests did not
+  # actually run. Without TETHRA_TEST_REDIS_URL those tests skip, which is what
+  # the Windows job and a laptop do.
+  sync-redis:
+    name: sync-redis
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Sessions and rate limits against Redis
+        env:
+          TETHRA_TEST_REDIS_URL: redis://127.0.0.1:6379
+          TETHRA_REQUIRE_REDIS: "1"
+        run: |
+          set -o pipefail
+          cargo test -p tethra-sync-server --locked -- --test-threads=1 redis_ | tee /tmp/redis-tests.txt
+          grep -E '[1-9][0-9]* passed' /tmp/redis-tests.txt
+
+  # Same reason as sync-redis: Postgres is a service container, so this is not
+  # a step of scripts/ci-check.sh. sslmode=disable is allowed only for loopback.
+  sync-postgres:
+    name: sync-postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tethra
+          POSTGRES_PASSWORD: tethra
+          POSTGRES_DB: tethra
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tethra -d tethra"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Device verifier against Postgres
+        env:
+          TETHRA_TEST_DATABASE_URL: postgres://tethra:tethra@127.0.0.1:5432/tethra?sslmode=disable
+          TETHRA_REQUIRE_DATABASE: "1"
+        run: |
+          set -o pipefail
+          cargo test -p tethra-sync-server --locked -- --test-threads=1 postgres_ | tee /tmp/postgres-tests.txt
+          grep -E '[1-9][0-9]* passed' /tmp/postgres-tests.txt
+
   ssh-integration:
     name: openssh-container
     runs-on: ubuntu-latest
@@ -205,8 +298,20 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # The registry pull has failed once with a TLS handshake timeout before
+      # any test ran. Retry the pull; a later failure is still a real failure.
       - name: Start OpenSSH server
-        run: docker compose -f crates/core/tests/docker-compose.yml up -d
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if docker compose -f crates/core/tests/docker-compose.yml up -d; then
+              exit 0
+            fi
+            echo "OpenSSH image pull failed (attempt ${attempt} of 3)"
+            docker compose -f crates/core/tests/docker-compose.yml down -v || true
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Wait for SSH
         run: |
@@ -245,3 +350,59 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - run: scripts/qa-terminal.sh
+
+  # The real window, on Linux: unlock, add a host, a local tab, an SSH tab,
+  # a command block, copy, re-run, lock. WebdriverIO talks to tauri-driver.
+  app-e2e:
+    name: app-e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/ui/package-lock.json
+            e2e/package-lock.json
+
+      - name: Install the window, the WebKit driver, and sshd
+        run: |
+          sudo apt-get update
+          # Ubuntu 26.04 replaced webkit2gtk-driver with webkitgtk-webdriver.
+          # Both packages provide WebKitWebDriver, which tauri-driver runs.
+          if apt-cache show webkitgtk-webdriver >/dev/null 2>&1; then
+            webkit_driver=webkitgtk-webdriver
+          else
+            webkit_driver=webkit2gtk-driver
+          fi
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            "$webkit_driver" \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xvfb \
+            openssh-server \
+            zsh
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+
+      - name: Install frontend and the WebdriverIO runner
+        run: |
+          npm ci --prefix apps/ui
+          npm ci --prefix e2e
+
+      # A debug build loads the Vite dev server (devUrl). The test starts it.
+      - name: Build the debug app the test launches
+        run: cargo build -p tethra --locked
+
+      - name: Run the real-app flows
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" npm test --prefix e2e

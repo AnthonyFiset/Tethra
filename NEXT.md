@@ -1,9 +1,16 @@
 # NEXT — candidate tasks (prioritized)
 
+> **v0.6.0 released 2026-12-13** (the terminal overhaul — see `CHANGELOG.md`;
+> PR #7, merge `8784d00`, tagged). The owner confirmed these defaults: Shift+Cmd+N
+> opens a new local tab, Cmd+R lists commands, Shift+Cmd+O opens links, Option
+> is Meta, a tab closes when its shell exits, the lock drops connections, the
+> clipboard is write-only, and a folder download stops at 128 levels or
+> 1,000,000 entries. Blocks stay on by default; the Metal engine runs only
+> with blocks off (decision of 2026-12-08). Open faults and the defaults still
+> unconfirmed: `docs/TERMINAL-STATUS.md`.
+>
 > **v0.5.1 released 2026-12-08** (native Metal terminal + terminal fixes — see
-> `CHANGELOG.md`; PR #5, merged and tagged). Owner decisions: blocks UI back ON
-> by default (Metal engine requires blocks OFF to activate on macOS), tmux v4
-> killing older sessions accepted, Mac QA passed.
+> `CHANGELOG.md`; PR #5, merged and tagged).
 >
 > **v0.5.0 shipped 2026-08-31** (visual overhaul — see `CHANGELOG.md`,
 > `ROADMAP.md` rev 8, archived brief `docs/archive/NEXT-v0.5.0.md`).
@@ -11,12 +18,15 @@
 
 ---
 
-## First: the terminal branch
+## Already in progress elsewhere
 
-`claude/terminal-warp-parity` holds the terminal overhaul (what changed: `CHANGELOG.md`, "Unreleased"; how it works:
-`HANDOFF.md`). It is checked by machine only. Before it is merged somebody works in it on a Mac for a day, with their own
-shell prompt and hosts, and goes through "What only a person can check" in `docs/QA.md` (section 3). The steps up to the
-release, what was and was not checked, known faults and defaults to confirm: `docs/TERMINAL-STATUS.md`.
+Other agents are on these at the same time. Do not start a second branch for one of them, and do not rewrite its section here:
+
+- Redis and Postgres in the sync server (task a, and the hosted-sync note under "Not on this list")
+- An update service for the `tethra-accounts` App Service
+- Web PubSub agent alerts (task b)
+- Terminal and SSH fixes
+- tmux control mode (task d)
 
 ## Candidate next tasks (PR-sized, in priority order)
 
@@ -28,11 +38,12 @@ release, what was and was not checked, known faults and defaults to confirm: `do
 
 ### (a) Move sync-server SessionStore and AuthRateLimiter to Redis
 
-The sync server currently holds sessions and rate-limit state in memory
-(`MemorySessionStore`, `MemoryAuthRateLimiter`). Move both to Azure Cache for
-Redis (`tethra-redis`), so sessions and rate limits survive a container
-restart and work across replicas. The `tethra-redis` resource (Azure Cache for
-Redis, Standard C0) is provisioned but not wired into code yet (see `docs/AZURE.md`).
+**Done in code.** `crates/sync-server` uses Redis when `TETHRA_SYNC_REDIS_URL`
+is set (`MemorySessionStore` / `MemoryAuthRateLimiter` otherwise, including on
+the current production container until that variable is set). Sessions and
+rate limits then survive a restart and are shared across replicas. The URL
+belongs on `tethra-sync` as a Key Vault reference; see `docs/AZURE.md`. Do not
+turn off `TETHRA_SYNC_ALLOW_ENROLL`.
 
 ### (b) Cross-device "agent needs you" alerts over Azure Web PubSub (design + first slice)
 
@@ -47,10 +58,12 @@ alert and another device receiving it; full multi-device fan-out comes later.
 
 ### (c) Live sync notifications after push via Redis pub/sub
 
-After a successful `sync push`, publish a Redis pub/sub message so other
-connected devices can pull the new vault items immediately, rather than
-waiting for the next periodic sync. This is a natural follow-on to task (a).
-The message is metadata-only (cursor, item count), never vault plaintext.
+**Done in code.** After a push, the sync server publishes a metadata-only
+vault-changed event (cursor and item count) on Redis pub/sub when
+`TETHRA_SYNC_REDIS_URL` is set, and on an in-process broadcast when it is not.
+`GET /v1/events` is a device-authenticated server-sent event stream. The
+desktop app pulls as soon as it hears one, and keeps the 5-minute poll when
+the stream is missing. Vault plaintext is not in the event.
 
 ### (d) tmux control mode for persistent and project tabs
 
@@ -127,10 +140,12 @@ Done when the recorded sessions give the same blocks in both engines and `script
 ## Not on this list
 
 **Hosted multi-user sync on PostgreSQL + accounts API** waits on an owner
-decision about per-vault namespacing and enrollment. `tethra-pg` (PostgreSQL
-Flexible Server 18, Canada Central, Standard_B2s) is provisioned but has no
-Tethra schema yet. The accounts API (`tethra-accounts` web app, App Service
-plan `tethra-api-plan`, B3, East US) runs a placeholder container today.
-Phase 2 work (ROADMAP.md) is blocked until the namespace/enrollment design
-is settled. **The vault promise is non-negotiable: the server must never see
-plaintext vault data or keys.**
+decision about per-vault namespacing and enrollment. `tethra-pg` now has one
+optional table, `device_auth`, used by the sync server when
+`TETHRA_SYNC_DATABASE_URL` is set: a single verifier, imported once from
+`device-auth.json`. That is not an accounts schema. The accounts API
+(`tethra-accounts` web app, App Service plan `tethra-api-plan`, B3, East US)
+serves the update service, which is deployed and live. The accounts API is not
+built. Phase 2 work (ROADMAP.md) is blocked until
+the namespace/enrollment design is settled. **The vault promise is
+non-negotiable: the server must never see plaintext vault data or keys.**

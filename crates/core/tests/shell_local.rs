@@ -103,8 +103,13 @@ fn the_files_of_a_local_tab_parse() {
         let dir = tempfile::tempdir().expect("temp dir");
         let plan = local_shell_plan(kind, &dir.path().display().to_string(), None, true);
         for (name, content) in plan.files {
-            if (name == ".zshenv" || name == "tethra.zsh") != (kind == HookShell::Zsh) {
-                continue; // of the other shell
+            let ours = match kind {
+                HookShell::Zsh => matches!(name, ".zshenv" | "tethra.zsh"),
+                HookShell::Bash => matches!(name, "bashrc" | "tethra.bash"),
+                HookShell::PowerShell => false,
+            };
+            if !ours {
+                continue;
             }
             let path = dir.path().join(name);
             fs::write(&path, content).expect("file of a local tab");

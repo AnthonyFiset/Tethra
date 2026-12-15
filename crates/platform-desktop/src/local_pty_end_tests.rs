@@ -180,7 +180,12 @@ fn nothing_printed_before_the_end_is_lost() {
     });
     let printed = String::from_utf8_lossy(&printed);
     assert_eq!(printed.matches("0123456789\r\n").count(), 60_000);
-    assert!(printed.ends_with("over\r\n"));
+    let tail = printed.len().saturating_sub(48);
+    assert!(
+        printed.ends_with("over\r\n"),
+        "output ended with {:?}",
+        &printed[tail..]
+    );
     assert_eq!(reason(&mut running.end), exited(Some(5), None));
 }
 
@@ -239,6 +244,8 @@ struct Owner {
     commands: std_mpsc::Sender<super::Command>,
     output: BufReader<Box<dyn Read + Send>>,
     end: oneshot::Receiver<PtyEnd>,
+    /// See `DesktopLocalPtySession::writer`.
+    _writer: std_mpsc::Sender<super::Input>,
 }
 
 impl Owner {
@@ -252,11 +259,13 @@ impl Owner {
         let output = pair.master.try_clone_reader().expect("a reader");
         let (commands, received) = std_mpsc::channel();
         let (ended, end) = oneshot::channel();
-        super::spawn_worker(received, pair.master, child, ended).expect("a thread");
+        let (_worker, writer) =
+            super::spawn_worker(received, pair.master, child, ended).expect("a thread");
         Self {
             commands,
             output: BufReader::new(output),
             end,
+            _writer: writer,
         }
     }
 

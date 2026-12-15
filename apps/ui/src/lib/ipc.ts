@@ -15,6 +15,9 @@ import {
 } from "@tauri-apps/plugin-notification";
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
+import type { AssistAskResultDto } from "./generated/AssistAskResultDto";
+import type { AssistBuiltinStatusDto } from "./generated/AssistBuiltinStatusDto";
+import type { AssistDeltaDto } from "./generated/AssistDeltaDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
 import type { AssistProposeResultDto } from "./generated/AssistProposeResultDto";
 import type { FileEntryDto } from "./generated/FileEntryDto";
@@ -211,7 +214,7 @@ export function identityImport(args: {
     label: args.label ?? null,
     passphrase: args.passphrase ?? null,
     rememberPassphrase: args.rememberPassphrase ?? false,
-    syncSecret: args.syncSecret ?? false,
+    syncSecret: args.syncSecret ?? true,
   });
 }
 
@@ -319,8 +322,13 @@ export interface AssistContextPayload {
   cwd?: string;
   hostLabel: string;
   isLocal: boolean;
+  shell?: string;
+  os?: string;
   transcriptTail: string;
+  includeOutput?: boolean;
+  lastCommand?: string;
   lastExitCode?: number;
+  selection?: string;
 }
 
 export interface TestProviderRequest {
@@ -383,6 +391,37 @@ export function assistExplain(
   });
 }
 
+export function assistAsk(args: {
+  requestId: string;
+  apiKeyId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  return invoke<AssistAskResultDto>("assist_ask", args);
+}
+
+export function assistBuiltinStatus(): Promise<AssistBuiltinStatusDto> {
+  return invoke<AssistBuiltinStatusDto>("assist_builtin_status");
+}
+
+export function assistBuiltinAsk(args: {
+  requestId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  return invoke<AssistAskResultDto>("assist_builtin_ask", args);
+}
+
+export function onAssistDelta(
+  handler: (delta: AssistDeltaDto) => void,
+): Promise<UnlistenFn> {
+  return listenInPage<AssistDeltaDto>("assist-delta", (event) => {
+    handler(event.payload);
+  });
+}
+
 export function probeHostTools(
   hostId: string | undefined,
   commands: string[],
@@ -420,6 +459,22 @@ export function setDockBadge(count: number): Promise<void> {
 
 export async function focusMainWindow(): Promise<void> {
   await getCurrentWindow().setFocus();
+}
+
+export function publishAgentAlert(options: {
+  runningSessionId: string;
+  stateName: string;
+}): Promise<void> {
+  return invoke("publish_agent_alert", options);
+}
+
+export function setAlertPrefs(prefs: {
+  others: boolean;
+  waiting: boolean;
+  done: boolean;
+  failed: boolean;
+}): Promise<void> {
+  return invoke("set_alert_prefs", { prefs });
 }
 
 export async function sendAgentNotification(options: {
@@ -667,6 +722,15 @@ export function onTerminalEvent(
   });
 }
 
+/** A local shell that started with no hook. The tab stays a plain terminal. */
+export function onPlainShell(
+  handler: (sessionId: string, shell: string) => void,
+): Promise<UnlistenFn> {
+  return listen<{ sessionId: string; shell: string }>("terminal-plain-shell", (event) => {
+    handler(event.payload.sessionId, event.payload.shell);
+  });
+}
+
 /**
  * Drop accidental xterm onData (dialog click-through / focus DA+OSC replies)
  * at the IPC boundary. Intentional inserts must pass `{ force: true }`.
@@ -784,6 +848,21 @@ export function onSyncCompleted(
   );
 }
 
+export function onSyncStarted(handler: () => void): Promise<UnlistenFn> {
+  return listen("sync-started", () => handler());
+}
+
+export function onSyncSettled(handler: () => void): Promise<UnlistenFn> {
+  return listen("sync-settled", () => handler());
+}
+
+export function copyIdentitySecret(
+  id: string,
+  field: "password" | "privateKey" | "publicKey",
+): Promise<void> {
+  return invoke("copy_identity_secret", { id, field });
+}
+
 /** Native menu bar → UI (M12.5). Payload is a stable command id string. */
 export function onMenuCommand(
   handler: (commandId: string) => void,
@@ -889,6 +968,10 @@ export function sftpTransfer(
 
 export function cancelSftpTransfer(transferId: string): Promise<void> {
   return invoke("sftp_cancel_transfer", { transferId });
+}
+
+export function syncSetDeviceSync(enabled: boolean): Promise<SyncStatusDto> {
+  return invoke("sync_set_device_sync", { enabled });
 }
 
 export function syncStatus(): Promise<SyncStatusDto> {
