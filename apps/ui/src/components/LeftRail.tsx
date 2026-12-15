@@ -192,6 +192,7 @@ interface LeftRailProps {
   collapsed: boolean;
   vaultStatus: VaultStatusDto;
   syncStatus?: SyncStatusDto | null;
+  syncing?: boolean;
   hostCount: number;
   projectCount?: number;
   activeTunnelCount: number;
@@ -209,18 +210,36 @@ interface LeftRailProps {
   onNewSession?: () => void;
 }
 
-function vaultStateLine(
-  vault: VaultStatusDto,
-  sync: SyncStatusDto | null | undefined,
+export function vaultStateLine(
+  vault: { unlocked: boolean },
+  sync:
+    | {
+        configured: boolean;
+        lastError: string | null;
+        lastSyncedAt: string | null;
+        deviceSync?: boolean;
+      }
+    | null
+    | undefined,
+  syncing = false,
 ): { text: string; dotClass: string } {
   if (!vault.unlocked) {
     return { text: "locked", dotClass: "bg-danger" };
   }
+  if (sync?.configured && sync.deviceSync === false) {
+    return { text: "sync off", dotClass: "bg-fg-subtle" };
+  }
+  if (syncing) {
+    return { text: "syncing", dotClass: "bg-warning" };
+  }
   if (sync?.lastError) {
     return { text: "sync error", dotClass: "bg-danger" };
   }
+  if (sync?.configured && sync.lastSyncedAt) {
+    return { text: "synced", dotClass: "bg-success" };
+  }
   if (sync?.configured) {
-    return { text: "unlocked · synced", dotClass: "bg-success" };
+    return { text: "waiting to sync", dotClass: "bg-warning" };
   }
   return { text: "unlocked", dotClass: "bg-success" };
 }
@@ -256,6 +275,7 @@ function Rail({
   collapsed,
   vaultStatus,
   syncStatus,
+  syncing = false,
   hostCount,
   projectCount,
   activeTunnelCount,
@@ -271,7 +291,7 @@ function Rail({
   onCloseSession,
   onNewSession,
 }: LeftRailProps): React.JSX.Element {
-  const vaultLine = vaultStateLine(vaultStatus, syncStatus);
+  const vaultLine = vaultStateLine(vaultStatus, syncStatus, syncing);
 
   if (variant === "sessions") {
     return (

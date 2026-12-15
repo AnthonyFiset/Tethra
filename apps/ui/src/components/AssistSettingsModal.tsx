@@ -11,6 +11,7 @@ import {
   type AssistProviderId,
   type ProviderPresetDto,
 } from "../lib/ipc";
+import { getPref, setPref } from "../lib/prefs";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { ErrorBanner, Field, inputClass } from "./ui/Field";
@@ -33,6 +34,7 @@ export function AssistSettingsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const autoOpened = useRef(false);
+  const [ownProvider, setOwnProvider] = useState(() => getPref("assistOwnProvider"));
 
   async function refresh(): Promise<void> {
     const [nextKeys, nextPresets] = await Promise.all([
@@ -41,7 +43,12 @@ export function AssistSettingsPanel({
     ]);
     setKeys(nextKeys);
     setPresets(nextPresets);
-    if (!autoOpened.current && nextKeys.length === 0 && nextPresets.length > 0) {
+    if (
+      !autoOpened.current &&
+      getPref("assistOwnProvider") &&
+      nextKeys.length === 0 &&
+      nextPresets.length > 0
+    ) {
       autoOpened.current = true;
       setEditing("new");
     }
@@ -70,6 +77,30 @@ export function AssistSettingsPanel({
       <div className="flex flex-col gap-3">
         {error && <ErrorBanner>{error}</ErrorBanner>}
 
+        <label className="flex items-start gap-2 text-ui text-fg">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={ownProvider}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setPref("assistOwnProvider", next);
+              setOwnProvider(next);
+              onChanged?.();
+            }}
+          />
+          <span>
+            Use my own provider instead of Tethra Assist
+            <span className="mt-0.5 block text-micro text-fg-muted">
+              Advanced. Leave this off to use Tethra (built-in) when you are
+              signed in to sync. Your own key stays in the vault.
+            </span>
+          </span>
+        </label>
+
+        <details className="group">
+          <summary className="cursor-pointer text-micro text-fg-muted">Advanced</summary>
+          <div className="mt-3 flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <span className="text-micro text-fg-muted">
             {keys.length} provider{keys.length === 1 ? "" : "s"}
@@ -96,7 +127,6 @@ export function AssistSettingsPanel({
                 <span className="block truncate text-micro text-fg-subtle">
                   {providerLabel(key, presets)}
                   {key.model ? ` · ${key.model}` : ""}
-                  {key.syncSecret ? " · syncs" : " · local only"}
                 </span>
               </span>
               <Button
@@ -117,9 +147,7 @@ export function AssistSettingsPanel({
           ))}
           {keys.length === 0 && (
             <div className="rounded-md border border-dashed border-line px-3 py-4 text-center">
-              <p className="m-0 text-ui text-fg">
-                Assist stays off until a provider is saved.
-              </p>
+              <p className="m-0 text-ui text-fg">No provider saved yet.</p>
               <p className="mt-1 mb-3 text-micro text-fg-subtle">
                 Azure OpenAI needs the resource endpoint, the deployment name,
                 and a key. Any OpenAI-compatible API works the same way. The
@@ -135,6 +163,9 @@ export function AssistSettingsPanel({
             </div>
           )}
         </ul>
+
+          </div>
+        </details>
 
         {!embedded && onClose && (
           <div className="flex justify-end border-t border-line pt-3">
@@ -217,7 +248,6 @@ function ApiKeyEditor({
     initial?.model ?? preset.defaultModel ?? "",
   );
   const [apiKey, setApiKey] = useState("");
-  const [syncSecret, setSyncSecret] = useState(initial?.syncSecret ?? true);
   const [models, setModels] = useState<string[]>(
     initial?.model ? [initial.model] : [],
   );
@@ -304,7 +334,7 @@ function ApiKeyEditor({
             ? baseUrl.trim() || undefined
             : undefined,
         model: model.trim() || undefined,
-        syncSecret,
+        syncSecret: true,
       };
       if (apiKey.trim()) mutation.apiKey = apiKey.trim();
       if (!initial && preset.requiresKey && !mutation.apiKey) {
@@ -520,14 +550,6 @@ function ApiKeyEditor({
             }
           />
         )}
-        <label className="flex items-center gap-2 text-ui text-fg">
-          <input
-            type="checkbox"
-            checked={syncSecret}
-            onChange={(event) => setSyncSecret(event.target.checked)}
-          />
-          Sync this key to your other devices. It stays encrypted; the sync server cannot read it.
-        </label>
       </form>
     </Dialog>
   );

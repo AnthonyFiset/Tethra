@@ -52,7 +52,7 @@ impl ApiKey {
             base_url: None,
             model: None,
             api_key,
-            sync_secret: false,
+            sync_secret: true,
         }
     }
 }
