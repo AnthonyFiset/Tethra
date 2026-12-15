@@ -212,7 +212,7 @@ Closing a tab, by its ×, ⌘W or the menu (`apps/ui/src/sessions/closeDecision.
 ## Known landmines
 
 1. **Device-report filter and insert gates.** xterm answers DA / OSC 10–11 via `onData`. **Paste and insert are different operations.** Insert buttons arm gates (`armGates()` → `blurAll()` + suppress); **paste must not** — `pasteIntoTerminal` calling `armGates()` was the v0.2.11 bug: it stole focus and dropped the first Enter for both ⌘V and right-click. `looksLikeDeviceReport` must never classify lone C0 (`\r` / `\t` / `\x03`) as a report. See v0.2.8–v0.2.11.
-2. **Passwords don’t sync by default** — hosts sync; identities need `sync_secret` or re-entry on the peer.
+2. **Secrets sync.** Hosts, passwords, and private keys are ciphertext on the server. **Sync this device** in Vault settings is the only off switch, and it is per computer.
 3. **Modal → PTY focus** — dialog close can focus xterm and fire DA/color replies; insert path uses suppress + click shield + Ctrl-U. Don’t “simplify” Insert to raw `sendTerminalInput`.
 4. **Edit → Copy/Paste on Mac** — xterm’s hidden textarea is not a form field; selection cleared by menu-bar focus (selection cache).
 5. **Titlebar drag overlay** — full-width decoration drag steals clicks on Mac.

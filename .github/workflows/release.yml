@@ -149,6 +149,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Repository variable, empty unless a maintainer sets it. Empty leaves
+          # the endpoint list as GitHub Releases only, the same list as v0.6.0.
+          TETHRA_UPDATES_ENDPOINT: ${{ vars.TETHRA_UPDATES_ENDPOINT }}
           # Mapped for artifact-signing-cli (never log these values).
           AZURE_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}

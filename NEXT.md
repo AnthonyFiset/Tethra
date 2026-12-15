@@ -135,6 +135,7 @@ optional table, `device_auth`, used by the sync server when
 `TETHRA_SYNC_DATABASE_URL` is set: a single verifier, imported once from
 `device-auth.json`. That is not an accounts schema. The accounts API
 (`tethra-accounts` web app, App Service plan `tethra-api-plan`, B3, East US)
-runs a placeholder container today. Phase 2 work (ROADMAP.md) is blocked until
+serves the update service, which is deployed and live. The accounts API is not
+built. Phase 2 work (ROADMAP.md) is blocked until
 the namespace/enrollment design is settled. **The vault promise is
 non-negotiable: the server must never see plaintext vault data or keys.**
