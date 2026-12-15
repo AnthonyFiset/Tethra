@@ -49,8 +49,8 @@ See [`docs/milestones/M6.md`](docs/milestones/M6.md) and [`docs/UPDATES.md`](doc
 |---|---|
 | Host metadata at rest (master password) | Compromised remote host or local OS |
 | Sync server sees ciphertext only | Active PTY session contents |
-| Private keys stay device-local | Anything you type into a live shell |
-| Passwords sync only with `sync_secret` | A leaked updater **private** signing key |
+| Passwords and private keys sync as ciphertext | Anything you type into a live shell |
+| The server never sees the vault key | A leaked updater **private** signing key |
 
 Fuller notes: [`SECURITY.md`](SECURITY.md).
 

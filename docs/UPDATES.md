@@ -16,11 +16,24 @@ git push origin v0.6.0
 # CI: require-ci → matrix builds → undraft release → latest.json live
 ```
 
-Clients poll:
+With `TETHRA_UPDATES_ENDPOINT` unset, clients poll GitHub Releases only, the
+same list v0.6.0 was built with:
 
 `https://github.com/AnthonyFiset/Tethra/releases/latest/download/latest.json`
 
 That path **excludes prereleases**. Never mark a shipping tag as prerelease.
+
+A release build tries the update service first when the GitHub Actions
+repository variable `TETHRA_UPDATES_ENDPOINT` is set. `release.yml` passes that
+variable into the compile. It is set, and its path is the updater template
+`/updates/{{target}}/{{arch}}/{{current_version}}`. The host is not written
+here. GitHub stays the second endpoint. If the variable is cleared or is not
+https, the app lists only the GitHub URL. v0.6.0 installs were built without
+the variable and keep polling GitHub only.
+
+Do not point a release at a host that answers 200 with a page that is not
+JSON. The updater does not try GitHub after that. A connection error or a
+non-2xx response does fall through.
 
 ## Key rotation note (2026-08-20)
 
@@ -42,6 +55,28 @@ curl -sL https://github.com/AnthonyFiset/Tethra/releases/latest/download/latest.
 Every platform key needs a non-empty signature length. Download macOS `.dmg`
 **through a browser** when checking Gatekeeper (“damaged” often means quarantine
 + missing ad-hoc signature; `curl` alone won’t reproduce quarantine).
+
+## Update service
+
+`tethra-update-service` (`crates/update-service`) is deployed and live on the
+`tethra-accounts` App Service. It fetches the GitHub `latest.json` above, caches
+it, and serves those bytes at `/latest.json` and at
+`/updates/<target>/<arch>/<current-version>`. Signatures and asset URLs are not
+rewritten. `/download/<platform>` (a manifest key such as `darwin-aarch64` or
+`windows-x86_64-nsis`) redirects to the asset URL in that file, and only when
+the URL is https on `github.com` or `githubusercontent.com`. `/healthz` is the
+process check.
+
+It listens on `PORT`, then `WEBSITES_PORT`, then 8080. A missing or unusable
+manifest is **503**, not a 200 with an error page. The desktop updater tries
+the next endpoint after a non-2xx response or a connection error, and it does
+not after a 200 whose body is not JSON. A cached copy is served for
+15 minutes after its 60 second TTL if GitHub cannot be reached again; after
+that the service returns 503 so the client uses GitHub. v0.6.0 installs never
+call this host. They keep the GitHub endpoint that was compiled into them.
+
+CI (`.github/workflows/update-service-image.yml`) builds the image and does not
+push it. The running copy was deployed by a human; this repo does not deploy it.
 
 ## Sync server (vault only)
 

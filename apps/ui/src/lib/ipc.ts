@@ -211,7 +211,7 @@ export function identityImport(args: {
     label: args.label ?? null,
     passphrase: args.passphrase ?? null,
     rememberPassphrase: args.rememberPassphrase ?? false,
-    syncSecret: args.syncSecret ?? false,
+    syncSecret: args.syncSecret ?? true,
   });
 }
 
@@ -793,6 +793,21 @@ export function onSyncCompleted(
   );
 }
 
+export function onSyncStarted(handler: () => void): Promise<UnlistenFn> {
+  return listen("sync-started", () => handler());
+}
+
+export function onSyncSettled(handler: () => void): Promise<UnlistenFn> {
+  return listen("sync-settled", () => handler());
+}
+
+export function copyIdentitySecret(
+  id: string,
+  field: "password" | "privateKey" | "publicKey",
+): Promise<void> {
+  return invoke("copy_identity_secret", { id, field });
+}
+
 /** Native menu bar → UI (M12.5). Payload is a stable command id string. */
 export function onMenuCommand(
   handler: (commandId: string) => void,
@@ -898,6 +913,10 @@ export function sftpTransfer(
 
 export function cancelSftpTransfer(transferId: string): Promise<void> {
   return invoke("sftp_cancel_transfer", { transferId });
+}
+
+export function syncSetDeviceSync(enabled: boolean): Promise<SyncStatusDto> {
+  return invoke("sync_set_device_sync", { enabled });
 }
 
 export function syncStatus(): Promise<SyncStatusDto> {
