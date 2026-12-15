@@ -701,6 +701,26 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     for (const shell of ["zsh", "tmux"]) assert.ok(installed.includes(shell), `${shell} is not in: ${installed.join(" ")}`);
   });
 
+  test("macos-terminal and ios-core-check wait for a Mac only when that commit needs one", () => {
+    const jobs = workflowJobs(readFileSync(WORKFLOW, "utf8"));
+    const paths = jobs.get("native-paths");
+    assert.ok(paths, "ci.yml has a job native-paths");
+    const body = paths.lines.join("\n");
+    assert.match(body, /refs\/heads\/main/);
+    assert.match(body, /refs\/tags\/\*/);
+    assert.match(body, /workflow_dispatch/);
+    assert.match(body, /crates\/terminal-metal\//);
+    assert.match(body, /crates\/core\//);
+    for (const id of ["macos-terminal", "ios-portability"]) {
+      const job = jobs.get(id);
+      assert.ok(job, id);
+      assert.ok(
+        job.lines.some((line) => line.includes("needs.native-paths.outputs")),
+        `${id} is not gated on native-paths`,
+      );
+    }
+  });
+
   test("the macos-terminal job runs, on macOS, the steps that reach code only macOS compiles", () => {
     const job = workflowJobs(readFileSync(WORKFLOW, "utf8")).get("macos-terminal");
     assert.ok(job, "ci.yml has a job macos-terminal");

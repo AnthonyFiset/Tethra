@@ -219,40 +219,60 @@ fn a_part_of_a_told_line_is_deleted_on_demand() {
 /// What an app could not show as it is, is not sent.
 #[test]
 fn a_line_that_is_too_long_or_has_control_characters_is_only_mentioned() {
-    let Some(mut lab) = open(Shell::Zsh, Place::Direct, "") else {
-        return;
-    };
-    for text in [format!("{}\n", "x".repeat(17_000)), "a\n\u{7}".to_owned()] {
-        let mut paste = b"\x1b[200~".to_vec();
-        paste.extend(text.as_bytes());
-        paste.extend(b"\x1b[201~");
-        let from = lab.terminal().position();
-        // Written in pieces, and read between them. One write of a paste this
-        // long fills the pty before anyone is reading it. The wait starts
-        // after that write has returned, so the time the pty spent full is
-        // not taken out of it.
-        for piece in paste.chunks(512) {
-            lab.type_keys(piece);
-            lab.terminal().listen(Duration::from_millis(5));
-        }
+    // Just past the length the hook still sends whole, then a short line
+    // with a character it cannot show. A fresh shell each time: interrupting
+    // a line of that length does not return to a prompt within any pause
+    // the next paste could rely on.
+    for text in [format!("{}\n", "x".repeat(16_385)), "a\n\u{7}".to_owned()] {
+        let Some(mut lab) = open(Shell::Zsh, Place::Direct, "") else {
+            return;
+        };
+        let from = paste_for_mention(&mut lab, &text);
         assert!(
-            hears_the_mention(&mut lab, from, std::time::Instant::now()),
-            "the shell never said the line was only mentioned"
+            reports(&mut lab, from).iter().all(|one| one == "L;-"),
+            "a line that cannot be shown was sent: {:?}",
+            reports(&mut lab, from)
         );
-        assert!(reports(&mut lab, from).iter().all(|one| one == "L;-"));
-        lab.type_keys(b"\x03");
-        lab.terminal().listen(Duration::from_millis(300));
     }
 }
 
-/// The mark `L;-` is required. A paste of 17_000 characters was still being
-/// drawn when the usual 30 s had gone (PR #10), so this waits 90 s. A mark
-/// that was not sent is still a failure.
-fn hears_the_mention(lab: &mut Lab, from: usize, started: std::time::Instant) -> bool {
-    const CEILING: Duration = Duration::from_secs(90);
-    let left = CEILING.saturating_sub(started.elapsed());
-    lab.terminal()
-        .hears(from, left, |heard| find(heard, b"]7701;L;-;k=").is_some())
+/// `7701;L;-`, the mark for a line that is too long or cannot be shown.
+const ONLY_MENTIONED: &[u8] = b"]7701;L;-;k=";
+
+/// Paste `text` and wait until the shell says it is only mentioned.
+///
+/// The paste is written in small pieces and the output is taken between
+/// them, so a full terminal cannot stop the shell from reading the rest.
+/// The wait after that is for the mark itself. It is two minutes, and it
+/// starts when the paste has been written: a 17_000 character line was
+/// still being drawn when 30 s, and then 90 s, had gone.
+fn paste_for_mention(lab: &mut Lab, text: &str) -> usize {
+    let mut paste = b"\x1b[200~".to_vec();
+    paste.extend(text.as_bytes());
+    paste.extend(b"\x1b[201~");
+    let from = lab.terminal().position();
+    for piece in paste.chunks(256) {
+        lab.type_keys(piece);
+        lab.terminal().listen(Duration::ZERO);
+        if find(lab.terminal().heard_since(from), ONLY_MENTIONED).is_some() {
+            return from;
+        }
+    }
+    let mentioned = lab
+        .terminal()
+        .hears(from, Duration::from_secs(120), |heard| {
+            find(heard, ONLY_MENTIONED).is_some()
+        });
+    assert!(
+        mentioned,
+        "the shell never said the line was only mentioned; tail {:?}",
+        {
+            let heard = lab.terminal().heard_since(from);
+            let start = heard.len().saturating_sub(180);
+            String::from_utf8_lossy(&heard[start..]).into_owned()
+        }
+    );
+    from
 }
 
 /// Plugins draw in the same hook, from before ours or after it, and one that shows every command that runs

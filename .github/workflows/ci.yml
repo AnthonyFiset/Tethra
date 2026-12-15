@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 # A new push to a pull request cancels the run that is still queued or
 # running for that PR. GitHub also drops a queued run when a newer one joins
@@ -97,6 +99,57 @@ jobs:
       - run: scripts/ci-check.sh --step core-no-tauri
       - run: scripts/ci-check.sh --step replay-ui
 
+  # Whether this commit changes code that only a Mac or an iOS check can
+  # see. A pull request that does not is done when the Linux and Windows
+  # jobs finish. A push to main, a tag, and a manual run always say yes, so
+  # a release still gets a ci.yml run whose conclusion is success when those
+  # jobs pass or are skipped. A skipped job does not fail the run.
+  native-paths:
+    name: native-paths
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.set.outputs.macos }}
+      ios: ${{ steps.set.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: set
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          macos=false
+          ios=false
+          case "$EVENT" in
+            workflow_dispatch)
+              macos=true
+              ios=true
+              ;;
+            push)
+              case "$REF" in
+                refs/heads/main|refs/heads/master|refs/tags/*)
+                  macos=true
+                  ios=true
+                  ;;
+              esac
+              ;;
+            pull_request)
+              git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed"
+              if grep -Eq '^(crates/terminal-metal/|crates/platform-desktop/|crates/platform-ios/|apps/tauri/|scripts/replay/|scripts/qa-rig\.sh$|scripts/host-rig\.sh$|\.github/workflows/ci\.yml$|Cargo\.toml$|Cargo\.lock$)' "$RUNNER_TEMP/changed"; then
+                macos=true
+              fi
+              if grep -Eq '^(crates/core/|crates/platform/|crates/platform-ios/|\.github/workflows/ci\.yml$|Cargo\.toml$|Cargo\.lock$)' "$RUNNER_TEMP/changed"; then
+                ios=true
+              fi
+              ;;
+          esac
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
   # What only macOS compiles: the Metal renderer, the glyph atlas and the
   # AppKit view of crates/terminal-metal, and the parts of the app crate and
   # of platform-desktop that are behind cfg(target_os = "macos"). On Linux,
@@ -106,6 +159,8 @@ jobs:
   # over the Mac's own sshd.
   macos-terminal:
     name: macos-terminal
+    needs: native-paths
+    if: needs.native-paths.outputs.macos == 'true'
     runs-on: macos-latest
     # On probation: three renderer tests draw offscreen and need a Metal
     # device, the replay opens an offscreen WebKit view, and the last step
@@ -206,6 +261,8 @@ jobs:
 
   ios-portability:
     name: ios-core-check
+    needs: native-paths
+    if: needs.native-paths.outputs.ios == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

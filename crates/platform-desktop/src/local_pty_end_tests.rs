@@ -3,6 +3,8 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
@@ -113,6 +115,40 @@ fn the_exit_status_of_a_program_is_reported() {
         let mut running = run(&format!("exit {status}"));
         assert_eq!(reason(&mut running.end), exited(Some(status), None));
     }
+}
+
+/// A shell that exits has to end the session within a few seconds. The reader
+/// used to keep waiting on `EIO`, and Linux does not report the terminal
+/// closed when the child has gone, so the output never stopped.
+#[test]
+fn a_shell_that_exits_ends_the_session_within_a_few_seconds() {
+    let started = Instant::now();
+    let mut running = run("echo bye; exit 0");
+    let limit = Duration::from_secs(5);
+    let mut end = None;
+    let mut output_ended = false;
+    while started.elapsed() < limit && (end.is_none() || !output_ended) {
+        if end.is_none() {
+            match running.end.try_recv() {
+                Ok(reason) => end = Some(reason),
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                Err(oneshot::error::TryRecvError::Closed) => panic!("no reason was given"),
+            }
+        }
+        match running.output.try_recv() {
+            Ok(_) => {}
+            Err(mpsc::error::TryRecvError::Disconnected) => output_ended = true,
+            Err(mpsc::error::TryRecvError::Empty) => {}
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(
+        end,
+        Some(exited(Some(0), None)),
+        "the session was still open after {elapsed:?}"
+    );
+    assert!(output_ended, "output did not end after {elapsed:?}");
 }
 
 #[test]
@@ -259,8 +295,14 @@ impl Owner {
         let output = pair.master.try_clone_reader().expect("a reader");
         let (commands, received) = std_mpsc::channel();
         let (ended, end) = oneshot::channel();
-        let (_worker, writer) =
-            super::spawn_worker(received, pair.master, child, ended).expect("a thread");
+        let (_worker, writer) = super::spawn_worker(
+            received,
+            pair.master,
+            child,
+            ended,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("a thread");
         Self {
             commands,
             output: BufReader::new(output),
