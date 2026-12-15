@@ -243,16 +243,13 @@ enum Identity {
 }
 ```
 
-**Key sync policy for v1:** host metadata syncs, private keys do **not**. A
-`HardwareKey` or locally-generated identity stays on its device; the app helps
-you append its public key to a host's `authorized_keys`. Syncing encrypted
-private keys is a later opt-in feature, off by default. Do not make it the
-default — one master password compromise should not lose every host.
-
-**Password sync (M6.2):** an explicit per-identity `sync_secret` flag, default
-off. When on, the password rides the same item encryption as other vault items —
-the sync server still learns nothing. This does **not** change the private-key
-policy above.
+**Key and password sync:** hosts, passwords, and private keys sync. Each is
+encrypted on the device before it is stored or sent. The server sees
+ciphertext only. A hardware key still never syncs, because the vault does
+not hold that key. One setting, **Sync this device**, turns sync off for
+this computer. There is no per-item opt-out. A master-password compromise
+on a device that syncs can read the vault there; that is the same bound as
+any password manager, and it is why the server never receives the key.
 
 **Shipped (M8):** first-class `Project` (local or remote location + default agent)
 and `AgentSpec` (launch command, env, `persistent` multiplexer wrap). Projects
@@ -268,6 +265,10 @@ returns everything changed since a cursor.
 ```
 GET  /v1/items?since=<cursor>   -> { items: [...], cursor: "..." }
 POST /v1/items                  -> { cursor: "..." }
+     body: { "base_cursor": "<revision last pulled>", "items": [...] }
+     409 when that revision is stale, or an item is older than the stored one.
+         The body is not written. Omitting base_cursor is an old client:
+         a newer stored item is kept, and the request still succeeds.
 ```
 
 Row shape (all the server ever sees):
@@ -284,8 +285,12 @@ Row shape (all the server ever sees):
 }
 ```
 
-**Conflict resolution:** last-write-wins on `version`, tie-broken by
-`updated_at`, then by `id` for determinism. Deletes are tombstones retained for
+**Conflict resolution:** last-write-wins on `updated_at` (the later edit),
+tie-broken by `version`, then keep the copy already stored. `version` is a
+per-device counter, so a higher one is not a newer edit. A push names the
+revision it read (`base_cursor`). The server rejects that push, and writes
+nothing, when the revision has moved or any item is older than the stored row.
+The client pulls, merges, and retries. Deletes are tombstones retained for
 30 days, never hard deletes — a hard delete on one device racing a sync on
 another silently resurrects the row.
 

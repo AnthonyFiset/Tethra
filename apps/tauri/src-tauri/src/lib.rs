@@ -887,7 +887,7 @@ async fn create_host(
             username: host.username,
             password: host.password.map(SecretString::new),
             identity_id,
-            sync_secret: host.sync_secret.unwrap_or(false),
+            sync_secret: host.sync_secret.unwrap_or(true),
             color: host.color,
             shell_integration: shell_integration_from_mutation(host.shell_integration),
             tunnels,
@@ -938,7 +938,7 @@ async fn update_host(
                 username: host.username,
                 password: host.password.map(SecretString::new),
                 identity_id,
-                sync_secret: host.sync_secret.unwrap_or(false),
+                sync_secret: host.sync_secret.unwrap_or(true),
                 color: host.color,
                 shell_integration: shell_integration_from_mutation(host.shell_integration),
                 tunnels,
@@ -1019,7 +1019,7 @@ async fn identity_import(
             &key_bytes,
             passphrase.as_deref(),
             remember_passphrase,
-            sync_secret.unwrap_or(false),
+            sync_secret.unwrap_or(true),
         )
         .await
         .map_err(redacted_error)?;
@@ -1636,12 +1636,8 @@ pub fn run() {
                     let Some(engine) = engine else {
                         continue;
                     };
-                    match engine.sync_now().await {
-                        Ok(report) => {
-                            let _ = nudge_app
-                                .emit("sync-completed", sync::SyncReportDto::from(&report));
-                        }
-                        Err(err) => tracing::debug!(%err, "sync nudge skipped"),
+                    if let Err(err) = sync::run_and_emit(&nudge_app, &engine).await {
+                        tracing::debug!(%err, "sync nudge skipped");
                     }
                 }
             });
@@ -1660,12 +1656,8 @@ pub fn run() {
                     let Some(engine) = engine else {
                         continue;
                     };
-                    match engine.sync_now().await {
-                        Ok(report) => {
-                            let _ =
-                                sync_app.emit("sync-completed", sync::SyncReportDto::from(&report));
-                        }
-                        Err(err) => tracing::debug!(%err, "interval sync skipped"),
+                    if let Err(err) = sync::run_and_emit(&sync_app, &engine).await {
+                        tracing::debug!(%err, "interval sync skipped");
                     }
                 }
             });
@@ -1731,10 +1723,13 @@ pub fn run() {
             window
                 .state::<dropped_files::DroppedFiles>()
                 .note(window.label(), event);
-            if let tauri::WindowEvent::Focused(true) = event
-                && let Some(webview) = window.app_handle().get_webview_window(window.label())
-            {
-                webview_chrome::harden_webview(&webview);
+            if let tauri::WindowEvent::Focused(true) = event {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    webview_chrome::harden_webview(&webview);
+                }
+                let app = window.app_handle().clone();
+                let state = window.state::<AppState>();
+                sync::schedule_background_sync(app, &state);
             }
             // macOS convention: the red close button hides the window; the app
             // (and its SSH sessions) keeps running until Quit (⌘Q / menu).
@@ -1851,6 +1846,8 @@ pub fn run() {
             sync::sync_pick_folder,
             sync::sync_join_http,
             sync::sync_now,
+            sync::sync_set_device_sync,
+            sync::copy_identity_secret,
             updater::update_check,
             updater::update_install,
             output_pump::terminal_ack,
