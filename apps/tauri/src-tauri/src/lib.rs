@@ -1800,6 +1800,7 @@ pub fn run() {
             assist::update_api_key,
             assist::delete_api_key,
             assist::assist_propose,
+            assist::assist_ask,
             assist::assist_explain,
             preview_ssh_config,
             import_ssh_config,

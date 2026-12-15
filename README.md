@@ -51,8 +51,20 @@ See [`docs/milestones/M6.md`](docs/milestones/M6.md) and [`docs/UPDATES.md`](doc
 | Sync server sees ciphertext only | Active PTY session contents |
 | Passwords and private keys sync as ciphertext | Anything you type into a live shell |
 | The server never sees the vault key | A leaked updater **private** signing key |
+| Assist keys sync as ciphertext | A prompt you choose to send to your model provider |
 
 Fuller notes: [`SECURITY.md`](SECURITY.md).
+
+## Assist
+
+In a terminal, `# find the 10 biggest files` (or ⌘I / Ctrl+I) asks your own
+model for one command. You Insert it or Run it; Assist never runs it alone.
+A failed command can suggest a fix, and a selected command can be explained.
+
+The provider is Azure OpenAI (resource endpoint, deployment name, and key) or
+any OpenAI-compatible API. The key lives in the vault and, by default, syncs
+to your other devices as ciphertext. Nothing is sent until a provider is
+saved. Guide: [`docs/ASSIST.md`](docs/ASSIST.md).
 
 ## Docs
 
@@ -63,6 +75,7 @@ Fuller notes: [`SECURITY.md`](SECURITY.md).
 | [`HANDOFF.md`](HANDOFF.md) | Agent brief: landmines, verify, release |
 | [`PROJECT.md`](PROJECT.md) | Architecture + hard rules |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute (catalogs first) |
+| [`docs/ASSIST.md`](docs/ASSIST.md) | Assist: setup, asking, and what is sent |
 | [`docs/SHELLS.md`](docs/SHELLS.md) | Which shells get command blocks |
 
 ## License

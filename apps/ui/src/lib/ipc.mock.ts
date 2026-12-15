@@ -6,6 +6,8 @@
 import { ShellMarkScanner, TEST_MARK_KEY, pumpOutput } from "./shellMarks";
 import type { AgentSpecDto } from "./generated/AgentSpecDto";
 import type { ApiKeySummaryDto } from "./generated/ApiKeySummaryDto";
+import type { AssistAskResultDto } from "./generated/AssistAskResultDto";
+import type { AssistDeltaDto } from "./generated/AssistDeltaDto";
 import type { AssistExplainResultDto } from "./generated/AssistExplainResultDto";
 import type { AssistProposeResultDto } from "./generated/AssistProposeResultDto";
 import type { FileEntryDto } from "./generated/FileEntryDto";
@@ -112,8 +114,13 @@ export interface AssistContextPayload {
   cwd?: string;
   hostLabel: string;
   isLocal: boolean;
+  shell?: string;
+  os?: string;
   transcriptTail: string;
+  includeOutput?: boolean;
+  lastCommand?: string;
   lastExitCode?: number;
+  selection?: string;
 }
 
 export interface TestProviderRequest {
@@ -1116,6 +1123,36 @@ export function assistExplain(
   return Promise.resolve({
     text: `Mock explain for: ${prompt.slice(0, 80)}`,
   });
+}
+
+const assistDeltaHandlers = new Set<(delta: AssistDeltaDto) => void>();
+
+export function onAssistDelta(
+  handler: (delta: AssistDeltaDto) => void,
+): Promise<UnlistenFn> {
+  assistDeltaHandlers.add(handler);
+  return Promise.resolve(() => assistDeltaHandlers.delete(handler));
+}
+
+export function assistAsk(args: {
+  requestId: string;
+  apiKeyId: string;
+  mode: "command" | "explain" | "fix";
+  prompt: string;
+  context: AssistContextPayload;
+}): Promise<AssistAskResultDto> {
+  const text =
+    args.mode === "explain"
+      ? `Mock explain for: ${args.prompt.slice(0, 80)}`
+      : `echo ${JSON.stringify(args.prompt.slice(0, 40))}`;
+  for (const handler of assistDeltaHandlers) {
+    handler({ requestId: args.requestId, text });
+  }
+  if (args.mode === "explain") {
+    return Promise.resolve({ text, command: null, warning: null });
+  }
+  const warning = /\brm\b/.test(args.prompt) ? "This deletes files. Run only if that is what you want." : null;
+  return Promise.resolve({ text, command: text, warning });
 }
 
 // --- Mux / tools ---
