@@ -5,8 +5,8 @@
 //! on a Tailscale host). [`HttpBackend`] talks to the same row protocol over
 //! HTTP so an always-on Linux box can host sync for Mac and Windows clients.
 //!
-//! Password and SSH-key identities default to `local_only`; an opt-in
-//! `sync_secret` flag lets them sync under the same item encryption. The shared
+//! Passwords, private keys, and assist API keys sync under the same item
+//! encryption as hosts. A device can decline to take part. The shared
 //! vault header (salt + password-wrapped vault key) is published so another
 //! device can unlock with the same master password. Coordinated re-key
 //! publishes a `rekey_from` attestation so peers adopt a new password wrap
@@ -17,6 +17,7 @@ mod encode;
 mod engine;
 mod file;
 mod http;
+mod merge;
 mod types;
 
 pub use conflict::wins_over;
@@ -34,7 +35,11 @@ use crate::Result;
 #[async_trait]
 pub trait SyncBackend: Send + Sync {
     async fn pull(&self, since: &SyncCursor) -> Result<(Vec<SyncItem>, SyncCursor)>;
-    async fn push(&self, items: &[SyncItem]) -> Result<SyncCursor>;
+    /// `observed` is the revision this push was read from.
+    /// `None` is an old client: a newer stored item is left in place, and the
+    /// push still succeeds. `Some` rejects the whole push when that revision
+    /// has moved or any item is older than the stored one.
+    async fn push(&self, observed: Option<&SyncCursor>, items: &[SyncItem]) -> Result<SyncCursor>;
     async fn get_header(&self) -> Result<Option<SyncedVaultHeader>>;
     async fn put_header(&self, header: &SyncedVaultHeader) -> Result<()>;
 }
@@ -49,7 +54,11 @@ impl SyncBackend for LocalOnly {
         Ok((Vec::new(), since.clone()))
     }
 
-    async fn push(&self, _items: &[SyncItem]) -> Result<SyncCursor> {
+    async fn push(
+        &self,
+        _observed: Option<&SyncCursor>,
+        _items: &[SyncItem],
+    ) -> Result<SyncCursor> {
         Ok(SyncCursor::default())
     }
 
