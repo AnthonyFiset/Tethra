@@ -23,7 +23,9 @@ jobs:
           set -euo pipefail
           sha="${{ github.sha }}"
           echo "Waiting for workflow CI to succeed on ${sha}"
-          for _ in $(seq 1 90); do
+          # 225 × 20 s = 75 min. lint-test has been taking 33–39 min; the old
+          # 90 × 20 s (30 min) let v0.6.0 time out while CI was still running.
+          for _ in $(seq 1 225); do
             mapfile -t row < <(gh api \
               "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=5" \
               --jq '.workflow_runs[0] | [.status // "", .conclusion // "", .html_url // ""] | .[]')

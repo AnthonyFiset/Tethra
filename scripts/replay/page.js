@@ -14,9 +14,26 @@
 const input = JSON.parse(arg);
 const scenario = input.scenario;
 // `still` has to outlast the calm after which the terminal fills rows it does
-// not have (missingRows.ts, 300 ms). A shorter rest snaps the picture from
-// before that fill.
-const limits = { ready: 20000, parse: 4000, box: 1500, quiet: 3000, still: 420, flood: 60000, ...(input.options || {}) };
+// not have (missingRows.ts, CALM_MS 300). A look taken while tmux may still be
+// handing a pager's screen back waits longer (`snapStill`). That hand-back asks
+// whose screen it is (LOOK_MS 100), may wait out the gap between questions
+// (PAUSE_MS 1000), and the block chrome waits a second before it treats a
+// full-screen program as gone (TAKES_MS). 420 ms, and even 1.5 s, ends inside
+// that gap: on the CI Mac, pager-tmux-bash in WebKit and pager-tmux-zsh in
+// Chrome were both judged while "sheet 1" was still on screen. The checks are
+// the same. The look is taken after the rows have been put back.
+const limits = {
+  ready: 20000,
+  parse: 4000,
+  box: 1500,
+  quiet: 3000,
+  still: 420,
+  // CALM + LOOK + PAUSE + TAKES, and a margin for a busy runner.
+  snapStill: 4000,
+  snapQuiet: 15000,
+  flood: 60000,
+  ...(input.options || {}),
+};
 
 const report = {
   name: scenario.name,
@@ -467,7 +484,7 @@ try {
    * is too busy to give the page one. Reports whether the page came to rest
    * within the limit; breaks the replay off when the page was not painted in
    * all that time, because it shows an old picture from here on. */
-  async function quiet(still) {
+  async function quiet(still, budget = limits.quiet) {
     const start = performance.now();
     let last = look();
     let since = performance.now();
@@ -493,10 +510,10 @@ try {
         const state = hooks.state(sessionId);
         const pending = state && state.model && typeof state.model.pending === "number" ? state.model.pending : 0;
         if (pending === 0 && now - since >= still && frames >= 2) return true;
-        if (now - start > limits.quiet) {
+        if (now - start > budget) {
           if (painted >= 2) return false;
           report.starved = true;
-          throw new Error(`the page was not being painted: ${painted} frames in ${limits.quiet} ms`);
+          throw new Error(`the page was not being painted: ${painted} frames in ${budget} ms`);
         }
       }
     } finally {
@@ -665,11 +682,24 @@ try {
     }
 
     if (step.snap) {
-      const settled = await quiet(limits.still);
+      // A pager's look asks again for the rows tmux kept: the ask made when
+      // the bytes were parsed can return before the calm timer has armed the
+      // fill. If that second ask changes the rows, the look waits out the
+      // fill instead of photographing the page that was there.
+      const kept = Boolean(step.kept);
+      let settled = await quiet(kept ? limits.snapStill : limits.still, kept ? limits.snapQuiet : limits.quiet);
+      if (kept) {
+        const before = look();
+        await hooks.rowsSettled(sessionId);
+        if (look() !== before) {
+          settled = (await quiet(limits.snapStill, limits.snapQuiet)) && settled;
+        }
+      }
       report.snaps.push({ ...snapshot(step.snap, index, "snap"), all: hooks.rows(sessionId), settled });
     } else if (index > 0 && index % 5 === 0) {
-      // A look in the middle of things, after the same rest as a named one.
-      // A shorter rest snaps before the overlay has covered the prompt.
+      // A look in the middle of things. It is not a named look, so it does not
+      // wait out a pager handing its screen back. A shorter rest than this
+      // snapped the previous screen.
       const settled = await quiet(limits.still);
       report.snaps.push({ ...snapshot(`step ${index}`, index, "mid"), settled });
     }
