@@ -199,7 +199,7 @@ pub async fn create_api_key(
             base_url: key.base_url,
             model: key.model,
             api_key: key.api_key.map(SecretString::new),
-            sync_secret: key.sync_secret.unwrap_or(false),
+            sync_secret: key.sync_secret.unwrap_or(true),
         })
         .await
         .map_err(redacted_error)?;
@@ -225,7 +225,7 @@ pub async fn update_api_key(
                 base_url: key.base_url,
                 model: key.model,
                 api_key: key.api_key.filter(|s| !s.is_empty()).map(SecretString::new),
-                sync_secret: key.sync_secret.unwrap_or(false),
+                sync_secret: key.sync_secret.unwrap_or(true),
             },
         )
         .await

@@ -89,13 +89,12 @@ pub struct PasswordIdentityRecord {
     pub id: Uuid,
     pub label: String,
     pub password: String,
-    /// When true, the encrypted identity syncs like a host. Default off.
+    /// When true, the encrypted identity syncs like a host. New rows are on.
     #[serde(default)]
     pub sync_secret: bool,
 }
 
-/// SSH private-key identity. Defaults to device-local; opt-in `sync_secret`
-/// rides vault sync as ciphertext (same pattern as passwords).
+/// SSH private-key identity. Syncs as ciphertext, the same way a password does.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SshKeyIdentityRecord {
     pub id: Uuid,
