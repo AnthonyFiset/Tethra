@@ -162,8 +162,9 @@ The Container App is configured with these environment variables (see
   value in Key Vault (`tethra-kv`) and reference it from the Container App.
   The server will not start if the variable is set and Redis cannot be reached.
 - `TETHRA_SYNC_DATABASE_URL` (optional): Postgres for the device verifier.
-  Use `sslmode=verify-full` so the certificate is checked (`sslmode=require`
-  encrypts but does not check it). Leave it unset to keep `device-auth.json`.
+  A missing `sslmode` becomes `require` (the connection is encrypted and the
+  certificate is not checked). Set `verify-ca` or `verify-full` on the URL
+  when the certificate should be checked. Leave it unset to keep `device-auth.json`.
   An existing file is copied in once if the table is empty. The server will
   not start if the variable is set and Postgres cannot be reached. Store the
   URL in Key Vault, same as Redis.
