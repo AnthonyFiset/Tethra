@@ -1,7 +1,9 @@
 # Cross-device agent alerts
 
-_Design only. No protocol is implemented until this document is approved.
-Status: waiting on Anthony. Does not change Azure, the vault format, or detection._
+_Approved by Anthony, all six decisions, as written. The sync server
+routes are implemented. The desktop client is a separate change. The
+connection string the server reads is `TETHRA_SYNC_WEBPUBSUB_CONNECTION`.
+Does not change Azure, the vault format, or detection._
 
 When a coding agent on one of Anthony's machines is waiting for input or
 finishes, his other devices should get a notification. The example from
@@ -221,7 +223,7 @@ send events if a handler is configured. Do not point one at the sync server.
 shared socket with vault-changed). Authenticated, device registered, not
 revoked.
 
-The sync server mints the token from `WEBPUBSUB_CONNECTION_STRING`. That
+The sync server mints the token from `TETHRA_SYNC_WEBPUBSUB_CONNECTION`. That
 variable is the one [`AZURE.md`](AZURE.md) already lists for Key Vault. The
 value stays in the Container App setting. It is not in the repo, not in
 `config.toml`, not logged, not returned.
@@ -259,7 +261,8 @@ When the connection string is unset, the same endpoint returns:
 {
   "transport": "sse",
   "stream": "/v1/alerts/stream",
-  "expires_in": 900
+  "expires_in": 900,
+  "group": "v-<vault_id>"
 }
 ```
 
@@ -276,14 +279,36 @@ missing or the hub is unreachable.
 `POST /v1/alerts`, authenticated, device registered.
 
 ```json
-{ "nonce": "<base64, 24 bytes>", "ciphertext": "<base64>" }
+{
+  "device_id": "<uuid>",
+  "nonce": "<base64, 24 bytes>",
+  "ciphertext": "<base64>"
+}
 ```
 
+`device_id` is how the server applies the per-device rate limit and the
+revocation check. It is not a secret (the server already stores it). Web
+PubSub and the SSE stream carry the same id beside the blob, because the
+receiver binds it into the associated data and cannot learn it from the
+ciphertext first:
+
+```json
+{ "device_id": "<uuid>", "nonce": "<base64>", "ciphertext": "<base64>" }
+```
+
+That id is the random device id, not a host name. `host_label` and `state`
+stay inside the ciphertext.
+
 The handler checks the bearer, the device, the rate limit, and the size. The
-decoded body must be at most 1024 bytes. It does not parse JSON inside the
-ciphertext, does not look for `host_label` or `state`, does not write the data
-directory, and does not log the body. Then it hands the same JSON object to
-the fan-out.
+decoded nonce plus ciphertext must be at most 1024 bytes, and the nonce must
+be 24 bytes. It does not parse JSON inside the ciphertext, does not look for
+`host_label` or `state`, does not write the data directory, and does not log
+the body. A 33rd active device is refused with 409. A body that names
+`host_label` is refused.
+
+`GET /v1/alerts/stream` takes the same bearer and the device id in the
+`X-Tethra-Device` header. When a connection string is set, that route answers
+409: a stream on one replica would miss a publish that went to Web PubSub.
 
 On the hosted path the fan-out is a service-side send to group `v-{vault_id}`
 using the connection string. On the self-host path it is the SSE broadcast
@@ -333,7 +358,7 @@ prefix written down so the move is a later one-line swap.
 
 ## Self-host fallback
 
-Self-hosters do not need Azure. With `WEBPUBSUB_CONNECTION_STRING` unset, which
+Self-hosters do not need Azure. With `TETHRA_SYNC_WEBPUBSUB_CONNECTION` unset, which
 is the default in `config.toml` and in every fork:
 
 - `POST /v1/alerts/token` returns `transport: "sse"`.

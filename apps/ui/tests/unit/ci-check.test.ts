@@ -675,6 +675,18 @@ describe(".github/workflows/release.yml", () => {
 });
 
 describe(".github/workflows/ci.yml", { skip: noBash }, () => {
+  test("a new push to a pull request cancels the older run, and a push to main or a tag does not", () => {
+    const text = readFileSync(WORKFLOW, "utf8");
+    const head = text.slice(0, text.indexOf("\njobs:"));
+    assert.match(head, /^concurrency:/m);
+    assert.match(head, /github\.workflow/);
+    assert.match(head, /pull_request\.number/);
+    assert.match(head, /github\.ref/);
+    assert.match(head, /github\.sha/);
+    assert.match(head, /cancel-in-progress:\s+\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/);
+    assert.doesNotMatch(readFileSync(".github/workflows/release.yml", "utf8"), /^concurrency:/m);
+  });
+
   test("the lint-test job runs every step of the gate, in order, and no check of its own", async (t) => {
     const steps = await listedSteps(sandbox(t));
     assert.deepEqual(workflowProblems(readFileSync(WORKFLOW, "utf8"), steps), []);

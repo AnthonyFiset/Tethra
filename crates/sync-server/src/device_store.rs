@@ -12,6 +12,8 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
+use uuid::Uuid;
+
 use crate::device_auth::{self, DeviceAuthRecord};
 
 #[async_trait]
@@ -56,12 +58,13 @@ impl PostgresDeviceAuthStore {
         let created = i64::try_from(record.created_at_unix)
             .map_err(|_| "device-auth created_at_unix does not fit".to_string())?;
         sqlx::query(
-            "INSERT INTO device_auth (singleton, verifier, created_at_unix)
-             VALUES (1, $1, $2)
+            "INSERT INTO device_auth (singleton, verifier, created_at_unix, vault_id)
+             VALUES (1, $1, $2, $3)
              ON CONFLICT (singleton) DO NOTHING",
         )
         .bind(&record.verifier)
         .bind(created)
+        .bind(record.vault_id.map(|id| id.to_string()))
         .execute(&self.pool)
         .await
         .map_err(pg_err)?;
@@ -72,29 +75,35 @@ impl PostgresDeviceAuthStore {
 #[async_trait]
 impl DeviceAuthStore for PostgresDeviceAuthStore {
     async fn load(&self) -> Result<Option<DeviceAuthRecord>, String> {
-        let row: Option<(String, i64)> =
-            sqlx::query_as("SELECT verifier, created_at_unix FROM device_auth WHERE singleton = 1")
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(pg_err)?;
-        Ok(row.map(|(verifier, created_at_unix)| DeviceAuthRecord {
-            verifier,
-            created_at_unix: u64::try_from(created_at_unix).unwrap_or(0),
-        }))
+        let row: Option<(String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT verifier, created_at_unix, vault_id FROM device_auth WHERE singleton = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_err)?;
+        Ok(
+            row.map(|(verifier, created_at_unix, vault_id)| DeviceAuthRecord {
+                verifier,
+                created_at_unix: u64::try_from(created_at_unix).unwrap_or(0),
+                vault_id: vault_id.and_then(|value| Uuid::parse_str(&value).ok()),
+            }),
+        )
     }
 
     async fn save(&self, record: &DeviceAuthRecord) -> Result<(), String> {
         let created = i64::try_from(record.created_at_unix)
             .map_err(|_| "device-auth created_at_unix does not fit".to_string())?;
         sqlx::query(
-            "INSERT INTO device_auth (singleton, verifier, created_at_unix)
-             VALUES (1, $1, $2)
+            "INSERT INTO device_auth (singleton, verifier, created_at_unix, vault_id)
+             VALUES (1, $1, $2, $3)
              ON CONFLICT (singleton) DO UPDATE
              SET verifier = EXCLUDED.verifier,
-                 created_at_unix = EXCLUDED.created_at_unix",
+                 created_at_unix = EXCLUDED.created_at_unix,
+                 vault_id = EXCLUDED.vault_id",
         )
         .bind(&record.verifier)
         .bind(created)
+        .bind(record.vault_id.map(|id| id.to_string()))
         .execute(&self.pool)
         .await
         .map_err(pg_err)?;
@@ -225,6 +234,7 @@ mod tests {
             .save(&DeviceAuthRecord {
                 verifier: "v".into(),
                 created_at_unix: 3,
+                vault_id: None,
             })
             .await
             .unwrap();
@@ -279,6 +289,7 @@ mod tests {
             .save(&DeviceAuthRecord {
                 verifier: "first".into(),
                 created_at_unix: 11,
+                vault_id: None,
             })
             .await
             .unwrap();
@@ -286,12 +297,14 @@ mod tests {
             .save(&DeviceAuthRecord {
                 verifier: "second".into(),
                 created_at_unix: 12,
+                vault_id: None,
             })
             .await
             .unwrap();
         let loaded = store.load().await.unwrap().unwrap();
         assert_eq!(loaded.verifier, "second");
         assert_eq!(loaded.created_at_unix, 12);
+        assert!(loaded.vault_id.is_none());
         let again = open(Some(&url), dir.path()).await.unwrap();
         assert_eq!(again.load().await.unwrap().unwrap().verifier, "second");
         // The file was never the source, so it stays absent.
@@ -311,6 +324,7 @@ mod tests {
             &DeviceAuthRecord {
                 verifier: "from-file".into(),
                 created_at_unix: 9,
+                vault_id: Some(Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap()),
             },
         )
         .unwrap();
@@ -318,12 +332,17 @@ mod tests {
         let loaded = store.load().await.unwrap().unwrap();
         assert_eq!(loaded.verifier, "from-file");
         assert_eq!(loaded.created_at_unix, 9);
+        assert_eq!(
+            loaded.vault_id,
+            Some(Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap())
+        );
 
         device_auth::save_record(
             dir.path(),
             &DeviceAuthRecord {
                 verifier: "rewritten-file".into(),
                 created_at_unix: 10,
+                vault_id: None,
             },
         )
         .unwrap();

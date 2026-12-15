@@ -141,6 +141,7 @@ const KEYS = {
   notifyWaiting: "tethra.notify.waiting",
   notifyDone: "tethra.notify.done",
   notifyFailed: "tethra.notify.failed",
+  notifyOthers: "tethra.notify.others",
   idleLockSecs: "tethra.vault.idleLockSecs",
   material: "tethra.chrome.material",
   chromeOpacity: "tethra.chrome.opacity",
@@ -212,6 +213,8 @@ export const DEFAULTS = {
   notifyWaiting: true,
   notifyDone: false,
   notifyFailed: true,
+  /** Tell this vault's other devices. Local notifications stay on their own toggles. */
+  notifyOthers: true,
   /** 15 minutes — matches core DEFAULT_IDLE_LOCK. */
   idleLockSecs: 15 * 60,
   material: "opaque" as MaterialPref,
@@ -430,6 +433,7 @@ export const PREFS = {
   notifyWaiting: flag(KEYS.notifyWaiting, DEFAULTS.notifyWaiting, false),
   notifyDone: flag(KEYS.notifyDone, DEFAULTS.notifyDone),
   notifyFailed: flag(KEYS.notifyFailed, DEFAULTS.notifyFailed, false),
+  notifyOthers: flag(KEYS.notifyOthers, DEFAULTS.notifyOthers, false),
   idleLockSecs: numberChoice(
     KEYS.idleLockSecs,
     IDLE_LOCK_OPTIONS.map((option) => option.secs),
@@ -1027,6 +1031,14 @@ export function setNotifyDone(on: boolean): void {
 
 export function getNotifyFailed(): boolean {
   return getPref("notifyFailed");
+}
+
+export function getNotifyOthers(): boolean {
+  return getPref("notifyOthers");
+}
+
+export function setNotifyOthers(on: boolean): void {
+  setPref("notifyOthers", on);
 }
 
 export function setNotifyFailed(on: boolean): void {

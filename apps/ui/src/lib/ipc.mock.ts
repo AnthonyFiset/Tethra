@@ -1213,6 +1213,23 @@ export async function sendAgentNotification(options: {
   sentNotifications.push({ title: options.title, body: options.body });
 }
 
+/** Mock only: cross-device publishes, newest last. */
+export const publishedAlerts: { runningSessionId: string; stateName: string }[] = [];
+
+export async function publishAgentAlert(options: {
+  runningSessionId: string;
+  stateName: string;
+}): Promise<void> {
+  publishedAlerts.push(options);
+}
+
+export async function setAlertPrefs(_prefs: {
+  others: boolean;
+  waiting: boolean;
+  done: boolean;
+  failed: boolean;
+}): Promise<void> {}
+
 export async function onAgentNotificationAction(
   handler: (runningSessionId: string) => void,
 ): Promise<() => void> {
@@ -1459,6 +1476,12 @@ export function onTerminalEvent(
   return Promise.resolve(() => {
     terminalListeners.delete(handler);
   });
+}
+
+export function onPlainShell(
+  _handler: (sessionId: string, shell: string) => void,
+): Promise<UnlistenFn> {
+  return Promise.resolve(() => undefined);
 }
 
 // As in ipc.ts: while an insert is in flight, input that is not forced is

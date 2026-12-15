@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use platform::ShellSpec;
-use ssh_client_core::terminal::{HookShell, LocalShellPlan, local_shell_plan};
+use ssh_client_core::terminal::{HookShell, LocalShellPlan, hook_for_program, local_shell_plan};
 use uuid::Uuid;
 
 use crate::session_cmds::secret_variable;
@@ -25,10 +25,10 @@ pub fn start_directory(dir: &str) -> Option<PathBuf> {
 
 /// Wrap a local [`ShellSpec`] so that the shell loads the app's hook.
 ///
-/// A shell without a hook (`sh`, `fish`) is started as asked, and so is any
-/// shell whose start-up files cannot be written: it then reports no commands,
-/// and nothing else is missing. `prompt_row` asks the hook for an empty row
-/// between a command and the next prompt.
+/// A shell without a hook (`cmd`, `fish`, `sh`) is started as asked, and so is
+/// any shell whose start-up files cannot be written: it then reports no
+/// commands, and nothing else is missing. `prompt_row` asks the hook for an
+/// empty row between a command and the next prompt.
 pub fn wrap_local_shell(spec: ShellSpec, prompt_row: bool) -> ShellSpec {
     let home = platform_desktop::home_dir().ok();
     wrap(spec, prompt_row, home.as_deref(), &|name| {
@@ -63,14 +63,7 @@ fn wrap(
 
 /// The shell `program` is, if there is a hook for it.
 fn hook_shell(program: &Path) -> Option<HookShell> {
-    let name = program.file_name()?.to_str()?.to_ascii_lowercase();
-    if name.contains("zsh") {
-        Some(HookShell::Zsh)
-    } else if name.contains("bash") {
-        Some(HookShell::Bash)
-    } else {
-        None
-    }
+    hook_for_program(&program.to_string_lossy())
 }
 
 /// Make the plan for `shell` and write its files.

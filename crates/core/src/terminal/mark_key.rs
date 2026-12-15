@@ -248,13 +248,9 @@ impl SessionSecret {
     /// again. It would stay there otherwise, and every program of the tab
     /// could read it and sign marks of its own.
     pub fn variable_for(files: &[(&str, &str)]) -> Option<(String, String)> {
-        let takes_it_out = |line: &str| {
-            let mut words = line.split_whitespace();
-            words.next() == Some("unset") && words.any(|word| word == MARK_KEY_VARIABLE)
-        };
         files
             .iter()
-            .any(|(_, content)| content.lines().any(takes_it_out))
+            .any(|(_, content)| content.lines().any(line_takes_key_out))
             .then(Self::generate_or_warn)?
             .map(|secret| (MARK_KEY_VARIABLE.to_owned(), secret.expose().to_string()))
     }
@@ -278,6 +274,21 @@ impl std::fmt::Debug for SessionSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SessionSecret([REDACTED])")
     }
+}
+
+/// Whether `line` takes [`MARK_KEY_VARIABLE`] out of the environment. A
+/// comment does not. PowerShell removes an environment variable with
+/// `Remove-Item Env:NAME`; the other shells use `unset`.
+fn line_takes_key_out(line: &str) -> bool {
+    let line = line.trim_start();
+    if line.starts_with('#') {
+        return false;
+    }
+    let mut words = line.split_whitespace();
+    if words.next() == Some("unset") && words.any(|word| word == MARK_KEY_VARIABLE) {
+        return true;
+    }
+    line.contains("Remove-Item") && line.contains(&format!("Env:{MARK_KEY_VARIABLE}"))
 }
 
 /// `command` with the digits of `secret` in every place that is left for
@@ -566,7 +577,7 @@ mod tests {
             ssh_persistent_wrapper_command,
         };
 
-        for shell in [HookShell::Zsh, HookShell::Bash] {
+        for shell in [HookShell::Zsh, HookShell::Bash, HookShell::PowerShell] {
             let plan = local_shell_plan(shell, "/dir", None, true);
             let mentions = |(_, text): &(_, &str)| text.contains(MARK_KEY_VARIABLE);
             assert_eq!(

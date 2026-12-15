@@ -36,7 +36,9 @@ case $__tethra_remove$__tethra_hookfile in 1*/tethra-si.*/tethra.bash)
   { __tethra_texts=("$(<"$__tethra_dir/.zshenv")" "$(<"$__tethra_dir/tethra.zsh")"
     "$(<"$__tethra_dir/bashrc")" "$(<"$__tethra_hookfile")"); } 2>/dev/null
   __tethra_hooktext=${__tethra_texts[3]}
-  command rm -f -- "$__tethra_dir"/{.zshenv,tethra.zsh,bashrc,tethra.bash} 2>/dev/null
+  # The PowerShell files are written beside these, and the directory goes
+  # only when it is empty.
+  command rm -f -- "$__tethra_dir"/{.zshenv,tethra.zsh,bashrc,tethra.bash,tethra.ps1,bootstrap.ps1} 2>/dev/null
   command rmdir -- "$__tethra_dir" 2>/dev/null
   __tethra_dir= ;;
 esac

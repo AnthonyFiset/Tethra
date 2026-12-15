@@ -40,7 +40,9 @@ if [[ -o interactive && -n $__tethra_hookfile ]]; then
     __tethra_texts=("$(<$__tethra_dir/.zshenv)" "$(<$__tethra_hookfile)"
       "$(<$__tethra_dir/bashrc)" "$(<$__tethra_dir/tethra.bash)") 2>/dev/null
     __tethra_hooktext=$__tethra_texts[2]
-    command rm -f -- "$__tethra_dir"/{.zshenv,tethra.zsh,bashrc,tethra.bash} 2>/dev/null
+    # The PowerShell files are written beside these, and the directory goes
+    # only when it is empty.
+    command rm -f -- "$__tethra_dir"/{.zshenv,tethra.zsh,bashrc,tethra.bash,tethra.ps1,bootstrap.ps1} 2>/dev/null
     command rmdir -- "$__tethra_dir" 2>/dev/null
     __tethra_dir=
   fi
