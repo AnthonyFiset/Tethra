@@ -308,20 +308,33 @@ test("a terminal that is reset has the colours of its theme again", async (t) =>
 });
 
 test("more questions than any program has get no answer", async (t) => {
-  const { sent, print, mark, wait } = bench(t);
+  const { sent, print, mark, terminal } = bench(t);
+  // A fixed 90ms returns while a long query is still being parsed, and the
+  // next question is then counted with that burst and dropped with it.
+  const write = terminal.write.bind(terminal);
+  let idle = Promise.resolve();
+  terminal.write = ((data: string | Uint8Array, callback?: () => void) => {
+    idle = new Promise<void>((done) => {
+      write(data, () => {
+        callback?.();
+        // The reply gate holds one burst for 40ms after the first answer.
+        setTimeout(done, 80);
+      });
+    });
+  }) as typeof terminal.write;
   mark("outputStart");
   // All 256 colours at once is what some ask for.
   print(`${ESC}]4;${Array.from({ length: 256 }, (_, index) => `${index};?`).join(";")}\u0007`);
-  await wait();
+  await idle;
   assert.equal(sent.join("").split("rgb:").length - 1, 256);
   sent.length = 0;
   print(`${ESC}]4${";1;?".repeat(200_000)}\u0007`);
-  await wait();
+  await idle;
   assert.deepEqual(sent, []);
   print(ASK.background.repeat(20_000));
-  await wait();
+  await idle;
   assert.deepEqual(sent, []);
   print(ASK.background);
-  await wait();
+  await idle;
   assert.deepEqual(sent, [theme().background]);
 });

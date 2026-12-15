@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Docs
+
+- The handoff, the roadmap and the terminal status now say v0.6.0 shipped on 2026-12-13. Windows-native chrome, command history search, ProxyJump, FleetExec, snippets and cross-device scrollback are v0.7.0. The owner confirmed Shift+Cmd+N, Cmd+R, Shift+Cmd+O, Option as Meta, a tab closing when the shell exits, the lock dropping connections, a write-only clipboard, and the folder-download limits.
+
 ### Added
 
 - **A test of the real window on Linux.** WebdriverIO and tauri-driver create a vault, lock and unlock it, add a host, open a local tab and an SSH tab, run a command, copy its output, put the command back with Re-run, and lock again. CI runs it on Ubuntu.
