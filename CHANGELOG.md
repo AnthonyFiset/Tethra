@@ -6,8 +6,13 @@
 
 - The handoff, the roadmap and the terminal status now say v0.6.0 shipped on 2026-12-13. Windows-native chrome, command history search, ProxyJump, FleetExec, snippets and cross-device scrollback are v0.7.0. The owner confirmed Shift+Cmd+N, Cmd+R, Shift+Cmd+O, Option as Meta, a tab closing when the shell exits, the lock dropping connections, a write-only clipboard, and the folder-download limits.
 
+### Added
+
+- **A test of the real window on Linux.** WebdriverIO and tauri-driver create a vault, lock and unlock it, add a host, open a local tab and an SSH tab, run a command, copy its output, put the command back with Re-run, and lock again. CI runs it on Ubuntu.
+
 ### Fixed
 
+- A local program's output is not followed by a blank line. The terminal writer enters a line when it is let go, and doing that as the program exited could land the line in the output.
 - **A release waits for CI.** The tag workflow gave up after 30 minutes. The full check now takes 33 to 39 minutes, so v0.6.0 timed out while CI was still running. A tag waits 75 minutes.
 - **The pager replays.** A look in `pager-tmux-bash` (WebKit) and `pager-tmux-zsh` (Chrome) was taken while the pager's page was still on screen. A look taken while tmux may still be handing that screen back now waits until those rows have been put back and have stopped changing. What the look has to show is unchanged.
 - **A very long pasted line in the shell tests.** The test still requires the shell to say the line was only mentioned. It reads the terminal while the paste is written, and waits up to 90 seconds from the first byte, because a 17,000 character paste was still being drawn when 30 seconds had gone.
@@ -18,6 +23,7 @@
 
 ### Updates
 
+- **Updater endpoint:** a release build can try an update service before GitHub Releases. `release.yml` passes the repository variable `TETHRA_UPDATES_ENDPOINT` into the compile. It is empty by default. With it unset, the app lists only GitHub's `latest.json`, the same list v0.6.0 uses. An https value is tried first and GitHub stays second. Minisign checking is unchanged.
 - **Update service:** `tethra-update-service` caches the public GitHub Release `latest.json` and serves those bytes unchanged, signatures and download URLs included. `/download/<platform>` redirects to that release's asset. `/healthz` answers while the process is up. It listens on `PORT` (or `WEBSITES_PORT`) for the `tethra-accounts` App Service. Logs are anonymous counts of platform and version. CI builds the container image and does not push it. Installs of v0.6.0 keep polling GitHub Releases directly.
 
 ### Sync

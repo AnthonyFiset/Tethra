@@ -35,7 +35,6 @@ export function SshConfigImportModal({
     encrypted: boolean;
   }>();
   const [rememberPassphrase, setRememberPassphrase] = useState(false);
-  const [keySyncSecret, setKeySyncSecret] = useState(false);
   const passphraseRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -109,12 +108,11 @@ export function SshConfigImportModal({
       if (probe.encrypted) {
         setKeyImport({ host, path, encrypted: true });
         setRememberPassphrase(false);
-        setKeySyncSecret(false);
         if (passphraseRef.current) passphraseRef.current.value = "";
         return;
       }
 
-      await attachImportedKey(vaultHost, path, undefined, false);
+      await attachImportedKey(vaultHost, path);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -126,13 +124,12 @@ export function SshConfigImportModal({
     vaultHost: HostSummaryDto,
     path: string,
     passphrase?: string,
-    syncSecret = false,
   ): Promise<void> {
     const identity = await identityImport({
       path,
       passphrase,
       rememberPassphrase: passphrase ? rememberPassphrase : false,
-      syncSecret,
+      syncSecret: true,
     });
     const updated = await updateHost(vaultHost.id, {
       label: vaultHost.label,
@@ -303,28 +300,12 @@ export function SshConfigImportModal({
               />
               Remember passphrase in vault
             </label>
-            <label className="flex cursor-pointer items-start gap-2.5 text-micro text-fg-muted">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={keySyncSecret}
-                disabled={busy}
-                onChange={(event) => setKeySyncSecret(event.target.checked)}
-              />
-              <span>
-                <span className="block font-medium text-fg">
-                  Sync this key to other devices
-                </span>
-                Off by default. Encrypted key rides vault sync when on.
-              </span>
-            </label>
             <div className="flex justify-end gap-2">
               <Button
                 variant="subtle"
                 disabled={busy}
                 onClick={() => {
                   setKeyImport(undefined);
-                  setKeySyncSecret(false);
                   if (passphraseRef.current) passphraseRef.current.value = "";
                 }}
               >
@@ -353,10 +334,8 @@ export function SshConfigImportModal({
                         vaultHost,
                         keyImport.path,
                         passphrase || undefined,
-                        keySyncSecret,
                       );
                       setKeyImport(undefined);
-                      setKeySyncSecret(false);
                     } catch (reason) {
                       setError(String(reason));
                     } finally {

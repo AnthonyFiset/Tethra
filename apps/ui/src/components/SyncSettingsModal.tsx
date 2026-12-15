@@ -6,6 +6,7 @@ import {
   syncJoinHttp,
   syncNow,
   syncPickFolder,
+  syncSetDeviceSync,
   syncStatus,
   type SyncStatusDto,
 } from "../lib/ipc";
@@ -50,6 +51,18 @@ export function SyncSettingsPanel({
 
   async function refresh(): Promise<void> {
     setStatus(await syncStatus());
+  }
+
+  async function setDeviceSync(enabled: boolean): Promise<void> {
+    setBusy(true);
+    setError(undefined);
+    try {
+      setStatus(await syncSetDeviceSync(enabled));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function chooseFolder(): Promise<void> {
@@ -158,6 +171,24 @@ export function SyncSettingsPanel({
           </Button>
         </div>
       )}
+      <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-line bg-base px-3 py-2.5">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={status?.deviceSync !== false}
+          disabled={busy}
+          onChange={(event) => void setDeviceSync(event.target.checked)}
+        />
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-ui font-medium text-fg">Sync this device</span>
+          <span className="text-micro text-fg-subtle">
+            Hosts, passwords, and keys stay current on your other devices. The
+            server only stores ciphertext. Turn this off to keep this device’s
+            changes here.
+          </span>
+        </span>
+      </label>
+
       {message && (
         <div className="rounded-md border border-accent/40 bg-accent/10 px-3 py-2 text-micro text-accent">
           {message}

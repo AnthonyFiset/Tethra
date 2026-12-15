@@ -96,7 +96,6 @@ export function AssistSettingsPanel({
                 <span className="block truncate text-micro text-fg-subtle">
                   {providerLabel(key, presets)}
                   {key.model ? ` · ${key.model}` : ""}
-                  {key.syncSecret ? " · syncs" : " · local only"}
                 </span>
               </span>
               <Button
@@ -216,7 +215,6 @@ function ApiKeyEditor({
     initial?.model ?? preset.defaultModel ?? "",
   );
   const [apiKey, setApiKey] = useState("");
-  const [syncSecret, setSyncSecret] = useState(initial?.syncSecret ?? false);
   const [models, setModels] = useState<string[]>(
     initial?.model ? [initial.model] : [],
   );
@@ -302,7 +300,7 @@ function ApiKeyEditor({
             ? baseUrl.trim() || undefined
             : undefined,
         model: model.trim() || undefined,
-        syncSecret,
+        syncSecret: true,
       };
       if (apiKey.trim()) mutation.apiKey = apiKey.trim();
       if (!initial && preset.requiresKey && !mutation.apiKey) {
@@ -493,14 +491,6 @@ function ApiKeyEditor({
             placeholder={preset.defaultModel ?? "Run Test to load models"}
           />
         )}
-        <label className="flex items-center gap-2 text-ui text-fg">
-          <input
-            type="checkbox"
-            checked={syncSecret}
-            onChange={(event) => setSyncSecret(event.target.checked)}
-          />
-          Sync this key to other devices
-        </label>
       </form>
     </Dialog>
   );
