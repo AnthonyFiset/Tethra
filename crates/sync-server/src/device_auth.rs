@@ -2,77 +2,31 @@
 //!
 //! The server stores `argon2id(auth_key)` only. Clients prove knowledge of
 //! `auth_key` via `/v1/auth` and receive a short-lived session bearer.
+//! Sessions and the sign-in rate limit live in [`crate::sessions`] and
+//! [`crate::rate_limit`].
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Argon2, Params};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 const VERIFIER_FILE: &str = "device-auth.json";
-const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const AUTH_RATE_LIMIT: usize = 5;
-const AUTH_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceAuthRecord {
     /// PHC-encoded argon2id hash of the 32-byte auth_key.
     pub verifier: String,
     pub created_at_unix: u64,
-}
-
-#[derive(Debug, Default)]
-pub struct SessionStore {
-    /// session_token (raw string) → expiry
-    sessions: Mutex<HashMap<String, Instant>>,
-}
-
-impl SessionStore {
-    pub fn issue(&self) -> (String, u64) {
-        let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
-        let token = B64.encode(bytes);
-        let expires = Instant::now() + SESSION_TTL;
-        self.sessions
-            .lock()
-            .expect("session lock")
-            .insert(token.clone(), expires);
-        (token, SESSION_TTL.as_secs())
-    }
-
-    pub fn valid(&self, token: &str) -> bool {
-        let mut map = self.sessions.lock().expect("session lock");
-        let now = Instant::now();
-        map.retain(|_, exp| *exp > now);
-        map.get(token).is_some_and(|exp| *exp > now)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct AuthRateLimiter {
-    /// IP → recent attempt timestamps
-    hits: Mutex<HashMap<String, Vec<Instant>>>,
-}
-
-impl AuthRateLimiter {
-    pub fn check_and_record(&self, ip: &str) -> bool {
-        let mut map = self.hits.lock().expect("rate lock");
-        let now = Instant::now();
-        let entry = map.entry(ip.to_string()).or_default();
-        entry.retain(|t| now.duration_since(*t) < AUTH_RATE_WINDOW);
-        if entry.len() >= AUTH_RATE_LIMIT {
-            return false;
-        }
-        entry.push(now);
-        true
-    }
+    /// Stable id for this vault's alert group. Absent on records written
+    /// before alerts existed; the alert routes fill it in on first use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_id: Option<Uuid>,
 }
 
 pub fn verifier_path(data_dir: &Path) -> PathBuf {
@@ -101,7 +55,7 @@ pub fn save_record(data_dir: &Path, record: &DeviceAuthRecord) -> Result<(), Str
     write_private(&path, &bytes).map_err(|e| format!("write device-auth: {e}"))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -195,20 +149,11 @@ mod tests {
         let record = DeviceAuthRecord {
             verifier: hash_auth_key(&[7u8; 32]).unwrap(),
             created_at_unix: 1,
+            vault_id: None,
         };
         save_record(dir.path(), &record).unwrap();
         let loaded = load_record(dir.path()).unwrap().unwrap();
         assert_eq!(loaded.verifier, record.verifier);
-    }
-
-    #[test]
-    fn rate_limit_trips() {
-        let limiter = AuthRateLimiter::default();
-        for _ in 0..AUTH_RATE_LIMIT {
-            assert!(limiter.check_and_record("1.2.3.4"));
-        }
-        assert!(!limiter.check_and_record("1.2.3.4"));
-        assert!(limiter.check_and_record("9.9.9.9"));
     }
 }
 
@@ -225,6 +170,7 @@ mod empty_record_tests {
         let record = DeviceAuthRecord {
             verifier: "x".into(),
             created_at_unix: 1,
+            vault_id: None,
         };
         save_record(&dir, &record).unwrap();
         assert_eq!(load_record(&dir).unwrap().unwrap().verifier, "x");

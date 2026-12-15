@@ -17,6 +17,9 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { closeAssist, currentAssist, openAssist, subscribeAssist } from "../assist/ask";
+import { assistRequestFromLine } from "../assist/requestLine";
+import { AssistCard } from "./AssistCard";
 import { detectChromeStyle } from "../lib/chrome";
 import { askHistory, completeLine, editLine, readClipboardText, writeClipboardText } from "../lib/ipc";
 import { adjustFontSize, getPref, usePref } from "../lib/prefs";
@@ -25,6 +28,7 @@ import {
   getBlockChromeSnapshot,
   noteSubmittedCommand,
   readActiveShellInputLine,
+  lastFinishedCommand,
   sessionHasRunningCommand,
   setLineInBox,
   setUncoverLivePrompt,
@@ -126,8 +130,12 @@ interface PromptPanelProps {
   /** State of the link to the host. Not passed: the session is taken to be up. */
   connection?: PanelConnection;
   meta?: string;
+  isLocal?: boolean;
+  hostId?: string;
   /** The box asks the shell nothing before this has come back. */
   onPaste?: (text: string) => void | Promise<void>;
+  onOpenAssistSettings?: () => void;
+  assistReloadToken?: number;
 }
 
 const encoder = new TextEncoder();
@@ -244,8 +252,15 @@ export function PromptPanel({
   hostLabel,
   connection,
   meta,
+  isLocal = false,
+  hostId,
   onPaste,
+  onOpenAssistSettings,
+  assistReloadToken,
 }: PromptPanelProps): React.JSX.Element {
+  const assistAsk = useSyncExternalStore(subscribeAssist, currentAssist);
+  const [failure, setFailure] = useState<{ command: string; exitCode: number } | null>(null);
+  const [fixDismissed, setFixDismissed] = useState("");
   /** The shell's line, for as long as the box is on this session. */
   const lineRef = useRef<SessionLine | null>(null);
   /** A command that was sent and has not reported its start yet, though it is time. */
@@ -359,6 +374,8 @@ export function PromptPanel({
       if (follow(runs)) setRunStarts((count) => count + 1);
       followProgram();
       setRunningCmd(runs);
+      const last = lastFinishedCommand(sessionId);
+      setFailure(last && last.exitCode !== 0 ? last : null);
     });
     return () => {
       unsubscribe();
@@ -1068,6 +1085,22 @@ export function PromptPanel({
       return true;
     }
     const echoed = command !== null && !acceptEditorKey(command);
+    if (action.kind === "submit") {
+      const request = assistRequestFromLine(lineRef.current?.view.text ?? "");
+      if (request) {
+        event.preventDefault();
+        event.stopPropagation();
+        // The characters are already on the shell's line. Clear them instead of running.
+        lineRef.current?.perform({ kind: "send", bytes: "\u0015" });
+        openAssist({
+          sessionId,
+          mode: "command",
+          prompt: request,
+          includeOutput: false,
+        });
+        return true;
+      }
+    }
     if (command ? !echoed && !editCommand(command) : action.kind === "none") return false;
     event.preventDefault();
     event.stopPropagation();
@@ -1243,6 +1276,48 @@ export function PromptPanel({
         } as React.CSSProperties
       }
     >
+      {assistAsk?.sessionId === sessionId && (
+        <AssistCard
+          ask={assistAsk}
+          cwd={cwd}
+          hostLabel={hostLabel || (isLocal ? "Local" : "Host")}
+          isLocal={isLocal}
+          hostId={hostId}
+          reloadToken={assistReloadToken}
+          onOpenSettings={() => onOpenAssistSettings?.()}
+          onClose={() => closeAssist(sessionId)}
+        />
+      )}
+      {failure &&
+        assistAsk?.sessionId !== sessionId &&
+        fixDismissed !== `${failure.exitCode}:${failure.command}` && (
+          <div className="flex items-center gap-2 border-t border-line bg-elevated px-3 py-1.5">
+            <span className="min-w-0 flex-1 truncate text-micro text-fg-muted">
+              Exited {failure.exitCode}
+            </span>
+            <button
+              type="button"
+              className="text-micro text-accent hover:underline"
+              onClick={() =>
+                openAssist({
+                  sessionId,
+                  mode: "fix",
+                  prompt: failure.command,
+                  includeOutput: true,
+                })
+              }
+            >
+              Suggest a fix
+            </button>
+            <button
+              type="button"
+              className="text-micro text-fg-subtle hover:text-fg"
+              onClick={() => setFixDismissed(`${failure.exitCode}:${failure.command}`)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
       <div ref={bodyRef} className="tin-body">
         <SessionContextBar
           cwd={cwd}

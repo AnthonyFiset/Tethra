@@ -2,14 +2,14 @@
 
 _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT.md`](PROJECT.md) if needed._
 
-**As of:** 2026-12-13  
+**As of:** 2026-12-14  
 **Repo:** https://github.com/AnthonyFiset/Tethra (public)  
-**Branch / commit:** `main` (v0.5.1: native Metal terminal + terminal fixes, PR #5)  
-**Latest tag:** `v0.5.1` (2026-12-08)  
-**Latest release:** v0.5.1 (2026-12-08)  
-**In work:** branch `claude/terminal-warp-parity`, the terminal overhaul, with a draft PR. Not merged, not released.  
-**Its state, open faults and unconfirmed defaults:** [`docs/TERMINAL-STATUS.md`](docs/TERMINAL-STATUS.md)  
-**Current task:** [`NEXT.md`](NEXT.md) — look at that branch on a Mac, then merge it  
+**Branch / commit:** `main` (v0.6.0: the terminal overhaul, released 2026-12-13)  
+**Latest tag:** `v0.6.0` (2026-12-13)  
+**Latest release:** v0.6.0 (2026-12-13)  
+**Shipped:** the terminal overhaul that was on `claude/terminal-warp-parity` (PR #7, merge `8784d00`). It is on `main` and in the v0.6.0 installers.  
+**Its state, open faults and the defaults still unconfirmed:** [`docs/TERMINAL-STATUS.md`](docs/TERMINAL-STATUS.md)  
+**Current task:** [`NEXT.md`](NEXT.md)  
 **Status / plan:** [`ROADMAP.md`](ROADMAP.md) — **only** place milestone status lives
 
 > **v0.5.0 hard-won terminal facts** (don't relearn these):
@@ -63,7 +63,7 @@ _Paste this into a new agent session with [`ROADMAP.md`](ROADMAP.md) / [`PROJECT
 >   change, project tmux alternate-screen disable.
 > - **Verified on real macOS hardware** (MacBook Pro): copy/paste, shortcuts, rendering OK.
 
-> **The terminal after v0.5.1 (branch `claude/terminal-warp-parity`): how it works now**
+> **The terminal in v0.6.0 (shipped 2026-12-13): how it works**
 >
 > - **The shell says what runs, nobody reads it off the screen.** The hooks in `crates/core/src/terminal/hooks/`
 >   (zsh, bash) write OSC 133 marks with the command's text, its exit status, the directory and the branch. Each
@@ -212,7 +212,7 @@ Closing a tab, by its ×, ⌘W or the menu (`apps/ui/src/sessions/closeDecision.
 ## Known landmines
 
 1. **Device-report filter and insert gates.** xterm answers DA / OSC 10–11 via `onData`. **Paste and insert are different operations.** Insert buttons arm gates (`armGates()` → `blurAll()` + suppress); **paste must not** — `pasteIntoTerminal` calling `armGates()` was the v0.2.11 bug: it stole focus and dropped the first Enter for both ⌘V and right-click. `looksLikeDeviceReport` must never classify lone C0 (`\r` / `\t` / `\x03`) as a report. See v0.2.8–v0.2.11.
-2. **Passwords don’t sync by default** — hosts sync; identities need `sync_secret` or re-entry on the peer.
+2. **Secrets sync.** Hosts, passwords, and private keys are ciphertext on the server. **Sync this device** in Vault settings is the only off switch, and it is per computer.
 3. **Modal → PTY focus** — dialog close can focus xterm and fire DA/color replies; insert path uses suppress + click shield + Ctrl-U. Don’t “simplify” Insert to raw `sendTerminalInput`.
 4. **Edit → Copy/Paste on Mac** — xterm’s hidden textarea is not a form field; selection cleared by menu-bar focus (selection cache).
 5. **Titlebar drag overlay** — full-width decoration drag steals clicks on Mac.
@@ -223,7 +223,7 @@ Closing a tab, by its ×, ⌘W or the menu (`apps/ui/src/sessions/closeDecision.
    - `bash` and `zsh`: the start-up files and the function named `exec` would do for them too, under the name of the shell. What is missing is a level in the marks. The outer command is still open, so the inner shell's `C` and `D` must not close it, its `exit` has to bring the outer prompt back, and the key has to tell the two apart.
    - `sudo -i` and `su -`: sudo starts with an empty environment, so neither the key nor the directory of the start-up files arrives, and another user cannot read files of mode 600. It needs `sudo --preserve-env=…` (often not allowed) or a file descriptor that the first line of the new shell reads.
    - `ssh host`: the line that a host's tab is opened with (`stage0_encode`) could go behind the host's name, with `-t`. But it needs a key of its own, because that host must not learn the one of this session, and the user's own options of `ssh` and `RemoteCommand` have to stay what they are.
-   - A shell that cannot be told (fish, dash, a container without files) stays as it is now.
+   - A shell that cannot be told (fish, dash, cmd, a container without files) stays a plain terminal, with one hint that blocks are unavailable. PowerShell 7 and Windows PowerShell 5.1 have a hook: [`docs/SHELLS.md`](docs/SHELLS.md). Fish is not hooked; it reads `config.fish` before any command the app can pass.
 10. **Answers to programs.** What a program asks about the terminal is answered by `apps/ui/src/terminal/programReplies.ts` and nowhere else; xterm's own answers are dropped in `registry.ts`. The app's tmux may be told colours at any time, and takes those off its input. It must not be told DA1, DA2 or XTVERSION: tmux 3.7b types what comes later than five seconds after its question into the shell. An answer that nobody reads is typed at the next prompt. For a local tab `local_pty.rs` drops it while the terminal hands on whole lines, as it does under `cat` or a build; on a host without tmux the app cannot see that, and one to a command that goes on running still gets there.
 
 ---
@@ -255,11 +255,13 @@ cd apps/tauri/src-tauri && npx --prefix ../../ui tauri dev
 
 ## Release flow
 
+v0.6.0 is the release on `main`. The next stamp is v0.7.0 (see [`ROADMAP.md`](ROADMAP.md)); do not cut it from a docs change.
+
 ```bash
-node scripts/set-version.mjs 0.6.0
+node scripts/set-version.mjs 0.7.0
 # commit
-git tag -a v0.6.0 -m "…"
-git push origin main && git push origin v0.6.0
+git tag -a v0.7.0 -m "…"
+git push origin main && git push origin v0.7.0
 # CI builds/signs/publishes latest.json (not a draft, not a prerelease)
 ```
 

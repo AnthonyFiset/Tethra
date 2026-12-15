@@ -15,7 +15,7 @@ use ssh_client_core::ssh::{
 use ssh_client_core::ssh_config::{
     SshConfigHost as CoreSshConfigHost, SshConfigPreview as CoreSshConfigPreview, parse_ssh_config,
 };
-use ssh_client_core::terminal::SessionSecret;
+use ssh_client_core::terminal::{SessionSecret, plain_shell_name};
 use ssh_client_core::vault::{
     CreateHostRequest, CreateProjectRequest, HostSummary as CoreHostSummary,
     IdentityDeleteResult as CoreIdentityDeleteResult, IdentitySummary as CoreIdentitySummary,
@@ -29,6 +29,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 mod accent;
+mod alerts;
 mod app_menu;
 mod assist;
 #[cfg(all(debug_assertions, feature = "dev-profile"))]
@@ -81,6 +82,7 @@ pub(crate) struct AppState {
     sync_engine: Arc<Mutex<Option<Arc<ssh_client_core::sync::SyncEngine>>>>,
     http_backend: Arc<Mutex<Option<Arc<ssh_client_core::sync::HttpBackend>>>>,
     background_sync_gen: Arc<AtomicU64>,
+    pub(crate) alerts: Arc<alerts::AlertRuntime>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -514,6 +516,7 @@ async fn vault_unlock(
     let _ = app.emit("vault-status", dto.clone());
     sync::wire_vault_auth(&state).await;
     sync::schedule_background_sync(app.clone(), &state);
+    alerts::ensure_started(app);
     Ok(dto)
 }
 
@@ -561,6 +564,26 @@ async fn vault_change_password(
     }
     sync::wire_vault_auth(&state).await;
     sync::schedule_background_sync(app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+async fn publish_agent_alert(
+    state: State<'_, AppState>,
+    running_session_id: String,
+    state_name: String,
+) -> Result<(), String> {
+    let id = parse_uuid(&running_session_id, "running session")?;
+    alerts::publish(&state, id, &state_name).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_alert_prefs(
+    state: State<'_, AppState>,
+    prefs: alerts::AlertPrefDto,
+) -> Result<(), String> {
+    alerts::set_prefs(&state, prefs).await;
     Ok(())
 }
 
@@ -887,7 +910,7 @@ async fn create_host(
             username: host.username,
             password: host.password.map(SecretString::new),
             identity_id,
-            sync_secret: host.sync_secret.unwrap_or(false),
+            sync_secret: host.sync_secret.unwrap_or(true),
             color: host.color,
             shell_integration: shell_integration_from_mutation(host.shell_integration),
             tunnels,
@@ -938,7 +961,7 @@ async fn update_host(
                 username: host.username,
                 password: host.password.map(SecretString::new),
                 identity_id,
-                sync_secret: host.sync_secret.unwrap_or(false),
+                sync_secret: host.sync_secret.unwrap_or(true),
                 color: host.color,
                 shell_integration: shell_integration_from_mutation(host.shell_integration),
                 tunnels,
@@ -1019,7 +1042,7 @@ async fn identity_import(
             &key_bytes,
             passphrase.as_deref(),
             remember_passphrase,
-            sync_secret.unwrap_or(false),
+            sync_secret.unwrap_or(true),
         )
         .await
         .map_err(redacted_error)?;
@@ -1214,6 +1237,15 @@ async fn open_terminal(
     session_cmds::serve_terminal(&app, &state, terminal, opened).await
 }
 
+/// A local shell that was started with no hook. The UI shows one hint and
+/// leaves the tab a plain terminal.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlainShellNotice {
+    session_id: String,
+    shell: String,
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn open_local_terminal(
@@ -1248,11 +1280,14 @@ async fn open_local_terminal(
     }
     let spec = shell_integration::wrap_local_shell(spec, prompt_row.unwrap_or(false));
     let secret = SessionSecret::in_environment(&spec.env);
+    let program = spec.program.to_string_lossy().into_owned();
+    // No key: the hook was not installed. The tab is a plain terminal.
+    let plain = secret
+        .is_none()
+        .then(|| plain_shell_name(&program).unwrap_or("other").to_owned());
     state
         .approval_gate
-        .approve(&Action::OpenLocalPty {
-            program: spec.program.to_string_lossy().into_owned(),
-        })
+        .approve(&Action::OpenLocalPty { program })
         .await
         .map_err(redacted_error)?;
 
@@ -1262,6 +1297,15 @@ async fn open_local_terminal(
         .map_err(|error| error.to_string())?;
     let end = handle.take_end();
     let session_id = Uuid::now_v7();
+    if let Some(name) = plain {
+        let _ = app.emit(
+            "terminal-plain-shell",
+            PlainShellNotice {
+                session_id: session_id.to_string(),
+                shell: name,
+            },
+        );
+    }
     state.local_sessions.lock().await.insert(session_id, handle);
     if native_engine.unwrap_or(false) && terminal_metal::is_available() {
         state.native_terminal.create_session(
@@ -1570,12 +1614,58 @@ pub fn run() {
                 sync_engine: Arc::new(Mutex::new(sync_engine)),
                 http_backend,
                 background_sync_gen: Arc::new(AtomicU64::new(0)),
+                alerts: Arc::new(alerts::AlertRuntime::new()),
             });
+            alerts::ensure_started(app_handle.clone());
 
-            // Periodic background sync while unlocked.
+            // Periodic background sync while unlocked. A live event stream, when
+            // the server has one, pulls as soon as another device pushes. The
+            // timer stays: it is the fallback when that stream is missing.
             let sync_app = app_handle.clone();
             let sync_vault = Arc::clone(&vault);
             let sync_engine_slot = app.state::<AppState>().sync_engine.clone();
+            let nudge_engine = sync_engine_slot.clone();
+            let nudge_app = sync_app.clone();
+            let nudge_vault = Arc::clone(&sync_vault);
+            let http_slot = app.state::<AppState>().http_backend.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if !nudge_vault.is_unlocked().await.unwrap_or(false) {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
+                    }
+                    let http = http_slot.lock().await.clone();
+                    let Some(http) = http else {
+                        tokio::time::sleep(sync::BACKGROUND_SYNC_INTERVAL).await;
+                        continue;
+                    };
+                    let watch = http
+                        .wait_for_vault_change(sync::BACKGROUND_SYNC_INTERVAL)
+                        .await;
+                    if !matches!(watch, ssh_client_core::sync::VaultWatch::Changed(_)) {
+                        let pause =
+                            if matches!(watch, ssh_client_core::sync::VaultWatch::Unavailable) {
+                                sync::BACKGROUND_SYNC_INTERVAL
+                            } else {
+                                // Timed out or the stream closed. Reconnect, but
+                                // not in a tight loop if it dies immediately.
+                                Duration::from_secs(1)
+                            };
+                        tokio::time::sleep(pause).await;
+                        continue;
+                    }
+                    if !nudge_vault.is_unlocked().await.unwrap_or(false) {
+                        continue;
+                    }
+                    let engine = nudge_engine.lock().await.clone();
+                    let Some(engine) = engine else {
+                        continue;
+                    };
+                    if let Err(err) = sync::run_and_emit(&nudge_app, &engine).await {
+                        tracing::debug!(%err, "sync nudge skipped");
+                    }
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(sync::BACKGROUND_SYNC_INTERVAL);
                 ticker.tick().await; // skip immediate first tick
@@ -1591,12 +1681,8 @@ pub fn run() {
                     let Some(engine) = engine else {
                         continue;
                     };
-                    match engine.sync_now().await {
-                        Ok(report) => {
-                            let _ =
-                                sync_app.emit("sync-completed", sync::SyncReportDto::from(&report));
-                        }
-                        Err(err) => tracing::debug!(%err, "interval sync skipped"),
+                    if let Err(err) = sync::run_and_emit(&sync_app, &engine).await {
+                        tracing::debug!(%err, "interval sync skipped");
                     }
                 }
             });
@@ -1662,10 +1748,13 @@ pub fn run() {
             window
                 .state::<dropped_files::DroppedFiles>()
                 .note(window.label(), event);
-            if let tauri::WindowEvent::Focused(true) = event
-                && let Some(webview) = window.app_handle().get_webview_window(window.label())
-            {
-                webview_chrome::harden_webview(&webview);
+            if let tauri::WindowEvent::Focused(true) = event {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    webview_chrome::harden_webview(&webview);
+                }
+                let app = window.app_handle().clone();
+                let state = window.state::<AppState>();
+                sync::schedule_background_sync(app, &state);
             }
             // macOS convention: the red close button hides the window; the app
             // (and its SSH sessions) keeps running until Quit (⌘Q / menu).
@@ -1684,6 +1773,8 @@ pub fn run() {
             vault_recover,
             vault_change_password,
             vault_lock,
+            publish_agent_alert,
+            set_alert_prefs,
             vault_get_idle_lock_secs,
             vault_set_idle_lock_secs,
             activate_custom_titlebar,
@@ -1709,6 +1800,9 @@ pub fn run() {
             assist::update_api_key,
             assist::delete_api_key,
             assist::assist_propose,
+            assist::assist_ask,
+            assist::assist_builtin_status,
+            assist::assist_builtin_ask,
             assist::assist_explain,
             preview_ssh_config,
             import_ssh_config,
@@ -1782,6 +1876,8 @@ pub fn run() {
             sync::sync_pick_folder,
             sync::sync_join_http,
             sync::sync_now,
+            sync::sync_set_device_sync,
+            sync::copy_identity_secret,
             updater::update_check,
             updater::update_install,
             output_pump::terminal_ack,

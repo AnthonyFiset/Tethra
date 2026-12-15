@@ -675,6 +675,18 @@ describe(".github/workflows/release.yml", () => {
 });
 
 describe(".github/workflows/ci.yml", { skip: noBash }, () => {
+  test("a new push to a pull request cancels the older run, and a push to main or a tag does not", () => {
+    const text = readFileSync(WORKFLOW, "utf8");
+    const head = text.slice(0, text.indexOf("\njobs:"));
+    assert.match(head, /^concurrency:/m);
+    assert.match(head, /github\.workflow/);
+    assert.match(head, /pull_request\.number/);
+    assert.match(head, /github\.ref/);
+    assert.match(head, /github\.sha/);
+    assert.match(head, /cancel-in-progress:\s+\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/);
+    assert.doesNotMatch(readFileSync(".github/workflows/release.yml", "utf8"), /^concurrency:/m);
+  });
+
   test("the lint-test job runs every step of the gate, in order, and no check of its own", async (t) => {
     const steps = await listedSteps(sandbox(t));
     assert.deepEqual(workflowProblems(readFileSync(WORKFLOW, "utf8"), steps), []);
@@ -719,7 +731,7 @@ describe(".github/workflows/ci.yml", { skip: noBash }, () => {
     assert.ok(job.lines.some((line) => /^\s+runs-on:\s+windows-latest\s*$/.test(line)));
     const text = job.lines.join("\n");
     assert.match(text, /cargo build -p tethra --target x86_64-pc-windows-msvc --locked/);
-    for (const crate of ["core", "platform", "platform-desktop", "platform-ios", "tethra-sync-server", "terminal-metal", "tethra"]) {
+    for (const crate of ["core", "platform", "platform-desktop", "platform-ios", "tethra-sync-server", "tethra-update-service", "terminal-metal", "tethra"]) {
       assert.match(text, new RegExp(`cargo test -p ${crate} .*--target x86_64-pc-windows-msvc --locked`));
     }
     // A build, not a release: no installer, no signature, no update manifest.

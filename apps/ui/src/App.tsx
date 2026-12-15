@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { AssistBar } from "./components/AssistBar";
+import { AssistCard } from "./components/AssistCard";
+import { closeAssist, currentAssist, openAssist, subscribeAssist } from "./assist/ask";
 import { CommandPalette } from "./components/CommandPalette";
 import { FilesView } from "./components/FilesView";
 import {
@@ -46,6 +47,8 @@ import { Dialog } from "./components/ui/Dialog";
 import { ErrorBanner } from "./components/ui/Field";
 import { TooltipProvider } from "./components/ui/Tooltip";
 import { detectChromeStyle } from "./lib/chrome";
+import { selectedText } from "./terminal/selectedText";
+import { noteTerminalOutput, replaceTerminalOutput } from "./terminal/recentOutput";
 import { cn } from "./lib/cn";
 import { BlockMenuHost } from "./terminal/BlockMenuHost";
 import { HostFormModal } from "./hosts/HostFormModal";
@@ -56,12 +59,13 @@ import {
   getLandingPref,
   getPref,
   getTerminalBlocksUi,
+  subscribeTerminalBlocksUi,
 } from "./lib/prefs";
 import {
   mergeAttention,
   type SessionAttention,
 } from "./lib/sessionAttention";
-import { maybeNotifyAttention } from "./lib/agentNotify";
+import { maybeNotifyAttention, syncAlertPrefs } from "./lib/agentNotify";
 import {
   getAppVersion,
   closeSftp,
@@ -85,6 +89,9 @@ import {
   onMenuCommand,
   onOsFileDrag,
   onSyncCompleted,
+  onPlainShell,
+  onSyncSettled,
+  onSyncStarted,
   onTerminalEvent,
   onTunnelChanged,
   onVaultLocked,
@@ -124,7 +131,6 @@ import {
   vaultStatus,
   writeClipboardText,
   writeLaunchScript,
-  type AssistContextPayload,
   type AgentSpecDto,
   type ByokEnvHandleDto,
   type HostKeyPrompt,
@@ -240,7 +246,14 @@ import {
 } from "./terminal/nativeMetal";
 import { deliverBlockEvent } from "./terminal/blockEvents";
 import { openFind } from "./terminal/blockFind";
-import { pushNotice } from "./terminal/notices";
+import { dismissNotice, pushNotice } from "./terminal/notices";
+import {
+  PLAIN_SHELL_HINT,
+  PLAIN_SHELL_KEY,
+  clearPlainShell,
+  notePlainOutput,
+  rememberPlainShell,
+} from "./terminal/plainShell";
 import { injectShellText } from "./terminal/inject";
 import { promptEditorCommand } from "./terminal/input/commands";
 import { wireNativeEngine } from "./terminal/nativeWiring";
@@ -362,6 +375,17 @@ const transcriptDecoder = new TextDecoder();
 
 // Once for this window, before its first terminal.
 wireNativeEngine();
+
+function showPlainHint(sessionId: string): void {
+  rememberPlainShell(sessionId);
+  pushNotice({
+    sessionId,
+    key: PLAIN_SHELL_KEY,
+    tone: "info",
+    text: PLAIN_SHELL_HINT,
+    ttlMs: 20_000,
+  });
+}
 
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<VaultStatusDto>();
@@ -631,6 +655,7 @@ function Workspace({
   const [activeSurface, setActiveSurface] = useState<SurfaceId | null>(null);
   const [railNav, setRailNav] = useState<RailNavId>("hosts");
   const [syncInfo, setSyncInfo] = useState<SyncStatusDto>();
+  const [syncing, setSyncing] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(
     () =>
       !window.matchMedia(`(min-width: ${SURFACE_NAV_EXPAND_MIN_PX}px)`).matches,
@@ -646,7 +671,9 @@ function Workspace({
   const [launcherSection, setLauncherSection] = useState<
     "all" | "hosts" | "projects"
   >("all");
-  const [assistOpen, setAssistOpen] = useState(false);
+  const assistAsk = useSyncExternalStore(subscribeAssist, currentAssist);
+  const assistOpen = assistAsk !== null;
+  const blocksUi = useSyncExternalStore(subscribeTerminalBlocksUi, getTerminalBlocksUi);
   const [assistKeysEpoch, setAssistKeysEpoch] = useState(0);
   const [, setAssistTranscriptTick] = useState(0);
   const [muxHint, setMuxHint] = useState<{
@@ -707,6 +734,14 @@ function Workspace({
     void onHostKeyPromptOver((promptId) =>
       hostKeyPrompts.over(promptId, performance.now()),
     ).then(keep);
+    void onPlainShell((sessionId) => showPlainHint(sessionId)).then(keep);
+    void onSyncStarted(() => setSyncing(true)).then(keep);
+    void onSyncSettled(() => {
+      setSyncing(false);
+      void syncStatus()
+        .then(setSyncInfo)
+        .catch(() => undefined);
+    }).then(keep);
     void onSyncCompleted(() => {
       void listHosts()
         .then(setHosts)
@@ -1317,9 +1352,14 @@ function Workspace({
       if (event.kind === "data") {
         reattachSeeds.current.get(sessionId)?.noteOutput();
         const bytes = decodeBase64(event.data);
+        if (notePlainOutput(sessionId, bytes)) showPlainHint(sessionId);
         writeTerminal(sessionId, bytes);
         appendTranscript(sessionId, bytes);
       } else if (event.kind === "block") {
+        if (event.integration) {
+          clearPlainShell(sessionId);
+          dismissNotice(sessionId, PLAIN_SHELL_KEY);
+        }
         reattachSeeds.current.get(sessionId)?.noteShellMark();
         const exitCode = event.exit_code;
         deliverBlockEvent(sessionId, event);
@@ -1408,39 +1448,23 @@ function Workspace({
     }
   }
 
+  function askAssist(sessionId: string, selection?: string | null): void {
+    const terminal = getTerminalInstance(sessionId);
+    const picked = (selection ?? (terminal ? selectedText(sessionId, terminal) : "")).trim();
+    openAssist({
+      sessionId,
+      mode: picked ? "explain" : "command",
+      prompt: picked,
+      includeOutput: picked.length > 0,
+    });
+  }
+
   function appendTranscript(sessionId: string, bytes: Uint8Array): void {
     const chunk = transcriptDecoder.decode(bytes);
+    noteTerminalOutput(sessionId, chunk);
     const prev = transcripts.current.get(sessionId) ?? "";
     const next = (prev + chunk).slice(-16_384);
     transcripts.current.set(sessionId, next);
-  }
-
-  function assistContextForActive(): AssistContextPayload | undefined {
-    if (!activeTab || (activeTab.kind !== "terminal" && activeTab.kind !== "local")) {
-      return undefined;
-    }
-    const host =
-      activeTab.kind === "local"
-        ? undefined
-        : hosts.find((entry) => entry.id === activeTab.hostId);
-    return {
-      cwd: activeTab.cwd,
-      hostLabel:
-        activeTab.kind === "local"
-          ? "Local"
-          : (host?.label ?? activeTab.title),
-      isLocal: activeTab.kind === "local",
-      transcriptTail: transcripts.current.get(activeTab.sessionId) ?? "",
-      lastExitCode: lastExitCodes.current.get(activeTab.sessionId),
-    };
-  }
-
-  function insertAssistCommand(command: string): void {
-    if (!activeTab || (activeTab.kind !== "terminal" && activeTab.kind !== "local")) {
-      return;
-    }
-    // Never append newline — user must press Enter to run.
-    insertToolCommand(activeTab.sessionId, command, false);
   }
 
   // Opening a PTY at the wrong size and resizing after attach forces a full
@@ -1605,7 +1629,7 @@ function Workspace({
   /** View change only — never kills PTYs or remote mux sessions. */
   function goLauncher(): void {
     setAppMode("launcher");
-    setAssistOpen(false);
+    closeAssist();
     store.dispatch({ t: "unzoom" });
     if (!activeSurface) {
       setRailNav("hosts");
@@ -1915,7 +1939,7 @@ function Workspace({
         break;
       case "terminal.assist":
         leaveDrawer();
-        if (terminal) setAssistOpen(true);
+        if (terminal) askAssist(terminal.sessionId);
         break;
       case "terminal.rerun_last":
         if (terminal) void rerunLastBlock(terminal.sessionId);
@@ -1986,7 +2010,7 @@ function Workspace({
         switch (action.kind) {
           case "assist":
             activateSession(sessionId);
-            setAssistOpen(true);
+            askAssist(sessionId);
             break;
           case "find":
             setFindSessionId(sessionId);
@@ -2798,6 +2822,11 @@ function Workspace({
 
   useEffect(() => {
     if (!status.unlocked) return;
+    syncAlertPrefs();
+  }, [status.unlocked]);
+
+  useEffect(() => {
+    if (!status.unlocked) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void onAgentNotificationAction((runningSessionId) => {
@@ -3228,14 +3257,16 @@ function Workspace({
       !activeTab ||
       (activeTab.kind !== "terminal" && activeTab.kind !== "local")
     ) {
-      setAssistOpen(false);
+      closeAssist();
       return;
     }
     if (isNativeMetalSession(activeTab.sessionId)) {
       const sid = activeTab.sessionId;
       void readNativeMetalRecentText(sid, 120).then((text) => {
         if (text) {
-          transcripts.current.set(sid, text.slice(-16_384));
+          const tail = text.slice(-16_384);
+          transcripts.current.set(sid, tail);
+          replaceTerminalOutput(sid, tail);
           setAssistTranscriptTick((n) => n + 1);
         }
       });
@@ -3313,7 +3344,7 @@ function Workspace({
     const inView = terminalInView(true);
     if (event.key === "Escape" && assistOpen) {
       event.preventDefault();
-      setAssistOpen(false);
+      closeAssist();
       if (terminal) focusSessionInputAfterEvent(terminal.sessionId);
       return;
     }
@@ -3337,7 +3368,7 @@ function Workspace({
         if (mode === "workspace") return "launcher";
         return store.getState().tabs.length > 0 ? "workspace" : "launcher";
       });
-      setAssistOpen(false);
+      closeAssist();
       store.dispatch({ t: "unzoom" });
       return;
     }
@@ -3424,7 +3455,7 @@ function Workspace({
       if (terminal) {
         event.preventDefault();
         leaveDrawer();
-        setAssistOpen(true);
+        askAssist(terminal.sessionId);
       }
     }
     if (event.key === "Enter" && event.shiftKey) {
@@ -3626,7 +3657,7 @@ function Workspace({
         }}
         onJumpToAgent={() => {
           activateSession(tab.sessionId);
-          setAssistOpen(true);
+          askAssist(tab.sessionId);
         }}
         sessionStartedAt={runningSession?.startedAt}
         onFindOpen={() => setFindSessionId(tab.sessionId)}
@@ -3640,10 +3671,12 @@ function Workspace({
         onSplitDown={() => splitPane("vertical")}
         onClose={() => closePane(tab.id)}
         onNoticeAction={(action) => noticeAction(tab, action)}
-        onAssist={() => {
+        onAssist={(selection) => {
           activateSession(tab.sessionId);
-          setAssistOpen(true);
+          askAssist(tab.sessionId, selection);
         }}
+        onAssistSettings={() => openSurface("assist")}
+        assistReloadToken={assistKeysEpoch}
       />
     );
   }
@@ -3709,6 +3742,7 @@ function Workspace({
             }
             vaultStatus={status}
             syncStatus={syncInfo}
+            syncing={syncing}
             hostCount={hosts.length}
             projectCount={projects.length}
             activeTunnelCount={activeTunnelCount}
@@ -3819,25 +3853,27 @@ function Workspace({
                   )}
                   inert={!inWorkspace}
                 >
-                  {assistOpen &&
-                    inWorkspace &&
-                    (() => {
-                      const context = assistContextForActive();
-                      if (!context) return null;
-                      return (
-                        <AssistBar
-                          context={context}
-                          reloadToken={assistKeysEpoch}
-                          onInsert={insertAssistCommand}
-                          onOpenSettings={() => openSurface("assist")}
-                          onClose={() => {
-                            setAssistOpen(false);
-                            const pane = currentPane();
-                            if (pane) focusSessionInputAfterEvent(pane.sessionId);
-                          }}
-                        />
-                      );
-                    })()}
+                  {assistAsk && inWorkspace && !blocksUi && activeTab &&
+                    (activeTab.kind === "terminal" || activeTab.kind === "local") && (
+                      <AssistCard
+                        ask={assistAsk}
+                        cwd={activeTab.cwd}
+                        hostLabel={
+                          activeTab.kind === "local"
+                            ? "Local"
+                            : (hosts.find((entry) => entry.id === activeTab.hostId)?.label ??
+                              activeTab.title)
+                        }
+                        isLocal={activeTab.kind === "local"}
+                        hostId={activeTab.kind === "local" ? undefined : activeTab.hostId}
+                        reloadToken={assistKeysEpoch}
+                        onOpenSettings={() => openSurface("assist")}
+                        onClose={() => {
+                          closeAssist();
+                          focusSessionInputAfterEvent(activeTab.sessionId);
+                        }}
+                      />
+                    )}
 
                   {inWorkspace &&
                     activeTab &&

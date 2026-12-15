@@ -24,14 +24,25 @@ response is best-effort.
 
 ## Threat model (short)
 
-Tethra’s vault protects **at-rest host metadata and opted-in secrets** with a
-master password (Argon2id + XChaCha20-Poly1305). Sync servers see **ciphertext
-only**.
+Tethra’s vault protects **hosts, passwords, and private keys** with a
+master password (Argon2id + XChaCha20-Poly1305). They sync by default.
+Sync servers see **ciphertext only** for vault items.
+
+Built-in Assist is the exception, and only for Assist. A request you send
+with **Tethra (built-in)** reaches the sync server as plaintext over TLS, and
+the server forwards it to the model. That hop is not end-to-end encrypted.
+The server does not log the prompt or the reply. Vault passwords, private
+keys, and other vault items are not included; the app still strips obvious
+secrets from the text before it is sent. A key you save yourself never takes
+this path: that request goes from the device to the provider you named.
 
 What the vault does **not** protect:
 
 - A compromised SSH host or local machine can still read an active session
-- Private keys stay **device-local** by design; they are not synced today
-- Password identities sync only when the user enables `sync_secret`
+- A device with the master password can decrypt the synced vault. That is
+  why the server never receives the vault key. **Sync this device** turns
+  sync off for one computer without changing the others
+- Hardware keys stay on the device that holds them; the vault does not have
+  that key material to sync
 - Update payloads are **minisign-verified**; do not redistribute a leaked
   updater private key — report it immediately

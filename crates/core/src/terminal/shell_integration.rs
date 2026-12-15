@@ -4,7 +4,9 @@
 //! (platform APIs are forbidden in `core`).
 
 use super::mark_key::MARK_KEY_PLACEHOLDER;
-use super::shell_startup::{BASH_BOOTSTRAP_RCFILE, ZSH_BOOTSTRAP_ZSHENV};
+use super::shell_startup::{
+    BASH_BOOTSTRAP_RCFILE, PWSH_BOOTSTRAP, PWSH_INTEGRATION, ZSH_BOOTSTRAP_ZSHENV,
+};
 
 /// The hook for bash: OSC 133 marks for prompts and commands, OSC 7 for the
 /// directory. Harmless if the outer terminal ignores the sequences. The file
@@ -14,6 +16,9 @@ pub const BASH_INTEGRATION: &str = include_str!("hooks/tethra.bash");
 
 /// The hook for zsh.
 pub const ZSH_INTEGRATION: &str = include_str!("hooks/tethra.zsh");
+
+/// The hook for Windows PowerShell 5.1 and PowerShell 7.
+pub const PWSH_HOOK: &str = PWSH_INTEGRATION;
 
 /// Where a command for a host says whether the shell leaves an empty row
 /// above its prompt. A command that still has it starts a shell that does not.
@@ -105,8 +110,9 @@ _shell="${_shell:-/bin/sh}"
 "#;
 
 /// The `sh` script that starts the account's login shell on a host, with its
-/// hook when it is zsh or bash. Any other shell starts as it is: a working
-/// terminal without marks. `sh` is one of those, whatever it is on the host:
+/// hook when it is zsh, bash or PowerShell. Any other shell starts as it is:
+/// a working terminal without marks. `sh` is one of those, whatever it is on
+/// the host:
 /// dash ends at once when it is started with `--rcfile`, and bash under that
 /// name does not read the file. A host with no room for the files gets its
 /// shell without the hook.
@@ -129,9 +135,26 @@ _tethra_files() {{
 {zsh_start}TETHRA_EOF_START
     cat > "$_td/tethra.bash" <<'TETHRA_EOF_HOOK' &&
 {bash_hook}TETHRA_EOF_HOOK
-    cat > "$_td/bashrc" <<'TETHRA_EOF_START'
+    cat > "$_td/bashrc" <<'TETHRA_EOF_START' &&
 {bash_start}TETHRA_EOF_START
+    cat > "$_td/tethra.ps1" <<'TETHRA_EOF_HOOK' &&
+{pwsh_hook}TETHRA_EOF_HOOK
+    cat > "$_td/bootstrap.ps1" <<'TETHRA_EOF_START'
+{pwsh_start}TETHRA_EOF_START
   }} || {{ rm -rf -- "$_td"; exec "$_shell" -l -i; }}
+}}
+# A shell with no hook still starts. The mark is not shown; the app reads it
+# as "blocks are not available here" and leaves the tab a plain terminal.
+_tethra_plain() {{
+  _name=${{1##*/}}
+  _name=$(printf '%s' "$_name" | tr '[:upper:]' '[:lower:]')
+  _name=${{_name%.exe}}
+  _name=$(printf '%s' "$_name" | tr -cd 'a-z0-9')
+  [ -n "$_name" ] || _name=other
+  _name=$(printf '%.16s' "$_name")
+  printf '\033]133;U;sh=%s\007' "$_name"
+  shift
+  exec "$@"
 }}
 case "${{_shell##*/}}" in
   zsh)
@@ -159,9 +182,16 @@ case "${{_shell##*/}}" in
     export TETHRA_BASH_HOOK TETHRA_BASH_LOGIN TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
     exec "$_shell" --rcfile "$_td/bashrc" -i
     ;;
-  csh|tcsh) exec "$_shell" -l ;;
-  sh|dash|ash|ksh|ksh93|mksh|fish|nu|xonsh) exec "$_shell" -l -i ;;
-  *) exec "$_shell" ;;
+  pwsh|powershell|pwsh.exe|powershell.exe)
+    _tethra_files
+    TETHRA_PWSH_HOOK="$_td/tethra.ps1" TETHRA_HOOK_RM=1
+    TETHRA_MARK_KEY='{key}' TETHRA_PROMPT_ROW='{row}'
+    export TETHRA_PWSH_HOOK TETHRA_HOOK_RM TETHRA_MARK_KEY TETHRA_PROMPT_ROW
+    exec "$_shell" -NoProfile -NoExit -Command ". '$_td/bootstrap.ps1'"
+    ;;
+  csh|tcsh) _tethra_plain "$_shell" "$_shell" -l ;;
+  sh|dash|ash|ksh|ksh93|mksh|fish|nu|xonsh) _tethra_plain "$_shell" "$_shell" -l -i ;;
+  *) _tethra_plain "$_shell" "$_shell" ;;
 esac
 "#,
         start_dir = GO_TO_START_DIR,
@@ -171,6 +201,8 @@ esac
         zsh_start = without_comments(ZSH_BOOTSTRAP_ZSHENV),
         bash_hook = without_comments(BASH_INTEGRATION),
         bash_start = without_comments(BASH_BOOTSTRAP_RCFILE),
+        pwsh_hook = without_comments(PWSH_HOOK),
+        pwsh_start = without_comments(PWSH_BOOTSTRAP),
         key = MARK_KEY_PLACEHOLDER,
         row = PROMPT_ROW_PLACEHOLDER,
     )
@@ -673,6 +705,11 @@ pub fn ssh_zsh_wrapper_command() -> String {
     with_shell("zsh")
 }
 
+/// The same for PowerShell (`pwsh` on the host's `PATH`).
+pub fn ssh_pwsh_wrapper_command() -> String {
+    with_shell("pwsh")
+}
+
 fn with_shell(name: &str) -> String {
     stage0_encode(&format!(
         "SHELL=$(command -v {name}) || exit 1\n{}",
@@ -741,8 +778,8 @@ mod tests {
         for script in scripts().into_iter().chain([hostile, String::new()]) {
             let line = stage0_encode(&script);
             // A connection carries a command of any length; a process takes
-            // 128 KiB in one argument on Linux.
-            assert!(line.len() < 96 * 1024, "{} bytes", line.len());
+            // 128 KiB in one argument on Linux. The three hooks sit under that.
+            assert!(line.len() < 112 * 1024, "{} bytes", line.len());
             assert!(line.bytes().all(|byte| matches!(byte, b' '..=b'~')));
             let words = words(&line);
             for word in &words {
@@ -765,7 +802,7 @@ mod tests {
                 assert_eq!(line.matches(placeholder).count(), 1, "{before}");
             }
         }
-        for (script, count) in scripts().iter().zip([2, 3, 0]) {
+        for (script, count) in scripts().iter().zip([3, 4, 0]) {
             let quoted = format!("='{MARK_KEY_PLACEHOLDER}'");
             let line = stage0_encode(script);
             assert_eq!(script.matches(&quoted).count(), count);
@@ -891,11 +928,13 @@ mod tests {
         for line in [
             "    exec \"$_shell\" -l -i\n    ;;\n  bash)\n",
             "    exec \"$_shell\" --rcfile \"$_td/bashrc\" -i\n    ;;\n",
-            "  csh|tcsh) exec \"$_shell\" -l ;;\n",
-            "  *) exec \"$_shell\" ;;\n",
+            "    exec \"$_shell\" -NoProfile -NoExit -Command \". '$_td/bootstrap.ps1'\"\n    ;;\n",
+            "  csh|tcsh) _tethra_plain \"$_shell\" \"$_shell\" -l ;;\n",
+            "  *) _tethra_plain \"$_shell\" \"$_shell\" ;;\n",
         ] {
             assert_eq!(script.matches(line).count(), 1, "{line}");
         }
+        assert!(script.contains("printf '\\033]133;U;sh=%s\\007'"));
         assert!(ssh_persistent_wrapper_script("tethra-test1").contains(&script));
         assert!(ssh_bash_wrapper_command().contains("command -v bash"));
         assert!(ssh_zsh_wrapper_command().contains("command -v zsh"));
