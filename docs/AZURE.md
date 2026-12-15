@@ -1,6 +1,6 @@
 # Azure: what Tethra runs on, and the startup-credit rules
 
-_Updated 2026-12-14 (Redis and PostgreSQL are wired into the sync server; the update service is described and not deployed. The inventory itself was last read from Azure Resource Manager on 2026-12-08).
+_Updated 2026-12-14 (Redis and PostgreSQL are wired into the sync server; the update service is deployed on `tethra-accounts`. The inventory itself was last read from Azure Resource Manager on 2026-12-08).
 Previous revision: 2026-12-08._
 
 This repo is **public**. This file holds resource names, regions, SKUs and how
@@ -42,7 +42,7 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | `tethra-vm` (Linux VM) | East US | Standard_D4as_v7, Ubuntu 24.04, 256 GB Premium data disk `tethra-vm-data` | Always-on remote host reached over SSH; runs the maintainer's AI agents (Hermes, OpenClaw) against the Foundry models and serves as a real host for Tethra's agent/reattach workflow. Data disk is for nightly agent backups | **Live** (dogfood host, not app infra) |
 | `tethra-win` (Windows 11 Pro VM) | East US | Standard_D4as_v7 | The maintainer's personal Windows machine, used for **trading** and possibly other things later. **Not part of the Tethra product**; it does not build, sign or test Tethra. Never wire it into CI or docs as app infra | **Live** (personal) |
 | `tethra-pg` (PostgreSQL Flexible Server 18) | Canada Central | Standard_B2s Burstable, 32 GB, no HA | Sync-server device verifier (`device_auth`, one row) when `TETHRA_SYNC_DATABASE_URL` is set. TLS required. The JSON file stays the default. Not the accounts schema | **Live, wired** (set the URL on `tethra-sync`; until then production keeps `device-auth.json`) |
-| `tethra-api-plan` (App Service plan, Linux) + `tethra-accounts` (web app) | East US | **B3** | Update manifest and download redirects (`crates/update-service`). Accounts and Stripe stay unbuilt (see [`ACCOUNTS.md`](ACCOUNTS.md)). The live site still runs the placeholder container until a human deploys the image | **Code in repo, not deployed** |
+| `tethra-api-plan` (App Service plan, Linux) + `tethra-accounts` (web app) | East US | **B3** | Update manifest and download redirects (`crates/update-service`), deployed and live. Accounts and Stripe stay unbuilt (see [`ACCOUNTS.md`](ACCOUNTS.md)) | **Live, wired** |
 | `tethra-pubsub` (Web PubSub) | East US | Standard_S1, 1 unit | Planned realtime push: "agent waiting / agent done" notifications to a user's other devices, sync change fan-out | Live (2026-12-07), **not wired** |
 | `tethra-redis` (Azure Cache for Redis) | East US | Standard C0, Redis 6 | Sync-server sessions, sign-in rate limits, and a metadata-only "vault changed" pub/sub (cursor and item count) when `TETHRA_SYNC_REDIS_URL` is set (`rediss://`, port 6380). Unset keeps sessions in memory and the nudge in-process. Never vault plaintext | **Live, wired** (set the URL on `tethra-sync`; until then production stays in memory / in-process) |
 | `tethra-kv` (Key Vault) | East US | Standard | Server-side secrets for the Azure-hosted services (sync token, future accounts API secrets). Never readable by the desktop app | Live |
@@ -59,7 +59,7 @@ maintainer, and don't resize, delete or downgrade anything here (see
 | Windows releases | Artifact Signing | Tauri `signCommand` + `artifact-signing-cli`; see [`UPDATES.md`](UPDATES.md). |
 | Website / downloads | Static Web App `tethra-site` | Deployed from `site/` on push. |
 | Assist | Built-in: Foundry deployment `DeepSeek-V4.1-Flash-1017`, called by `tethra-sync` | A signed-in device uses **Tethra (built-in)** with no key to paste. `tethra-sync` reads `TETHRA_SYNC_ASSIST_ENDPOINT`, `TETHRA_SYNC_ASSIST_MODEL`, and `TETHRA_SYNC_ASSIST_KEY`. The key is a Key Vault reference (`tethra-kv` secret `assist-upstream-key`) on the Container App, not a value in this repo. The endpoint is the Foundry `/openai/v1` chat completions base; the host is not written here. Prompts for this path are plaintext on the sync server over TLS and are not logged. Bring-your-own-key stays as an Advanced override: that key is a vault item, syncs as ciphertext, and the request goes to the user's provider, not through `tethra-sync`. The `tethra-openai` resource key is for agents on `tethra-vm`, not injected into the app. See [`ASSIST.md`](ASSIST.md). |
-| Desktop update manifest (not deployed) | App Service `tethra-accounts` | `tethra-update-service` serves GitHub's `latest.json` unchanged and redirects `/download/<platform>`. CI builds the image and does not push it. v0.6.0 clients keep polling GitHub directly. |
+| Desktop update manifest | App Service `tethra-accounts` | `tethra-update-service` is deployed and live. It serves GitHub's `latest.json` unchanged and redirects `/download/<platform>`. CI builds the image and does not push it; a human deployed it. The repository variable `TETHRA_UPDATES_ENDPOINT` is set to the updater path `/updates/{{target}}/{{arch}}/{{current_version}}`. v0.6.0 clients keep polling GitHub directly. |
 | Sync sessions, sign-in rate limits, and the post-push nudge | Redis `tethra-redis` | Optional. `TETHRA_SYNC_REDIS_URL` on `tethra-sync` (`rediss://`, port 6380, access key URL-encoded). Unset: sessions and rate limits stay in memory, and the nudge is an in-process broadcast (one server still wakes its own devices). The pub/sub payload is the cursor and the item count. The server stores a hash of the session bearer and the client address, never vault plaintext or the auth key. |
 | Device verifier | PostgreSQL `tethra-pg` | Optional. `TETHRA_SYNC_DATABASE_URL` (`sslmode=verify-full` so the certificate is checked; `sslmode=require` encrypts without checking it). Unset: `device-auth.json` on the Azure Files share. One row, the argon2 verifier. An existing file is imported once when the table is empty. Never vault plaintext. |
 | Accounts, billing, entitlements (Phase 2, not built) | App Service `tethra-accounts`, PostgreSQL `tethra-pg`, Key Vault | Keep the vault promise: accounts store identity + entitlements only, never vault plaintext or keys. Waits on a decision about per-vault namespacing and Stripe. Redis above is already used by the sync server; an accounts API would use its own key prefix or its own cache, not the vault. See [`ACCOUNTS.md`](ACCOUNTS.md). |
@@ -86,7 +86,10 @@ maintainer, and don't resize, delete or downgrade anything here (see
   `latest.json`), `TETHRA_UPDATES_CACHE_TTL_SECS` (default 60),
   `TETHRA_UPDATES_CACHE_GRACE_SECS` (default 900). Leave `RUST_LOG` unset so
   the process does not log connection details. The image name in `tethraacr`
-  is `tethra-update-service`; CI does not push it.
+  is `tethra-update-service`; CI builds it and does not push it. The running
+  copy on `tethra-accounts` was deployed by a human. The repository variable
+  `TETHRA_UPDATES_ENDPOINT` is set to the updater path
+  `/updates/{{target}}/{{arch}}/{{current_version}}`.
 - **Future accounts API** (not created yet; proposed names): `DATABASE_URL`
   (tethra-pg), `REDIS_URL`, `WEBPUBSUB_CONNECTION_STRING`, `STRIPE_SECRET_KEY`,
   `STRIPE_WEBHOOK_SECRET`, `APPLICATIONINSIGHTS_CONNECTION_STRING`. Load them
@@ -149,9 +152,8 @@ service, which is already one workload. It adds only cents per day.
 - **Live and used by code:** sync Container App, ACR, Azure Files, Static Web
   App, Artifact Signing, Azure OpenAI preset, Redis (sync sessions and sign-in
   rate limits when `TETHRA_SYNC_REDIS_URL` is set), PostgreSQL (the device
-  verifier when `TETHRA_SYNC_DATABASE_URL` is set).
-- **Live, code written, not deployed:** App Service update service
-  (`tethra-update-service`). The running site is still the placeholder container.
+  verifier when `TETHRA_SYNC_DATABASE_URL` is set), App Service update service
+  (`tethra-update-service` on `tethra-accounts`).
 - **Live, waiting for code:** App Service accounts API, Web PubSub, Key Vault
   (server secrets; the Redis and Postgres URLs should be stored here).
 - **Live, supporting:** `tethra-vm` (agents), Azure OpenAI key and Foundry models for those agents, backups, monitoring. `tethra-win` is personal (trading), not product.

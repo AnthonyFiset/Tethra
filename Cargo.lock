@@ -7051,6 +7051,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
+ "url",
  "uuid",
  "window-vibrancy",
  "windows-version",
