@@ -1,12 +1,14 @@
-//! Orchestrates pull → LWW apply → push for a configured backend.
+//! Orchestrates pull, keep the later edit, then push that revision.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 
 use crate::sync::SyncBackend;
 use crate::sync::conflict::wins_over;
 use crate::sync::encode::{item_row_from_sync, sync_item_from_row};
+use crate::sync::merge::{Keep, choose_plaintext};
 use crate::sync::types::{RekeyFrom, SyncCursor, SyncedVaultHeader};
 use crate::vault::Vault;
 use crate::vault::crypto::{self, VaultKey};
@@ -97,6 +99,8 @@ pub struct SyncEngine {
     status: tokio::sync::Mutex<SyncStatus>,
     /// One sync at a time. The interval poll and a live nudge can otherwise overlap.
     run: tokio::sync::Mutex<()>,
+    /// This device takes part in sync. Off means no pull and no push.
+    participating: AtomicBool,
 }
 
 impl SyncEngine {
@@ -111,6 +115,7 @@ impl SyncEngine {
             backend,
             cursor: tokio::sync::Mutex::new(SyncCursor::default()),
             run: tokio::sync::Mutex::new(()),
+            participating: AtomicBool::new(true),
             status: tokio::sync::Mutex::new(SyncStatus {
                 configured: true,
                 backend_kind,
@@ -121,6 +126,16 @@ impl SyncEngine {
 
     pub async fn status(&self) -> SyncStatus {
         self.status.lock().await.clone()
+    }
+
+    /// When false, [`sync_now`](Self::sync_now) does not pull or push.
+    /// The vault on this device stays as it is.
+    pub fn set_participating(&self, on: bool) {
+        self.participating.store(on, Ordering::SeqCst);
+    }
+
+    pub fn participating(&self) -> bool {
+        self.participating.load(Ordering::SeqCst)
     }
 
     /// Publish the local password-wrapped vault header so another device can
@@ -188,11 +203,23 @@ impl SyncEngine {
         Ok(true)
     }
 
-    /// Pull remote changes, apply LWW, push local non-`local_only` rows.
+    /// Pull remote changes, keep the later edit, push local non-`local_only` rows.
+    ///
+    /// A rejected push is pulled and merged again. The stored rows are unchanged
+    /// until a push names the revision it just read.
     pub async fn sync_now(&self) -> Result<SyncReport> {
         let _run = self.run.lock().await;
         if !self.vault.is_unlocked().await? {
             return Err(Error::VaultLocked);
+        }
+        if !self.participating() {
+            let cursor = self.cursor.lock().await.0.clone();
+            return Ok(SyncReport {
+                pulled: 0,
+                applied: 0,
+                pushed: 0,
+                cursor,
+            });
         }
 
         let result = self.sync_now_inner().await;
@@ -221,31 +248,44 @@ impl SyncEngine {
         // Seeds the shared header on a fresh backend, and refuses to run at all
         // when this device's vault key differs from the one already published.
         self.publish_header().await?;
+        // Identities saved when secrets stayed on one device start syncing.
+        crate::vault::promote_secrets_for_sync(&self.vault).await?;
 
+        // A stale push is rejected with nothing written. Read the whole vault
+        // again and retry. Four attempts covers a peer pushing between them.
+        const ATTEMPTS: u32 = 4;
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            match self.reconcile_once().await {
+                Err(Error::SyncConflict) if attempt < ATTEMPTS => {
+                    *self.cursor.lock().await = SyncCursor::default();
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn reconcile_once(&self) -> Result<SyncReport> {
         let since = self.cursor.lock().await.clone();
         let (remote_items, remote_cursor) = self.backend.pull(&since).await?;
         let pulled = remote_items.len() as u32;
 
         let mut applied = 0u32;
         for item in &remote_items {
-            let local = self.vault.with_db(|db| db.get_item(item.id)).await?;
-            let should_apply = match local {
-                Some(ref row) if row.local_only => false,
-                Some(ref row) => wins_over(item, row),
-                None => true,
-            };
-            if !should_apply {
-                continue;
+            if self.fold_remote(item).await? {
+                applied += 1;
             }
-            let row = item_row_from_sync(item)?;
-            self.vault.with_db_mut(|db| db.upsert_item(&row)).await?;
-            applied += 1;
         }
 
         let local_rows = self.vault.list_sync_eligible_items().await?;
         let outgoing: Vec<_> = local_rows.iter().map(sync_item_from_row).collect();
         let pushed = outgoing.len() as u32;
-        let push_cursor = self.backend.push(&outgoing).await?;
+        // Name the revision this push was read from. A peer that wrote in
+        // between is a conflict: nothing of this push is stored.
+        let push_cursor = self.backend.push(Some(&remote_cursor), &outgoing).await?;
+        // The rows we just agreed are the parent of the next field merge.
+        self.remember_base().await?;
 
         // Advance to the max of pull/push cursors.
         let next = if push_cursor.parse_revision() > remote_cursor.parse_revision() {
@@ -261,6 +301,158 @@ impl SyncEngine {
             pushed,
             cursor: next.0,
         })
+    }
+
+    /// Apply one remote row. True when the local row changed.
+    async fn fold_remote(&self, item: &crate::sync::SyncItem) -> Result<bool> {
+        if let Some(clock) = &item.hlc {
+            self.vault.observe_clock(clock);
+        }
+        let local = self.vault.with_db(|db| db.get_item(item.id)).await?;
+        let Some(local) = local else {
+            let row = item_row_from_sync(item)?;
+            self.vault.with_db_mut(|db| db.upsert_item(&row)).await?;
+            return Ok(true);
+        };
+        if local.local_only {
+            return Ok(false);
+        }
+
+        let mut remote = item_row_from_sync(item)?;
+        remote.base = local.base.clone();
+        if local.deleted || remote.deleted {
+            if !wins_over(item, &local) {
+                return Ok(false);
+            }
+            if !local.deleted {
+                remote.previous = Some(crate::vault::store::VersionedBlob {
+                    version: local.version,
+                    blob: local.blob.clone(),
+                });
+            }
+            self.vault.with_db_mut(|db| db.upsert_item(&remote)).await?;
+            return Ok(true);
+        }
+
+        let key = self.vault.require_key().await?;
+        let local_plain =
+            match crate::vault::crypto::decrypt_item(&key, local.id, local.version, &local.blob) {
+                Ok(plain) => plain,
+                Err(_) => {
+                    if wins_over(item, &local) {
+                        self.vault.with_db_mut(|db| db.upsert_item(&remote)).await?;
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
+            };
+        let remote_plain =
+            match crate::vault::crypto::decrypt_item(&key, remote.id, remote.version, &remote.blob)
+            {
+                Ok(plain) => plain,
+                Err(_) => return Ok(false),
+            };
+        let base_plain = match &local.base {
+            Some(base) => {
+                crate::vault::crypto::decrypt_item(&key, local.id, base.version, &base.blob).ok()
+            }
+            None => None,
+        };
+        let remote_later = wins_over(item, &local);
+        let choice = choose_plaintext(
+            base_plain.as_deref(),
+            &local_plain,
+            &remote_plain,
+            remote_later,
+        );
+        match choice {
+            Keep::Local => {
+                let remote_was_an_edit = match &base_plain {
+                    Some(base) => remote_plain.as_slice() != base.as_slice(),
+                    None => remote_plain != local_plain,
+                };
+                if !remote_was_an_edit {
+                    return Ok(false);
+                }
+                if remote_later {
+                    // The server already has the later clock. Re-stamp our plaintext
+                    // so the push is not rejected as stale, and keep theirs once.
+                    self.store_merged(&key, &local, &local_plain, &remote)
+                        .await?;
+                    return Ok(true);
+                }
+                let mut row = local;
+                row.previous = Some(crate::vault::store::VersionedBlob {
+                    version: remote.version,
+                    blob: remote.blob,
+                });
+                self.vault.with_db_mut(|db| db.upsert_item(&row)).await?;
+                Ok(true)
+            }
+            Keep::Remote => {
+                let local_was_an_edit = match &base_plain {
+                    Some(base) => local_plain.as_slice() != base.as_slice(),
+                    None => local_plain != remote_plain,
+                };
+                if local_was_an_edit {
+                    remote.previous = Some(crate::vault::store::VersionedBlob {
+                        version: local.version,
+                        blob: local.blob.clone(),
+                    });
+                }
+                self.vault.with_db_mut(|db| db.upsert_item(&remote)).await?;
+                Ok(true)
+            }
+            Keep::Merged(plain) => {
+                let earlier = if remote_later { &local } else { &remote };
+                self.store_merged(&key, &local, &plain, earlier).await?;
+                Ok(true)
+            }
+        }
+    }
+
+    async fn store_merged(
+        &self,
+        key: &crate::vault::crypto::VaultKey,
+        local: &crate::vault::ItemRow,
+        plain: &[u8],
+        earlier: &crate::vault::ItemRow,
+    ) -> Result<()> {
+        let version = local.version.max(earlier.version).saturating_add(1);
+        let clock = self.vault.tick_clock();
+        let blob = crate::vault::crypto::encrypt_item(key, local.id, version, plain)?;
+        let row = crate::vault::ItemRow {
+            id: local.id,
+            kind: local.kind,
+            version,
+            updated_at: clock.to_datetime(),
+            deleted: false,
+            local_only: false,
+            blob,
+            hlc: Some(clock),
+            previous: Some(crate::vault::store::VersionedBlob {
+                version: earlier.version,
+                blob: earlier.blob.clone(),
+            }),
+            base: local.base.clone(),
+        };
+        self.vault.with_db_mut(|db| db.upsert_item(&row)).await
+    }
+
+    async fn remember_base(&self) -> Result<()> {
+        let rows = self.vault.list_sync_eligible_items().await?;
+        self.vault
+            .with_db_mut(|db| {
+                for mut row in rows {
+                    row.base = Some(crate::vault::store::VersionedBlob {
+                        version: row.version,
+                        blob: row.blob.clone(),
+                    });
+                    db.upsert_item(&row)?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     async fn adopt_remote_rekey_if_needed(&self) -> Result<()> {
@@ -353,8 +545,9 @@ mod tests {
     use super::*;
     use crate::model::{AuthMaterial, SecretString};
     use crate::ssh::AuthProvider;
-    use crate::sync::FileBackend;
+    use crate::sync::{FileBackend, SyncCursor, SyncItem, SyncedVaultHeader};
     use crate::vault::{CreateHostRequest, VaultRepository};
+    use crate::{Error, Result};
 
     async fn vault_at(path: &std::path::Path) -> Arc<Vault> {
         let paths = Arc::new(FixedAppPaths {
@@ -363,6 +556,27 @@ mod tests {
         });
         let secrets = Arc::new(MemorySecretStore::default());
         Arc::new(Vault::open_with_idle(paths, secrets, Duration::from_secs(3600)).unwrap())
+    }
+
+    fn host_request(label: &str) -> CreateHostRequest {
+        host_at(label, "192.0.2.10")
+    }
+
+    fn host_at(label: &str, hostname: &str) -> CreateHostRequest {
+        CreateHostRequest {
+            use_default_keys: false,
+            label: label.into(),
+            hostname: hostname.into(),
+            port: 22,
+            username: "anthony".into(),
+            password: None,
+            identity_id: None,
+            sync_secret: false,
+            color: None,
+            shell_integration: Default::default(),
+            tunnels: Vec::new(),
+            forward_agent: false,
+        }
     }
 
     #[tokio::test]
@@ -398,7 +612,7 @@ mod tests {
         let backend_a = Arc::new(FileBackend::new(&sync_dir));
         let engine_a = SyncEngine::new(Arc::clone(&device_a), backend_a, "file");
         let report = engine_a.sync_now().await.unwrap();
-        assert_eq!(report.pushed, 1); // host only; identity is local_only
+        assert_eq!(report.pushed, 2); // host and the password, promoted onto sync
 
         let device_b = vault_at(&root.path().join("b")).await;
         let backend_b = Arc::new(FileBackend::new(&sync_dir));
@@ -416,19 +630,18 @@ mod tests {
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].id, created.id);
         assert_eq!(hosts[0].label, "lab");
-        assert!(!hosts[0].has_password); // identity stayed on device A
-        assert!(!hosts[0].sync_secret);
+        assert!(hosts[0].has_password);
+        assert!(hosts[0].sync_secret);
 
         let host = repo_b.get_host(created.id).await.unwrap();
-        let err = repo_b.credentials_for(&host).await.unwrap_err();
-        assert!(matches!(err, Error::IdentityNotFound(_)));
-        let msg = err.to_string();
-        assert!(
-            msg.contains("credentials not available on this device"),
-            "unexpected message: {msg}"
-        );
+        match repo_b.credentials_for(&host).await.unwrap() {
+            AuthMaterial::Password { ref password } => {
+                assert_eq!(password.expose(), "s3cret");
+            }
+            _ => panic!("expected password"),
+        }
 
-        // Peer can attach a local password (optionally with sync_secret).
+        // A later edit on B replaces it and syncs back.
         let updated = repo_b
             .update_host(
                 created.id,
@@ -710,5 +923,366 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// A laptop that sat offline can hold a higher `version` than the edit
+    /// made yesterday on another machine. That counter is not a clock: the
+    /// later edit has to survive the stale push.
+    #[tokio::test]
+    async fn stale_device_does_not_overwrite_a_newer_edit() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let created = repo_a.create_host(host_request("original")).await.unwrap();
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        // Device B edited this host many times while it was offline, then sat
+        // for a month. The counter is ahead. The timestamp is not.
+        let (mut record, row) =
+            crate::vault::get_encrypted_json::<crate::vault::HostRecord>(&device_b, created.id)
+                .await
+                .unwrap();
+        record.label = "stale-from-b".into();
+        crate::vault::put_encrypted_json(
+            &device_b,
+            created.id,
+            crate::vault::ItemKind::Host,
+            row.version + 30,
+            false,
+            false,
+            &record,
+        )
+        .await
+        .unwrap();
+        device_b
+            .with_db_mut(|db| {
+                let mut stored = db.get_item(created.id)?.expect("host row");
+                stored.updated_at -= chrono::Duration::days(30);
+                db.upsert_item(&stored)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        repo_a
+            .update_host(created.id, host_request("kept"))
+            .await
+            .unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        engine_b.sync_now().await.unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        let label_a = repo_a.list_hosts().await.unwrap()[0].label.clone();
+        let repo_b = VaultRepository::new(device_b);
+        let label_b = repo_b.list_hosts().await.unwrap()[0].label.clone();
+        assert_eq!(label_a, "kept", "device A lost the newer label");
+        assert_eq!(label_b, "kept", "device B kept its stale label");
+    }
+
+    /// A key saved while secrets stayed on one device is promoted and arrives
+    /// on the other device with the next sync.
+    #[tokio::test]
+    async fn a_local_key_reaches_the_other_device() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let key_path = root.path().join("id_ed25519");
+        let status = std::process::Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-f"])
+            .arg(&key_path)
+            .args(["-N", "", "-q"])
+            .status();
+        let Ok(status) = status else {
+            eprintln!("skipped: ssh-keygen is not installed");
+            return;
+        };
+        assert!(status.success(), "ssh-keygen");
+        let key_bytes = std::fs::read(&key_path).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let identity = repo_a
+            .import_ssh_key_identity("cloud".into(), &key_bytes, None, false, false)
+            .await
+            .unwrap();
+        assert!(!identity.sync_secret);
+        let created = repo_a
+            .create_host(CreateHostRequest {
+                use_default_keys: false,
+                label: "lab".into(),
+                hostname: "192.0.2.20".into(),
+                port: 22,
+                username: "anthony".into(),
+                password: None,
+                identity_id: Some(identity.id),
+                sync_secret: false,
+                color: None,
+                shell_integration: Default::default(),
+                tunnels: Vec::new(),
+                forward_agent: false,
+            })
+            .await
+            .unwrap();
+
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+        let promoted = repo_a.list_identities().await.unwrap();
+        assert!(
+            promoted
+                .iter()
+                .any(|item| item.id == identity.id && item.sync_secret)
+        );
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        let repo_b = VaultRepository::new(device_b);
+        let host = repo_b.get_host(created.id).await.unwrap();
+        match repo_b.credentials_for(&host).await.unwrap() {
+            AuthMaterial::PrivateKey { ref key, .. } => {
+                assert!(!key.expose().is_empty());
+            }
+            _ => panic!("expected the private key on device B"),
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_off_on_this_device_does_not_push() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let device = vault_at(&root.path().join("a")).await;
+        device
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo = VaultRepository::new(Arc::clone(&device));
+        repo.create_host(host_request("stays")).await.unwrap();
+        let engine = SyncEngine::new(
+            Arc::clone(&device),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine.set_participating(false);
+        let report = engine.sync_now().await.unwrap();
+        assert_eq!(report.pushed, 0);
+        assert_eq!(report.pulled, 0);
+        let (items, _) = FileBackend::new(&sync_dir)
+            .pull(&SyncCursor::default())
+            .await
+            .unwrap();
+        assert!(
+            items.is_empty(),
+            "a paused device must not publish its vault"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_devices_keep_both_field_edits() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let created = repo_a.create_host(host_request("one")).await.unwrap();
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        repo_a
+            .update_host(created.id, host_request("from-a"))
+            .await
+            .unwrap();
+        engine_a.sync_now().await.unwrap();
+        let repo_b = VaultRepository::new(Arc::clone(&device_b));
+        repo_b
+            .update_host(created.id, host_at("one", "192.0.2.11"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        let host_a = repo_a.list_hosts().await.unwrap().remove(0);
+        let host_b = repo_b.list_hosts().await.unwrap().remove(0);
+        assert_eq!(host_a.label, "from-a");
+        assert_eq!(host_a.hostname, "192.0.2.11");
+        assert_eq!(host_b.label, "from-a");
+        assert_eq!(host_b.hostname, "192.0.2.11");
+    }
+
+    #[tokio::test]
+    async fn a_delete_is_not_resurrected_by_an_old_copy() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+
+        let device_a = vault_at(&root.path().join("a")).await;
+        device_a
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo_a = VaultRepository::new(Arc::clone(&device_a));
+        let created = repo_a.create_host(host_request("gone")).await.unwrap();
+        let engine_a = SyncEngine::new(
+            Arc::clone(&device_a),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        engine_a.sync_now().await.unwrap();
+
+        let device_b = vault_at(&root.path().join("b")).await;
+        let engine_b = SyncEngine::new(
+            Arc::clone(&device_b),
+            Arc::new(FileBackend::new(&sync_dir)),
+            "file",
+        );
+        assert!(engine_b.bootstrap_from_backend_if_needed().await.unwrap());
+        device_b
+            .unlock(&SecretString::new("shared-password"))
+            .await
+            .unwrap();
+        engine_b.sync_now().await.unwrap();
+
+        repo_a.delete_host(created.id).await.unwrap();
+        engine_a.sync_now().await.unwrap();
+        engine_b.sync_now().await.unwrap();
+        engine_a.sync_now().await.unwrap();
+
+        assert!(repo_a.list_hosts().await.unwrap().is_empty());
+        let repo_b = VaultRepository::new(device_b);
+        assert!(repo_b.list_hosts().await.unwrap().is_empty());
+    }
+
+    /// The first push is rejected, as a peer that wrote in between would be.
+    /// The engine pulls again and the host still lands.
+    #[tokio::test]
+    async fn sync_retries_after_a_rejected_push() {
+        let root = tempdir().unwrap();
+        let sync_dir = root.path().join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let device = vault_at(&root.path().join("a")).await;
+        device
+            .create(&SecretString::new("shared-password"), false)
+            .await
+            .unwrap();
+        let repo = VaultRepository::new(Arc::clone(&device));
+        repo.create_host(host_request("kept")).await.unwrap();
+
+        let backend = Arc::new(RejectFirstPush {
+            inner: FileBackend::new(&sync_dir),
+            reject: std::sync::atomic::AtomicBool::new(true),
+            pushes: std::sync::atomic::AtomicU32::new(0),
+        });
+        let engine = SyncEngine::new(Arc::clone(&device), Arc::clone(&backend) as _, "file");
+        engine.sync_now().await.unwrap();
+        assert_eq!(backend.pushes.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (items, _) = FileBackend::new(&sync_dir)
+            .pull(&SyncCursor::default())
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        let again = engine.sync_now().await.unwrap();
+        assert_eq!(again.pushed, 1);
+        assert_eq!(backend.pushes.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    struct RejectFirstPush {
+        inner: FileBackend,
+        reject: std::sync::atomic::AtomicBool,
+        pushes: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::sync::SyncBackend for RejectFirstPush {
+        async fn pull(&self, since: &SyncCursor) -> Result<(Vec<SyncItem>, SyncCursor)> {
+            self.inner.pull(since).await
+        }
+
+        async fn push(
+            &self,
+            observed: Option<&SyncCursor>,
+            items: &[SyncItem],
+        ) -> Result<SyncCursor> {
+            self.pushes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.reject.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::SyncConflict);
+            }
+            self.inner.push(observed, items).await
+        }
+
+        async fn get_header(&self) -> Result<Option<SyncedVaultHeader>> {
+            self.inner.get_header().await
+        }
+
+        async fn put_header(&self, header: &SyncedVaultHeader) -> Result<()> {
+            self.inner.put_header(header).await
+        }
     }
 }

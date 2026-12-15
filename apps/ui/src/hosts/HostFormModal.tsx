@@ -70,7 +70,6 @@ export function HostFormModal({
     initial?.username ?? draft?.username ?? "",
   );
   const [color, setColor] = useState(initial?.color ?? SWATCHES[0]);
-  const [syncSecret, setSyncSecret] = useState(initial?.syncSecret ?? false);
   const [shellIntegration, setShellIntegration] = useState(
     initial?.shellIntegration ?? true,
   );
@@ -93,7 +92,6 @@ export function HostFormModal({
   const [importEncrypted, setImportEncrypted] = useState(false);
   const [importFingerprint, setImportFingerprint] = useState<string>();
   const [rememberPassphrase, setRememberPassphrase] = useState(false);
-  const [importSyncSecret, setImportSyncSecret] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
   const keyPassphraseRef = useRef<HTMLInputElement>(null);
 
@@ -117,7 +115,6 @@ export function HostFormModal({
       setImportFingerprint(probe.fingerprint ?? undefined);
       if (keyPassphraseRef.current) keyPassphraseRef.current.value = "";
       setRememberPassphrase(false);
-      setImportSyncSecret(false);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -135,7 +132,7 @@ export function HostFormModal({
         path: importPath,
         passphrase: passphrase || undefined,
         rememberPassphrase: importEncrypted ? rememberPassphrase : false,
-        syncSecret: importSyncSecret,
+        syncSecret: true,
       });
       setIdentities(await listIdentities());
       setIdentityId(imported.id);
@@ -143,7 +140,6 @@ export function HostFormModal({
       setImportEncrypted(false);
       setImportFingerprint(undefined);
       setRememberPassphrase(false);
-      setImportSyncSecret(false);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -177,7 +173,7 @@ export function HostFormModal({
         port: parsedPort,
         username: username.trim(),
         color,
-        syncSecret: authMode === "password" ? syncSecret : false,
+        syncSecret: true,
         shellIntegration,
         forwardAgent,
         tunnels,
@@ -199,7 +195,7 @@ export function HostFormModal({
         throw new Error("Enter a password to switch this host to password auth.");
       } else if (!initial.hasPassword) {
         throw new Error(
-          "This device has no password for the host. Enter one to connect (and enable Sync password if you want other devices to receive it).",
+          "This device has no password for the host. Enter one to connect. It is saved in the vault and synced.",
         );
       }
 
@@ -264,9 +260,8 @@ export function HostFormModal({
         {error && <ErrorBanner>{error}</ErrorBanner>}
         {authMode === "password" && initial && !initial.hasPassword && (
           <ErrorBanner>
-            Password isn’t stored on this device yet (vault syncs hosts, not
-            passwords, unless Sync password is on). Enter it below to connect
-            from here.
+            This device doesn’t have the password yet. Enter it to save it in
+            the vault. It syncs to your other devices as ciphertext.
           </ErrorBanner>
         )}
         {authMode === "sshKey" &&
@@ -274,9 +269,8 @@ export function HostFormModal({
           initial.identityId &&
           !sshKeys.some((key) => key.id === initial.identityId) && (
             <ErrorBanner>
-              This device has no SSH key for this host. Import the key below to
-              connect (or turn on “Sync this key” on another device so it
-              arrives automatically).
+              This device doesn’t have that key yet. Import it here, or open the
+              other device so sync can bring it across.
             </ErrorBanner>
           )}
 
@@ -407,26 +401,6 @@ export function HostFormModal({
               disabled={busy}
               required={needsPassword}
             />
-
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-line bg-base px-3 py-2.5">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={syncSecret}
-                disabled={busy}
-                onChange={(event) => setSyncSecret(event.target.checked)}
-              />
-              <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-ui font-medium text-fg">
-                  Sync password to other devices
-                </span>
-                <span className="text-micro text-fg-subtle">
-                  Off by default. When on, the encrypted password rides vault
-                  sync — the sync server still cannot read it. SSH keys sync
-                  only if you turn it on per key.
-                </span>
-              </span>
-            </label>
           </>
         ) : authMode === "sshKey" ? (
           <div className="flex flex-col gap-2">
@@ -493,26 +467,6 @@ export function HostFormModal({
                     </label>
                   </>
                 )}
-                <label className="flex cursor-pointer items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={importSyncSecret}
-                    disabled={busy}
-                    onChange={(event) =>
-                      setImportSyncSecret(event.target.checked)
-                    }
-                  />
-                  <span className="flex min-w-0 flex-col gap-0.5">
-                    <span className="text-ui font-medium text-fg">
-                      Sync this key to other devices
-                    </span>
-                    <span className="text-micro text-fg-subtle">
-                      Off by default. When on, the encrypted key rides vault
-                      sync — the sync server still cannot read it.
-                    </span>
-                  </span>
-                </label>
                 <div className="flex justify-end gap-2">
                   <Button
                     type="button"
@@ -522,7 +476,6 @@ export function HostFormModal({
                       setImportPath(undefined);
                       setImportEncrypted(false);
                       setImportFingerprint(undefined);
-                      setImportSyncSecret(false);
                       if (keyPassphraseRef.current) {
                         keyPassphraseRef.current.value = "";
                       }

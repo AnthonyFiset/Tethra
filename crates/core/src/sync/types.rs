@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::hlc::HybridClock;
 use crate::vault::{Argon2Params, EncryptedBlob};
 
 /// Opaque sync cursor. For FileBackend this is a revision counter string.
@@ -35,6 +36,20 @@ pub struct SyncItem {
     /// Base64-encoded nonce.
     pub nonce: String,
     /// Base64-encoded ciphertext.
+    pub ciphertext: String,
+    /// Absent on items written before clocks existed. Compared ahead of `version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hlc: Option<HybridClock>,
+    /// One previous ciphertext, kept when a merge discarded that plaintext.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<SyncPrevious>,
+}
+
+/// The losing item, still encrypted. One generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPrevious {
+    pub version: u64,
+    pub nonce: String,
     pub ciphertext: String,
 }
 

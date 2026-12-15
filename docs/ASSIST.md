@@ -17,9 +17,8 @@ Open **Assist** in the sidebar (or choose Set up Assist from the terminal).
 3. Press **Test**.
 4. Pick the model or deployment Test found, and Save.
 
-**Sync this key** is on for a new key. The key syncs to your other devices as
-ciphertext, the same way a password does when you opt in. The sync server
-cannot read it. Uncheck the box to keep the key on this device only.
+A saved key syncs to your other devices as ciphertext, the same way a
+password does. The sync server cannot read it.
 
 ### Azure OpenAI
 

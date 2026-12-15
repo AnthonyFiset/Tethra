@@ -39,10 +39,26 @@ pub enum SyncBackendConfig {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn device_sync_on() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncSettings {
     pub backend: SyncBackendConfig,
+    /// This device pulls and pushes. Stored only on this computer.
+    #[serde(default = "device_sync_on")]
+    pub device_sync: bool,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            backend: SyncBackendConfig::default(),
+            device_sync: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -60,6 +76,8 @@ pub struct SyncStatusDto {
     pub last_pulled: u32,
     pub last_pushed: u32,
     pub last_applied: u32,
+    /// False when this device has been told not to sync.
+    pub device_sync: bool,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -95,6 +113,7 @@ impl From<&CoreSyncStatus> for SyncStatusDto {
             last_pulled: status.last_pulled,
             last_pushed: status.last_pushed,
             last_applied: status.last_applied,
+            device_sync: true,
         }
     }
 }
@@ -137,7 +156,7 @@ pub fn build_engine(
     http_slot: &mut Option<Arc<HttpBackend>>,
 ) -> Option<Arc<SyncEngine>> {
     *http_slot = None;
-    match &settings.backend {
+    let built = match &settings.backend {
         SyncBackendConfig::Disabled => None,
         SyncBackendConfig::File { path } => {
             let backend = Arc::new(FileBackend::new(path));
@@ -148,7 +167,11 @@ pub fn build_engine(
             *http_slot = Some(Arc::clone(&backend));
             Some(Arc::new(SyncEngine::new(vault, backend, "http")))
         }
+    };
+    if let Some(engine) = built.as_ref() {
+        engine.set_participating(settings.device_sync);
     }
+    built
 }
 
 /// Attach vault auth_key to the live HTTP backend after unlock / configure.
@@ -204,8 +227,10 @@ pub async fn sync_configure_file(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<SyncStatusDto, String> {
+    let device_sync = state.sync_settings.lock().await.device_sync;
     let settings = SyncSettings {
         backend: SyncBackendConfig::File { path },
+        device_sync,
     };
     apply_settings(&app, &state, settings).await
 }
@@ -217,11 +242,13 @@ pub async fn sync_configure_http(
     url: String,
     token: Option<String>,
 ) -> Result<SyncStatusDto, String> {
+    let device_sync = state.sync_settings.lock().await.device_sync;
     let settings = SyncSettings {
         backend: SyncBackendConfig::Http {
             url,
             token: token.filter(|value| !value.is_empty()),
         },
+        device_sync,
     };
     apply_settings(&app, &state, settings).await
 }
@@ -257,11 +284,13 @@ async fn join_http(
     password: Option<String>,
     reset_existing: Option<bool>,
 ) -> Result<SyncJoinResultDto, String> {
+    let device_sync = state.sync_settings.lock().await.device_sync;
     let settings = SyncSettings {
         backend: SyncBackendConfig::Http {
             url: url.clone(),
             token: token.filter(|value| !value.is_empty()),
         },
+        device_sync,
     };
     let status = apply_settings(&app, state, settings).await?;
 
@@ -349,11 +378,13 @@ pub async fn sync_disable(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SyncStatusDto, String> {
+    let device_sync = state.sync_settings.lock().await.device_sync;
     apply_settings(
         &app,
         &state,
         SyncSettings {
             backend: SyncBackendConfig::Disabled,
+            device_sync,
         },
     )
     .await
@@ -372,12 +403,33 @@ pub async fn sync_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, S
 }
 
 #[tauri::command]
-pub async fn sync_now(state: State<'_, AppState>) -> Result<SyncReportDto, String> {
-    run_sync_now(&state).await
+pub async fn sync_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncReportDto, String> {
+    run_sync_now(&app, &state).await
+}
+
+/// Runs one sync and tells the page when it starts and when it settles.
+/// The page refreshes hosts from `sync-completed`. `sync-settled` fires either way.
+pub async fn run_and_emit(
+    app: &tauri::AppHandle,
+    engine: &SyncEngine,
+) -> Result<SyncReportDto, String> {
+    let _ = app.emit("sync-started", ());
+    let result = engine.sync_now().await.map_err(|e| e.to_string());
+    let _ = app.emit("sync-settled", ());
+    let report = result?;
+    let dto = SyncReportDto::from(&report);
+    let _ = app.emit("sync-completed", &dto);
+    Ok(dto)
 }
 
 /// Best-effort sync used after unlock / mutations / interval / focus.
-pub async fn run_sync_now(state: &AppState) -> Result<SyncReportDto, String> {
+pub async fn run_sync_now(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<SyncReportDto, String> {
     // Without a vault there is one to fetch. Behind a locked one the server is
     // not spoken to.
     let vault = state.repo.vault().status().await.map_err(host_error)?;
@@ -394,8 +446,34 @@ pub async fn run_sync_now(state: &AppState) -> Result<SyncReportDto, String> {
         .bootstrap_from_backend_if_needed()
         .await
         .map_err(|e| e.to_string())?;
-    let report = engine.sync_now().await.map_err(|e| e.to_string())?;
-    Ok(SyncReportDto::from(&report))
+    run_and_emit(app, &engine).await
+}
+
+/// Puts one identity secret on the clipboard. The page is told only that it worked.
+#[tauri::command]
+pub async fn copy_identity_secret(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    field: String,
+) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    let id = uuid::Uuid::parse_str(&id).map_err(|_| "invalid identity id".to_string())?;
+    let which = match field.as_str() {
+        "password" => ssh_client_core::vault::ClipboardField::Password,
+        "privateKey" => ssh_client_core::vault::ClipboardField::PrivateKey,
+        "publicKey" => ssh_client_core::vault::ClipboardField::PublicKey,
+        _ => return Err("unknown copy field".into()),
+    };
+    let text = state
+        .repo
+        .clipboard_secret(id, which)
+        .await
+        .map_err(host_error)?;
+    app.clipboard()
+        .write_text(text)
+        .map_err(|err| err.to_string())
 }
 
 /// Debounced background sync. Collapses bursts of mutations into one push.
@@ -419,14 +497,13 @@ pub fn schedule_background_sync(app: tauri::AppHandle, state: &AppState) {
         let Some(engine) = engine else {
             return;
         };
-        match engine.sync_now().await {
+        match run_and_emit(&app, &engine).await {
             Ok(report) => {
                 tracing::debug!(
                     pulled = report.pulled,
                     pushed = report.pushed,
                     "background sync ok"
                 );
-                let _ = app.emit("sync-completed", SyncReportDto::from(&report));
             }
             Err(err) => tracing::debug!(%err, "background sync skipped"),
         }
@@ -483,6 +560,7 @@ async fn sync_status_snapshot(state: &AppState) -> Result<SyncStatusDto, String>
         let mut dto = SyncStatusDto::from(&engine.status().await);
         dto.detail = detail_for(&settings);
         dto.device_auth = device_auth;
+        dto.device_sync = settings.device_sync;
         return Ok(dto);
     }
     Ok(SyncStatusDto {
@@ -496,5 +574,27 @@ async fn sync_status_snapshot(state: &AppState) -> Result<SyncStatusDto, String>
         last_pulled: 0,
         last_pushed: 0,
         last_applied: 0,
+        device_sync: settings.device_sync,
     })
+}
+
+#[tauri::command]
+pub async fn sync_set_device_sync(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<SyncStatusDto, String> {
+    let mut settings = state.sync_settings.lock().await.clone();
+    settings.device_sync = enabled;
+    save_settings(&state.paths.data_dir(), &settings)?;
+    *state.sync_settings.lock().await = settings;
+    if let Some(engine) = state.sync_engine.lock().await.as_ref() {
+        engine.set_participating(enabled);
+    }
+    if enabled {
+        schedule_background_sync(app.clone(), &state);
+    }
+    let snapshot = sync_status_snapshot(&state).await?;
+    let _ = app.emit("sync-status", &snapshot);
+    Ok(snapshot)
 }

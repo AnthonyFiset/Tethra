@@ -89,6 +89,11 @@ pub enum Error {
     #[error("sync error: {0}")]
     Sync(String),
 
+    /// The push was based on an older vault than the one stored. Nothing was
+    /// written. The client pulls, merges, and retries.
+    #[error("sync conflict: the server has a newer change")]
+    SyncConflict,
+
     #[error("unsupported: {0}")]
     Unsupported(String),
 

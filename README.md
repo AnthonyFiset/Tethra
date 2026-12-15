@@ -49,9 +49,9 @@ See [`docs/milestones/M6.md`](docs/milestones/M6.md) and [`docs/UPDATES.md`](doc
 |---|---|
 | Host metadata at rest (master password) | Compromised remote host or local OS |
 | Sync server sees ciphertext only | Active PTY session contents |
-| Private keys stay device-local | Anything you type into a live shell |
-| Passwords sync only with `sync_secret` | A leaked updater **private** signing key |
-| Assist keys sync as ciphertext when you leave Sync on | A prompt you choose to send to your model provider |
+| Passwords and private keys sync as ciphertext | Anything you type into a live shell |
+| The server never sees the vault key | A leaked updater **private** signing key |
+| Assist keys sync as ciphertext | A prompt you choose to send to your model provider |
 
 Fuller notes: [`SECURITY.md`](SECURITY.md).
 
