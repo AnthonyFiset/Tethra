@@ -314,9 +314,9 @@ Azure credits could host the prototype — that's the one legitimate use for the
 you an LLM reseller with thin margins, prepaid fraud exposure, and content
 liability — and it puts an asterisk on "we can't see anything." Built-in Assist
 on the sync server is that asterisk for Assist only: a signed-in device's
-prompt is plaintext on the server over TLS, then forwarded to the Foundry
-deployment `DeepSeek-V4.1-Flash-1017`. The upstream key is a Key Vault
-reference, not a value in this repo. Vault items stay ciphertext. A saved
+prompt is plaintext on the server over TLS, then forwarded to the
+configured deployment (`DEPLOYMENT` in these docs). The upstream key is a
+Key Vault reference, not a value in this repo. Vault items stay ciphertext. A saved
 bring-your-own-key still goes to the user's provider and never through the
 server. See [`docs/ASSIST.md`](docs/ASSIST.md).
 

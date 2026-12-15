@@ -162,8 +162,9 @@ The Container App is configured with these environment variables (see
   value in Key Vault (`tethra-kv`) and reference it from the Container App.
   The server will not start if the variable is set and Redis cannot be reached.
 - `TETHRA_SYNC_DATABASE_URL` (optional): Postgres for the device verifier.
-  Use `sslmode=verify-full` so the certificate is checked (`sslmode=require`
-  encrypts but does not check it). Leave it unset to keep `device-auth.json`.
+  A missing `sslmode` becomes `require` (the connection is encrypted and the
+  certificate is not checked). Set `verify-ca` or `verify-full` on the URL
+  when the certificate should be checked. Leave it unset to keep `device-auth.json`.
   An existing file is copied in once if the table is empty. The server will
   not start if the variable is set and Postgres cannot be reached. Store the
   URL in Key Vault, same as Redis.
@@ -173,7 +174,7 @@ The Container App is configured with these environment variables (see
   `{endpoint}/chat/completions` and sends the key in the `api-key` header.
   Do not put the real host in this repo.
 - `TETHRA_SYNC_ASSIST_MODEL` (optional): deployment name sent as the `model`
-  field. The production deployment is `DeepSeek-V4.1-Flash-1017`.
+  field. Write it here as `DEPLOYMENT`.
 - `TETHRA_SYNC_ASSIST_KEY` (optional): upstream API key. Set it as a Key Vault
   reference on the Container App, never as a committed value and never in
   `config.toml`.
@@ -187,13 +188,12 @@ the session store.
 
 To turn it on in production, without writing the secret or the host here:
 
-1. In Key Vault `tethra-kv`, create a secret named `assist-upstream-key`
-   whose value is the Foundry key for that deployment.
-2. On Container App `tethra-sync`, set `TETHRA_SYNC_ASSIST_KEY` to a Key Vault
-   reference of `assist-upstream-key`.
-3. Set `TETHRA_SYNC_ASSIST_ENDPOINT` to the resource's `/openai/v1` base
-   (the portal's endpoint; the placeholder above is the shape) and
-   `TETHRA_SYNC_ASSIST_MODEL` to `DeepSeek-V4.1-Flash-1017`.
+1. In Key Vault, create a secret whose value is the upstream API key.
+2. On the sync server's Container App, set `TETHRA_SYNC_ASSIST_KEY` to a
+   Key Vault reference of that secret.
+3. Set `TETHRA_SYNC_ASSIST_ENDPOINT` to `https://RESOURCE.openai.azure.com/openai/v1`
+   (the portal's endpoint; that string is the shape, not a real host) and
+   `TETHRA_SYNC_ASSIST_MODEL` to `DEPLOYMENT`.
 4. Restart the revision. A signed-in device should then get
    `{"available":true}` from `GET /v1/assist`.
 
