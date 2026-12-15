@@ -83,8 +83,6 @@ function AgentsCatalog({
             }}
           />
           Notify my other devices
-          />
-          Notify on done
         </label>
       </div>
       <ul className="m-0 flex list-none flex-col gap-1 p-0">
