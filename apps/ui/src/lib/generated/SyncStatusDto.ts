@@ -4,4 +4,8 @@ export type SyncStatusDto = { configured: boolean, backendKind: string, detail: 
 /**
  * Device-auth status for HTTP backends (enrolled / authenticated / legacy).
  */
-deviceAuth: string | null, lastCursor: string | null, lastSyncedAt: string | null, lastError: string | null, lastPulled: number, lastPushed: number, lastApplied: number, };
+deviceAuth: string | null, lastCursor: string | null, lastSyncedAt: string | null, lastError: string | null, lastPulled: number, lastPushed: number, lastApplied: number, 
+/**
+ * False when this device has been told not to sync.
+ */
+deviceSync: boolean, };

@@ -448,12 +448,19 @@ impl SyncBackend for HttpBackend {
         Ok((parsed.items, parsed.cursor))
     }
 
-    async fn push(&self, items: &[SyncItem]) -> Result<SyncCursor> {
+    async fn push(&self, observed: Option<&SyncCursor>, items: &[SyncItem]) -> Result<SyncCursor> {
         let url = format!("{}/v1/items", self.base_url);
         let body = serde_json::to_vec(&PushRequest {
             items: items.to_vec(),
+            base_cursor: observed.cloned(),
         })?;
-        let response = self.request_authed("POST", &url, Some(&body)).await?;
+        let response = match self.request_authed("POST", &url, Some(&body)).await {
+            Ok(response) => response,
+            Err(Error::Sync(msg)) if msg.split_whitespace().any(|word| word == "409") => {
+                return Err(Error::SyncConflict);
+            }
+            Err(other) => return Err(other),
+        };
         let parsed: PushResponse = serde_json::from_slice(&response)
             .map_err(|e| Error::Sync(format!("push decode: {e}")))?;
         Ok(parsed.cursor)
@@ -484,6 +491,9 @@ impl SyncBackend for HttpBackend {
 #[derive(serde::Serialize)]
 struct PushRequest {
     items: Vec<SyncItem>,
+    /// Revision this push was read from. Omitted by an old client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_cursor: Option<SyncCursor>,
 }
 
 #[derive(serde::Deserialize)]
@@ -636,6 +646,34 @@ mod tests {
         let ended = login.await.unwrap();
         assert!(matches!(ended, Err(Error::VaultLocked)), "{ended:?}");
         assert!(!http.has_auth().await);
+    }
+
+    /// A 409 is the server refusing a stale push. The engine retries on that,
+    /// and on no other HTTP failure.
+    #[cfg(feature = "sync-http")]
+    #[tokio::test]
+    async fn a_rejected_push_is_a_conflict() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let http = HttpBackend::new(url, Some("shared-token".into()));
+        let pushed = tokio::spawn({
+            let http = http.clone();
+            async move {
+                http.push(Some(&crate::sync::SyncCursor::from_revision(3)), &[])
+                    .await
+            }
+        });
+        let (mut asked, _) = server.accept().await.unwrap();
+        let mut buf = vec![0; 1024];
+        let n = asked.read(&mut buf).await.unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]);
+        assert!(request.contains("\"base_cursor\":\"3\""), "{request}");
+        let answer = "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        asked.write_all(answer.as_bytes()).await.unwrap();
+        let ended = pushed.await.unwrap();
+        assert!(matches!(ended, Err(Error::SyncConflict)), "{ended:?}");
     }
 
     #[test]
